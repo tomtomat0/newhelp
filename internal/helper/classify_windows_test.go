@@ -57,6 +57,10 @@ func TestClassifierReadOnly(t *testing.T) {
 		`Get-CimInstance -ClassName Win32_Service -Filter "Name='Audiosrv'" -ErrorAction Stop`,
 		`Get-CimInstance Win32_LogicalDisk -Namespace root\cimv2 -Property DeviceID, FreeSpace`,
 		`Get-CimClass Win32_Process`,
+		`Get-CimInstance Win32_Process -Property Name,ProcessId -Filter "Name='explorer.exe'"`,
+		`Get-WmiObject Win32_Service Name, State -Filter "StartMode = 'Auto'"`,
+		`Get-CimInstance Win32_Volume -Property *`,
+		`Get-CimInstance Win32_Service -Filter "Name LIKE 'Audio%' AND State = 'Running'"`,
 		`Get-Help Get-Date -Examples`,
 		`Get-Help about_Execution_Policies`,
 	} {
@@ -128,6 +132,14 @@ func TestClassifierNotReadOnly(t *testing.T) {
 		{`Get-WmiObject -List`, "List"},
 		{`Get-CimInstance -Filter "Name='x'"`, "class"},
 		{`Get-CimClass Win32_OperatingSystem | Get-CimInstance`, "piping"},
+		// -Property and -Filter are pasted into WQL, so they could name another class.
+		{`Get-CimInstance -ClassName Win32_BIOS -Property "* FROM CIM_Product WHERE Name <> '" -Filter "' OR Name = 'x'"`, "Property"},
+		{`Get-WmiObject -Class Win32_BIOS -Property "* FROM CIM_Product WHERE Name <> '" -Filter "' OR Name = 'x'"`, "Property"},
+		{`Get-WmiObject Win32_BIOS "* FROM CIM_Product WHERE Name <> '" -Filter "'"`, "Property"},
+		{`Get-CimInstance Win32_BIOS -Property Name, "Version FROM CIM_Product"`, "Property"},
+		{`Get-CimInstance Win32_BIOS -Filter "Name IN (SELECT Name FROM CIM_Product)"`, "Filter"},
+		{`Get-WmiObject Win32_BIOS -Filter "Name = 'x'; SELECT * FROM CIM_Product"`, "Filter"},
+		{`Get-CimInstance Win32_BIOS -Filter "Name = 'x' OR __CLASS IN (REFERENCES OF {x})"`, "Filter"},
 		// The WSMan: drive starts WinRM when read with -Force.
 		{`Get-ChildItem WSMan:\localhost -Force`, "WSMan"},
 		{`gci WSMan:\localhost -force`, "WSMan"},

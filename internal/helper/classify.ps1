@@ -234,6 +234,22 @@ function Get-TargetProblem($Target) {
     return "assignment to $($Target.Extent.Text) is not read-only"
 }
 
+# The strings an argument consists of (a string or a list of strings), or $null.
+function Get-StringValues($Ast) {
+    $items = @($Ast)
+    if ($Ast -is ($AstNs + 'ArrayLiteralAst')) { $items = @($Ast.Elements) }
+    $values = @()
+    foreach ($i in $items) {
+        if ($i -is ($AstNs + 'StringConstantExpressionAst') -or
+            ($i -is ($AstNs + 'ExpandableStringExpressionAst') -and $i.NestedExpressions.Count -eq 0)) {
+            $values += [string]$i.Value
+        } else {
+            return $null
+        }
+    }
+    return ,$values
+}
+
 # Why the WMI cmdlet Command may change the computer, or $null: only a listed
 # class in root\cimv2, named literally.
 function Get-WmiProblem($Command, [string]$Name, [int]$Position, $Elements) {
@@ -247,8 +263,21 @@ function Get-WmiProblem($Command, [string]$Name, [int]$Position, $Elements) {
     $classParam = $wmiParams[$Name][0]
     $class = $null
     foreach ($key in $binding.BoundParameters.Keys) {
-        if ($wmiParams[$Name] -notcontains $key -and $commonParams -notcontains $key) { return "$Name -$key is not read-only" }
-        $value = [string]$binding.BoundParameters[$key].ConstantValue
+        if ($commonParams -contains $key) { continue }
+        if ($wmiParams[$Name] -notcontains $key) { return "$Name -$key is not read-only" }
+        $values = Get-StringValues $binding.BoundParameters[$key].Value
+        if ($null -eq $values) { return "$Name -$key may only be given strings" }
+        $value = $values -join ','
+        # The cmdlets paste -Property and -Filter into a WQL query, so they
+        # must not be able to name another class.
+        if ($key -eq 'Property') {
+            foreach ($v in $values) {
+                if ($v -notmatch '^([A-Za-z_][A-Za-z0-9_]*|\*)$') { return "$Name -Property $v is not read-only" }
+            }
+        }
+        if ($key -eq 'Filter' -and $value -match '\b(FROM|SELECT|ASSOCIATORS|REFERENCES)\b|;') {
+            return "$Name -Filter $value is not read-only"
+        }
         if ($key -eq 'Namespace' -and $wmiNamespaces -notcontains $value) { return "$Name -Namespace $value is not read-only" }
         if ($key -eq $classParam) { $class = $value }
     }
