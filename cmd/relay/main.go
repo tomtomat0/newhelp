@@ -1,0 +1,104 @@
+// Command relay runs the RemoteHelp relay and manages its supporter accounts.
+//
+//	relay adduser --db accounts.json --name Tom
+//	relay serve --db accounts.json --listen :8080 [--tls-cert f --tls-key f]
+package main
+
+import (
+	"errors"
+	"flag"
+	"fmt"
+	"log"
+	"net/http"
+	"os"
+	"time"
+
+	"github.com/tomtomat0/newhelp/internal/relay"
+)
+
+const usage = `RemoteHelp relay
+
+Usage:
+  relay adduser --db accounts.json --name Tom
+      Create a supporter account and print its token (shown only once).
+  relay serve --db accounts.json --listen :8080 [--tls-cert cert.pem --tls-key key.pem]
+      Run the relay. Accounts are read at start; restart after adduser.
+`
+
+func main() {
+	if len(os.Args) < 2 {
+		fmt.Fprint(os.Stderr, usage)
+		os.Exit(2)
+	}
+	var err error
+	switch os.Args[1] {
+	case "adduser":
+		err = addUser(os.Args[2:])
+	case "serve":
+		err = serve(os.Args[2:])
+	case "-h", "--help", "help":
+		fmt.Print(usage)
+		return
+	default:
+		fmt.Fprint(os.Stderr, usage)
+		os.Exit(2)
+	}
+	if errors.Is(err, flag.ErrHelp) {
+		os.Exit(2)
+	}
+	if err != nil {
+		fmt.Fprintln(os.Stderr, "relay:", err)
+		os.Exit(1)
+	}
+}
+
+func addUser(args []string) error {
+	fs := flag.NewFlagSet("adduser", flag.ContinueOnError)
+	db := fs.String("db", "accounts.json", "accounts file")
+	name := fs.String("name", "", "supporter account name")
+	if err := fs.Parse(args); err != nil {
+		return err
+	}
+	if *name == "" {
+		return errors.New("adduser: --name is required")
+	}
+	acc, err := relay.LoadAccounts(*db)
+	if err != nil {
+		return err
+	}
+	token, err := acc.Add(*name)
+	if err != nil {
+		return err
+	}
+	fmt.Println(token)
+	return nil
+}
+
+func serve(args []string) error {
+	fs := flag.NewFlagSet("serve", flag.ContinueOnError)
+	db := fs.String("db", "accounts.json", "accounts file")
+	listen := fs.String("listen", ":8080", "listen address")
+	cert := fs.String("tls-cert", "", "TLS certificate file (enables HTTPS with --tls-key)")
+	key := fs.String("tls-key", "", "TLS key file")
+	if err := fs.Parse(args); err != nil {
+		return err
+	}
+	if (*cert == "") != (*key == "") {
+		return errors.New("serve: --tls-cert and --tls-key must be given together")
+	}
+	acc, err := relay.LoadAccounts(*db)
+	if err != nil {
+		return err
+	}
+	srv := &http.Server{
+		Addr:              *listen,
+		Handler:           relay.NewServer(acc, relay.Options{}).Handler(),
+		ReadHeaderTimeout: 10 * time.Second,
+	}
+	if *cert != "" {
+		log.Printf("relay listening on %s (TLS)", *listen)
+		return srv.ListenAndServeTLS(*cert, *key)
+	}
+	log.Printf("relay listening on %s", *listen)
+	return srv.ListenAndServe()
+}
