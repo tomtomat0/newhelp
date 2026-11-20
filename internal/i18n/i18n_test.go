@@ -55,6 +55,7 @@ func TestBriefStrings(t *testing.T) {
 		"connected":       {"Connected: %s. Close this window to end the session.", "Verbunden: %s. Schließen Sie dieses Fenster, um die Sitzung zu beenden."},
 		"act_readonly":    {"Checked: %s", "Geprüft: %s"},
 		"act_change":      {"Changed: %s", "Geändert: %s"},
+		"act_ran":         {"Ran: %s", "Ausgeführt: %s"},
 		"ended":           {"Session ended.", "Sitzung beendet."},
 		"wrong_code":      {"That code didn't work. New code:", "Der Code hat nicht funktioniert. Neuer Code:"},
 		"admin_needed":    {"RemoteHelp needs administrator rights. Please click Yes.", "RemoteHelp benötigt Administratorrechte. Bitte klicken Sie auf Ja."},

@@ -24,8 +24,9 @@ type ConsoleUI struct {
 	lang  string
 	in    io.Reader
 	out   io.Writer
-	codes int  // codes shown so far
-	ended bool // Ended has been called
+	codes int        // codes shown so far
+	ended bool       // Ended has been called
+	mode  proto.Mode // the session's mode, once asked
 	// flushInput discards keys typed before a question, so an Enter pressed
 	// while the code was shown can't answer it; nil does nothing.
 	flushInput func()
@@ -85,6 +86,7 @@ func (u *ConsoleUI) AskAllow(supporter string, mode proto.Mode) bool {
 	if mode == proto.ModeAuto {
 		modeKey = "mode_auto"
 	}
+	u.mode = mode
 	in := u.freshInput()
 	for {
 		fmt.Fprintf(u.out, "\n%s ", u.text("allow_q", printable(supporter), u.text(modeKey)))
@@ -125,6 +127,9 @@ func (u *ConsoleUI) Activity(kind ActivityKind, detail string) {
 		key = "act_readonly"
 	case ActRanChange:
 		key = "act_change"
+		if u.mode == proto.ModeAuto {
+			key = "act_ran" // nothing was classified or approved in Auto mode
+		}
 	case ActApprovalAsked:
 		key = "act_approval"
 	default:

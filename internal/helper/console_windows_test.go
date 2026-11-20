@@ -229,3 +229,23 @@ func TestConsoleWaitRetry(t *testing.T) {
 		t.Fatalf("WaitRetry with a cancelled context = %v", err)
 	}
 }
+
+func TestConsoleActivityRanInAutoMode(t *testing.T) {
+	for _, tc := range []struct {
+		lang      string
+		mode      proto.Mode
+		want, not string
+	}{
+		{"de", proto.ModeAuto, "Ausgeführt: Get-Service", "Geändert"},
+		{"en", proto.ModeAuto, "Ran: Get-Service", "Changed"},
+		{"de", proto.ModeSupervised, "Geändert: Get-Service", "Ausgeführt"},
+		{"en", proto.ModeSupervised, "Changed: Get-Service", "Ran:"},
+	} {
+		ui, out := newTestConsole(tc.lang, "y\n")
+		ui.AskAllow("Tom", tc.mode)
+		ui.Activity(ActRanChange, "Get-Service")
+		if got := out.String(); !strings.Contains(got, tc.want) || strings.Contains(got, tc.not) {
+			t.Errorf("%s %s: output %q, want %q and no %q", tc.lang, tc.mode, got, tc.want, tc.not)
+		}
+	}
+}
