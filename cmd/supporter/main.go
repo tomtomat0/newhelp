@@ -6,7 +6,6 @@
 package main
 
 import (
-	"bufio"
 	"context"
 	"errors"
 	"flag"
@@ -15,7 +14,6 @@ import (
 	"os"
 	"os/signal"
 	"path/filepath"
-	"strings"
 	"time"
 
 	"github.com/modelcontextprotocol/go-sdk/mcp"
@@ -136,12 +134,13 @@ func shellCmd(args []string, in io.Reader, out io.Writer) error {
 		return err
 	}
 	defer closeAudit()
-	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt)
-	defer stop()
 	defer endAll(m)
 
+	// Ctrl-C while connecting abandons the connection attempt.
+	cctx, stop := signal.NotifyContext(context.Background(), os.Interrupt)
 	fmt.Fprintln(out, "Connecting (the helpee must click Allow)...")
-	id, h, err := m.Connect(ctx, args[0])
+	id, h, err := m.Connect(cctx, args[0])
+	stop()
 	if err != nil {
 		return err
 	}
@@ -150,65 +149,18 @@ func shellCmd(args []string, in io.Reader, out io.Writer) error {
 		return err
 	}
 	fmt.Fprintf(out, "Connected to %s (user %s) in %s mode.\n", h.Computer, h.User, h.Mode)
-	return repl(ctx, sess, in, out)
-}
 
-// repl reads scripts from in and runs them. A script ends with a line holding
-// only "." or, once it has content, an empty line. "exit" ends the session.
-func repl(ctx context.Context, sess *supporter.Session, in io.Reader, out io.Writer) error {
-	sc := bufio.NewScanner(in)
-	sc.Buffer(make([]byte, 64*1024), 16*1024*1024)
-	const prompt = "PS> "
-	fmt.Fprintln(out, `Type PowerShell. End a script with a line containing only "." or an empty line. "exit" ends the session.`)
-	fmt.Fprint(out, prompt)
-	var script []string
-	for sc.Scan() {
-		line := sc.Text()
-		trimmed := strings.TrimSpace(line)
-		if len(script) == 0 && strings.EqualFold(trimmed, "exit") {
-			return nil
-		}
-		if trimmed != "." && !(trimmed == "" && len(script) > 0) {
-			if trimmed != "" || len(script) > 0 {
-				script = append(script, line)
-			}
-			if len(script) == 0 {
-				fmt.Fprint(out, prompt)
-			} else {
-				fmt.Fprint(out, "... ")
-			}
-			continue
-		}
-		if len(script) > 0 {
-			res, err := sess.Run(ctx, strings.Join(script, "\n"), 120*time.Second)
-			script = nil
-			switch {
-			case errors.Is(err, supporter.ErrApprovalDeclined):
-				fmt.Fprintln(out, "The supporter declined this change.")
-			case errors.Is(err, supporter.ErrSessionEnded):
-				fmt.Fprintln(out, "Session ended.")
-				return nil
-			case err != nil:
-				fmt.Fprintln(out, "error:", err)
+	sigs := make(chan os.Signal, 1)
+	signal.Notify(sigs, os.Interrupt)
+	defer signal.Stop(sigs)
+	interrupts := make(chan struct{}, 1)
+	go func() {
+		for range sigs {
+			select {
+			case interrupts <- struct{}{}:
 			default:
-				if res.Stdout != "" {
-					fmt.Fprintln(out, strings.TrimRight(res.Stdout, "\r\n"))
-				}
-				if res.Stderr != "" {
-					for _, l := range strings.Split(strings.TrimRight(res.Stderr, "\r\n"), "\n") {
-						fmt.Fprintln(out, "stderr: "+strings.TrimRight(l, "\r"))
-					}
-				}
-				if res.Truncated {
-					fmt.Fprintln(out, "(output truncated)")
-				}
-				if res.TimedOut {
-					fmt.Fprintln(out, "(timed out)")
-				}
-				fmt.Fprintf(out, "exit code %d\n", res.ExitCode)
 			}
 		}
-		fmt.Fprint(out, prompt)
-	}
-	return sc.Err()
+	}()
+	return repl(in, out, sess, interrupts)
 }
