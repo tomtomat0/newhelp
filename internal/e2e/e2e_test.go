@@ -7,11 +7,13 @@ import (
 	"bytes"
 	"context"
 	"errors"
+	"fmt"
 	"io"
 	"log"
 	"net"
 	"net/http/httptest"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -233,10 +235,11 @@ func TestE2EWrongCode(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	wrong := proto.FormatCode(channel, proto.NewSecret())
-	if wrong == first {
-		wrong = proto.FormatCode(channel, secret+"x")
+	n, err := strconv.Atoi(secret)
+	if err != nil {
+		t.Fatal(err)
 	}
+	wrong := proto.FormatCode(channel, fmt.Sprintf("%04d", (n+1)%10000))
 	_, _, err = m.Connect(ctx5(t), wrong)
 	if err == nil || !errors.Is(err, secure.ErrWrongCode) || !strings.Contains(err.Error(), "wrong code") {
 		t.Fatalf("Connect with a wrong code: err = %v, want wrong code", err)
@@ -465,11 +468,40 @@ func newThrottle(t *testing.T, target string, rate int) net.Listener {
 	return ln
 }
 
-// bigExec returns n bytes of output.
-type bigExec struct{ n int }
+// bigExec returns n bytes of output, all the character c ('a' if unset).
+type bigExec struct {
+	n int
+	c string
+}
 
 func (b bigExec) Run(context.Context, string, time.Duration) (helper.ExecResult, error) {
-	return helper.ExecResult{Stdout: strings.Repeat("a", b.n)}, nil
+	c := b.c
+	if c == "" {
+		c = "a"
+	}
+	return helper.ExecResult{Stdout: strings.Repeat(c, b.n)}, nil
+}
+
+// TestE2ELargeEscapedOutput: 1 MiB of output that JSON encodes six times
+// larger than the encrypted channel takes arrives cut, and the session goes on.
+func TestE2ELargeEscapedOutput(t *testing.T) {
+	r := newRig(t)
+	h := r.startHelper(bigExec{n: 1 << 20, c: "<"})
+	m := r.manager()
+	id, _, err := m.Connect(ctx5(t), h.code(t))
+	if err != nil {
+		t.Fatalf("Connect: %v", err)
+	}
+	s, _ := m.Get(id)
+	for range 2 {
+		res, err := s.Run(ctx5(t), "Get-Big", 0)
+		if err != nil {
+			t.Fatalf("Run: %v", err)
+		}
+		if !res.Truncated || len(res.Stdout) < 500000 || strings.Trim(res.Stdout, "<") != "" {
+			t.Fatalf("result: %d bytes, truncated %v", len(res.Stdout), res.Truncated)
+		}
+	}
 }
 
 // TestE2ESlowUploadIsNotDead: a large result on a slow upload keeps the
