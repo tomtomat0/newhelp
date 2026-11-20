@@ -1,0 +1,717 @@
+package supporter
+
+import (
+	"bytes"
+	"context"
+	"encoding/json"
+	"errors"
+	"io"
+	"log"
+	"net"
+	"net/http/httptest"
+	"os"
+	"path/filepath"
+	"runtime"
+	"strings"
+	"sync"
+	"testing"
+	"time"
+
+	"github.com/tomtomat0/newhelp/internal/helper"
+	"github.com/tomtomat0/newhelp/internal/proto"
+	"github.com/tomtomat0/newhelp/internal/relay"
+)
+
+var testInfo = proto.Hello{Computer: "OMA-PC", User: "oma", OSVersion: "Windows 11", Lang: "de"}
+
+// fakeExec is the helper's executor. If block is set, Run waits until its
+// context ends.
+type fakeExec struct {
+	stdout string
+	err    error
+	block  bool
+	delay  time.Duration
+
+	mu      sync.Mutex
+	scripts []string
+	started chan struct{}
+}
+
+func (f *fakeExec) Run(ctx context.Context, script string, timeout time.Duration) (helper.ExecResult, error) {
+	f.mu.Lock()
+	f.scripts = append(f.scripts, script)
+	f.mu.Unlock()
+	if f.started != nil {
+		f.started <- struct{}{}
+	}
+	if f.block {
+		<-ctx.Done()
+		return helper.ExecResult{}, ctx.Err()
+	}
+	time.Sleep(f.delay)
+	if f.err != nil {
+		return helper.ExecResult{}, f.err
+	}
+	return helper.ExecResult{Stdout: f.stdout, ExitCode: 3}, nil
+}
+
+func (f *fakeExec) Scripts() []string {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	return append([]string(nil), f.scripts...)
+}
+
+// fakeClassifier calls every script read-only if ok, else a change.
+type fakeClassifier struct{ ok bool }
+
+func (f fakeClassifier) ReadOnly(context.Context, string) (bool, string, error) {
+	if f.ok {
+		return true, "", nil
+	}
+	return false, "it restarts a service", nil
+}
+
+// fakeUI is the helpee. If hold is set, AskAllow waits until it is closed.
+type fakeUI struct {
+	allow bool
+	hold  chan struct{}
+
+	mu    sync.Mutex
+	ended []string
+}
+
+func (u *fakeUI) AskAllow(string, proto.Mode) bool {
+	if u.hold != nil {
+		<-u.hold
+	}
+	return u.allow
+}
+func (u *fakeUI) Activity(helper.ActivityKind, string) {}
+func (u *fakeUI) Ended(reason string)                  { u.mu.Lock(); u.ended = append(u.ended, reason); u.mu.Unlock() }
+func (u *fakeUI) Endeds() []string {
+	u.mu.Lock()
+	defer u.mu.Unlock()
+	return append([]string(nil), u.ended...)
+}
+
+var _ helper.UI = (*fakeUI)(nil)
+
+// fakeApprover is the human supporter.
+type fakeApprover struct {
+	mode     proto.Mode
+	modeErr  error
+	approve  bool
+	approErr error
+
+	mu    sync.Mutex
+	calls []approveCall
+}
+
+type approveCall struct{ sessionID, computer, script, reason string }
+
+func (a *fakeApprover) ChooseMode(context.Context) (proto.Mode, error) {
+	return a.mode, a.modeErr
+}
+
+func (a *fakeApprover) Approve(_ context.Context, sessionID, computer, script, reason string) (bool, error) {
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	a.calls = append(a.calls, approveCall{sessionID, computer, script, reason})
+	return a.approve, a.approErr
+}
+
+func (a *fakeApprover) Calls() []approveCall {
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	return append([]approveCall(nil), a.calls...)
+}
+
+// rig is an in-process relay plus a supporter account on it.
+type rig struct {
+	t     *testing.T
+	ts    *httptest.Server
+	token string
+}
+
+func newRig(t *testing.T) *rig {
+	t.Helper()
+	acc, err := relay.LoadAccounts(filepath.Join(t.TempDir(), "accounts.json"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	token, err := acc.Add("Tom")
+	if err != nil {
+		t.Fatal(err)
+	}
+	ts := httptest.NewUnstartedServer(relay.NewServer(acc, relay.Options{}).Handler())
+	ts.Config.ErrorLog = log.New(io.Discard, "", 0)
+	ts.Start()
+	t.Cleanup(ts.Close)
+	return &rig{t: t, ts: ts, token: token}
+}
+
+// helpee is one helper.RunClient on the rig's relay.
+type helpee struct {
+	code string
+	exec *fakeExec
+	ui   *fakeUI
+	done chan error
+	stop context.CancelFunc
+}
+
+func (r *rig) helpee(exec *fakeExec, cls fakeClassifier, ui *fakeUI) *helpee {
+	r.t.Helper()
+	ctx, cancel := context.WithCancel(context.Background())
+	h := &helpee{exec: exec, ui: ui, done: make(chan error, 1), stop: cancel}
+	codes := make(chan string, 10)
+	d := helper.Deps{Exec: exec, Classify: cls, UI: h.ui, Info: testInfo}
+	go func() {
+		h.done <- helper.RunClient(ctx, r.ts.URL, d, func(c string) {
+			select {
+			case codes <- c:
+			default:
+			}
+		})
+	}()
+	r.t.Cleanup(func() {
+		cancel()
+		select {
+		case <-h.done:
+		case <-time.After(5 * time.Second):
+			r.t.Error("helper did not stop")
+		}
+	})
+	select {
+	case h.code = <-codes:
+	case <-time.After(5 * time.Second):
+		r.t.Fatal("helper showed no code")
+	}
+	return h
+}
+
+func (r *rig) client(a Approver, audit io.Writer) *Client {
+	return &Client{RelayURL: r.ts.URL, Token: r.token, Approver: a, Audit: audit}
+}
+
+func ctx5(t *testing.T) context.Context {
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	t.Cleanup(cancel)
+	return ctx
+}
+
+// connect connects c to h and ends the session at cleanup.
+func connect(t *testing.T, c *Client, h *helpee) *Session {
+	t.Helper()
+	s, err := c.Connect(ctx5(t), h.code)
+	if err != nil {
+		t.Fatalf("Connect: %v", err)
+	}
+	t.Cleanup(func() { s.End(context.Background()) })
+	return s
+}
+
+func TestConnectHello(t *testing.T) {
+	r := newRig(t)
+	h := r.helpee(&fakeExec{}, fakeClassifier{ok: true}, &fakeUI{allow: true})
+	s := connect(t, r.client(&fakeApprover{mode: proto.ModeSupervised}, nil), h)
+
+	want := testInfo
+	want.Mode = proto.ModeSupervised
+	if got := s.Hello(); got != want {
+		t.Fatalf("Hello() = %+v, want %+v", got, want)
+	}
+}
+
+func TestConnectDenied(t *testing.T) {
+	r := newRig(t)
+	h := r.helpee(&fakeExec{}, fakeClassifier{ok: true}, &fakeUI{allow: false})
+	_, err := r.client(&fakeApprover{mode: proto.ModeSupervised}, nil).Connect(ctx5(t), h.code)
+	if !errors.Is(err, ErrDenied) {
+		t.Fatalf("Connect error = %v, want ErrDenied", err)
+	}
+}
+
+func TestConnectErrors(t *testing.T) {
+	r := newRig(t)
+	c := r.client(&fakeApprover{mode: proto.ModeSupervised}, nil)
+	if _, err := c.Connect(ctx5(t), "12ab"); !errors.Is(err, proto.ErrBadCode) {
+		t.Errorf("bad code: err = %v, want ErrBadCode", err)
+	}
+	h := r.helpee(&fakeExec{}, fakeClassifier{ok: true}, &fakeUI{allow: true})
+	c.Token = "wrong"
+	if _, err := c.Connect(ctx5(t), h.code); !errors.Is(err, relay.ErrBadToken) {
+		t.Errorf("bad token: err = %v, want ErrBadToken", err)
+	}
+}
+
+func TestRunReadOnly(t *testing.T) {
+	r := newRig(t)
+	exec := &fakeExec{stdout: "hello"}
+	h := r.helpee(exec, fakeClassifier{ok: true}, &fakeUI{allow: true})
+	a := &fakeApprover{mode: proto.ModeSupervised}
+	s := connect(t, r.client(a, nil), h)
+
+	res, err := s.Run(ctx5(t), "Get-Date", 10*time.Second)
+	if err != nil {
+		t.Fatalf("Run: %v", err)
+	}
+	if res.Stdout != "hello" || res.ExitCode != 3 {
+		t.Fatalf("result = %+v", res)
+	}
+	if n := len(a.Calls()); n != 0 {
+		t.Fatalf("Approve called %d times for a read-only script", n)
+	}
+}
+
+func TestRunApprovalFlow(t *testing.T) {
+	r := newRig(t)
+	exec := &fakeExec{stdout: "restarted"}
+	h := r.helpee(exec, fakeClassifier{ok: false}, &fakeUI{allow: true})
+	a := &fakeApprover{mode: proto.ModeSupervised, approve: true}
+	s := connect(t, r.client(a, nil), h)
+	script := "Restart-Service Spooler\n# ünïcode"
+
+	res, err := s.Run(ctx5(t), script, 0)
+	if err != nil {
+		t.Fatalf("Run: %v", err)
+	}
+	if res.Stdout != "restarted" {
+		t.Fatalf("result = %+v", res)
+	}
+	calls := a.Calls()
+	if len(calls) != 1 {
+		t.Fatalf("Approve called %d times, want 1", len(calls))
+	}
+	if c := calls[0]; c.script != script || c.computer != "OMA-PC" || c.reason != "it restarts a service" {
+		t.Fatalf("Approve(%+v)", c)
+	}
+	if got := exec.Scripts(); len(got) != 1 || got[0] != script {
+		t.Fatalf("executor ran %q", got)
+	}
+}
+
+func TestRunApprovalDeclined(t *testing.T) {
+	r := newRig(t)
+	exec := &fakeExec{}
+	h := r.helpee(exec, fakeClassifier{ok: false}, &fakeUI{allow: true})
+	a := &fakeApprover{mode: proto.ModeSupervised, approve: false}
+	s := connect(t, r.client(a, nil), h)
+
+	if _, err := s.Run(ctx5(t), "Remove-Item C:\\x", 0); !errors.Is(err, ErrApprovalDeclined) {
+		t.Fatalf("Run error = %v, want ErrApprovalDeclined", err)
+	}
+	if got := exec.Scripts(); len(got) != 0 {
+		t.Fatalf("executor ran %q", got)
+	}
+}
+
+func TestAutoModeSkipsApprover(t *testing.T) {
+	r := newRig(t)
+	exec := &fakeExec{stdout: "done"}
+	h := r.helpee(exec, fakeClassifier{ok: false}, &fakeUI{allow: true})
+	a := &fakeApprover{mode: proto.ModeAuto}
+	s := connect(t, r.client(a, nil), h)
+	if s.Hello().Mode != proto.ModeAuto {
+		t.Fatalf("mode = %q, want auto", s.Hello().Mode)
+	}
+	if _, err := s.Run(ctx5(t), "Restart-Service Spooler", 0); err != nil {
+		t.Fatalf("Run: %v", err)
+	}
+	if n := len(a.Calls()); n != 0 {
+		t.Fatalf("Approve called %d times in auto mode", n)
+	}
+}
+
+func TestApproverErrorsFailClosed(t *testing.T) {
+	r := newRig(t)
+	exec := &fakeExec{}
+	h := r.helpee(exec, fakeClassifier{ok: false}, &fakeUI{allow: true})
+	a := &fakeApprover{mode: proto.ModeAuto, modeErr: errors.New("no dialog"), approve: true, approErr: errors.New("no dialog")}
+	s := connect(t, r.client(a, nil), h)
+	if s.Hello().Mode != proto.ModeSupervised {
+		t.Fatalf("mode = %q after ChooseMode failed, want supervised", s.Hello().Mode)
+	}
+	if _, err := s.Run(ctx5(t), "Restart-Service Spooler", 0); !errors.Is(err, ErrApprovalDeclined) {
+		t.Fatalf("Run error = %v, want ErrApprovalDeclined", err)
+	}
+	if got := exec.Scripts(); len(got) != 0 {
+		t.Fatalf("executor ran %q", got)
+	}
+}
+
+func TestRunHelperError(t *testing.T) {
+	r := newRig(t)
+	h := r.helpee(&fakeExec{err: errors.New("powershell missing")}, fakeClassifier{ok: true}, &fakeUI{allow: true})
+	s := connect(t, r.client(&fakeApprover{mode: proto.ModeSupervised}, nil), h)
+	_, err := s.Run(ctx5(t), "Get-Date", 0)
+	if err == nil || !strings.Contains(err.Error(), "powershell missing") || errors.Is(err, ErrSessionEnded) {
+		t.Fatalf("Run error = %v, want the helper's message", err)
+	}
+}
+
+func TestRunSerialises(t *testing.T) {
+	r := newRig(t)
+	exec := &fakeExec{stdout: "ok", delay: 100 * time.Millisecond}
+	h := r.helpee(exec, fakeClassifier{ok: true}, &fakeUI{allow: true})
+	s := connect(t, r.client(&fakeApprover{mode: proto.ModeSupervised}, nil), h)
+
+	errs := make(chan error, 3)
+	for range 3 {
+		go func() {
+			_, err := s.Run(ctx5(t), "Get-Date", 0)
+			errs <- err
+		}()
+	}
+	for range 3 {
+		if err := <-errs; err != nil {
+			t.Errorf("Run: %v", err)
+		}
+	}
+	if n := len(exec.Scripts()); n != 3 {
+		t.Fatalf("executor ran %d scripts, want 3", n)
+	}
+}
+
+func TestConnectHelpeeDoesNotAnswer(t *testing.T) {
+	old := helloTimeout
+	helloTimeout = 200 * time.Millisecond
+	t.Cleanup(func() { helloTimeout = old })
+
+	r := newRig(t)
+	ui := &fakeUI{allow: true, hold: make(chan struct{})}
+	h := r.helpee(&fakeExec{}, fakeClassifier{ok: true}, ui)
+	_, err := r.client(&fakeApprover{mode: proto.ModeSupervised}, nil).Connect(ctx5(t), h.code)
+	if err == nil || err.Error() != "helpee did not answer" {
+		t.Fatalf("Connect error = %v, want \"helpee did not answer\"", err)
+	}
+	close(ui.hold) // the helpee allows too late: the helper sees the end
+	select {
+	case err := <-h.done:
+		if err != nil {
+			t.Fatalf("helper returned %v", err)
+		}
+		h.done <- nil
+	case <-time.After(5 * time.Second):
+		t.Fatal("helper did not see the end")
+	}
+}
+
+func TestRunCancelledDoesNotMakeNextRunBusy(t *testing.T) {
+	r := newRig(t)
+	exec := &fakeExec{stdout: "ok", delay: 300 * time.Millisecond}
+	h := r.helpee(exec, fakeClassifier{ok: true}, &fakeUI{allow: true})
+	s := connect(t, r.client(&fakeApprover{mode: proto.ModeSupervised}, nil), h)
+
+	ctx, cancel := context.WithTimeout(context.Background(), 50*time.Millisecond)
+	defer cancel()
+	if _, err := s.Run(ctx, "Get-Date", 0); !errors.Is(err, context.DeadlineExceeded) {
+		t.Fatalf("first Run error = %v, want DeadlineExceeded", err)
+	}
+	if _, err := s.Run(ctx5(t), "Get-Date", 0); err != nil {
+		t.Fatalf("second Run: %v", err)
+	}
+}
+
+// tcpProxy forwards to target until kill drops every connection.
+type tcpProxy struct {
+	ln    net.Listener
+	mu    sync.Mutex
+	conns []net.Conn
+}
+
+func newTCPProxy(t *testing.T, target string) *tcpProxy {
+	t.Helper()
+	ln, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	p := &tcpProxy{ln: ln}
+	t.Cleanup(p.kill)
+	go func() {
+		for {
+			in, err := ln.Accept()
+			if err != nil {
+				return
+			}
+			out, err := net.Dial("tcp", target)
+			if err != nil {
+				in.Close()
+				continue
+			}
+			p.mu.Lock()
+			p.conns = append(p.conns, in, out)
+			p.mu.Unlock()
+			go func() { io.Copy(out, in); out.Close() }()
+			go func() { io.Copy(in, out); in.Close() }()
+		}
+	}()
+	return p
+}
+
+func (p *tcpProxy) kill() {
+	p.ln.Close()
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	for _, c := range p.conns {
+		c.Close()
+	}
+}
+
+func TestRunSessionEndedWhenConnectionDrops(t *testing.T) {
+	r := newRig(t)
+	exec := &fakeExec{block: true, started: make(chan struct{}, 1)}
+	h := r.helpee(exec, fakeClassifier{ok: true}, &fakeUI{allow: true})
+	proxy := newTCPProxy(t, r.ts.Listener.Addr().String())
+	c := r.client(&fakeApprover{mode: proto.ModeSupervised}, nil)
+	c.RelayURL = "http://" + proxy.ln.Addr().String()
+	s := connect(t, c, h)
+
+	errc := make(chan error, 1)
+	go func() {
+		_, err := s.Run(context.Background(), "Start-Sleep 600", 0)
+		errc <- err
+	}()
+	<-exec.started
+	proxy.kill()
+	select {
+	case err := <-errc:
+		if !errors.Is(err, ErrSessionEnded) {
+			t.Fatalf("Run error = %v, want ErrSessionEnded", err)
+		}
+	case <-time.After(5 * time.Second):
+		t.Fatal("Run did not return within 5 s of the connection dropping")
+	}
+	select {
+	case <-s.readerDone:
+	case <-time.After(5 * time.Second):
+		t.Fatal("reader goroutine did not exit")
+	}
+}
+
+func TestRunSessionEndedByHelper(t *testing.T) {
+	r := newRig(t)
+	exec := &fakeExec{block: true, started: make(chan struct{}, 1)}
+	h := r.helpee(exec, fakeClassifier{ok: true}, &fakeUI{allow: true})
+	s := connect(t, r.client(&fakeApprover{mode: proto.ModeSupervised}, nil), h)
+
+	errc := make(chan error, 1)
+	go func() {
+		_, err := s.Run(context.Background(), "Start-Sleep 600", 0)
+		errc <- err
+	}()
+	<-exec.started
+	h.stop() // the helpee closes the helper
+	select {
+	case err := <-errc:
+		if !errors.Is(err, ErrSessionEnded) {
+			t.Fatalf("Run error = %v, want ErrSessionEnded", err)
+		}
+	case <-time.After(5 * time.Second):
+		t.Fatal("Run did not return within 5 s of the helper ending")
+	}
+	if _, err := s.Run(ctx5(t), "Get-Date", 0); !errors.Is(err, ErrSessionEnded) {
+		t.Fatalf("Run after end: %v, want ErrSessionEnded", err)
+	}
+}
+
+func TestSessionEnd(t *testing.T) {
+	r := newRig(t)
+	h := r.helpee(&fakeExec{}, fakeClassifier{ok: true}, &fakeUI{allow: true})
+	s := connect(t, r.client(&fakeApprover{mode: proto.ModeSupervised}, nil), h)
+	if err := s.End(ctx5(t)); err != nil {
+		t.Fatalf("End: %v", err)
+	}
+	select {
+	case err := <-h.done:
+		if err != nil {
+			t.Fatalf("helper returned %v", err)
+		}
+		h.done <- nil // for cleanup
+	case <-time.After(5 * time.Second):
+		t.Fatal("helper did not see the end")
+	}
+	if got := h.ui.Endeds(); len(got) != 1 || got[0] != "ended by supporter" {
+		t.Fatalf("helpee saw end reasons %q", got)
+	}
+	select {
+	case <-s.readerDone:
+	default:
+		t.Fatal("reader still running after End")
+	}
+	if _, err := s.Run(ctx5(t), "Get-Date", 0); !errors.Is(err, ErrSessionEnded) {
+		t.Fatalf("Run after End: %v, want ErrSessionEnded", err)
+	}
+}
+
+func TestManagerIDs(t *testing.T) {
+	r := newRig(t)
+	h1 := r.helpee(&fakeExec{}, fakeClassifier{ok: true}, &fakeUI{allow: true})
+	h2 := r.helpee(&fakeExec{}, fakeClassifier{ok: true}, &fakeUI{allow: true})
+	m := NewManager(r.client(&fakeApprover{mode: proto.ModeSupervised}, nil))
+	t.Cleanup(func() {
+		for _, s := range m.List() {
+			m.End(context.Background(), s.ID)
+		}
+	})
+
+	id1, hello, err := m.Connect(ctx5(t), h1.code)
+	if err != nil || id1 != "s1" || hello.Computer != "OMA-PC" {
+		t.Fatalf("Connect 1 = %q, %+v, %v", id1, hello, err)
+	}
+	id2, _, err := m.Connect(ctx5(t), h2.code)
+	if err != nil || id2 != "s2" {
+		t.Fatalf("Connect 2 = %q, %v", id2, err)
+	}
+	list := m.List()
+	if len(list) != 2 || list[0].ID != "s1" || list[1].ID != "s2" {
+		t.Fatalf("List = %+v", list)
+	}
+	if i := list[0]; i.Computer != "OMA-PC" || i.User != "oma" || i.Mode != "supervised" || i.Started.IsZero() {
+		t.Fatalf("List[0] = %+v", i)
+	}
+	if _, err := m.Get("s2"); err != nil {
+		t.Fatalf("Get(s2): %v", err)
+	}
+	if err := m.End(ctx5(t), "s1"); err != nil {
+		t.Fatalf("End(s1): %v", err)
+	}
+	if list := m.List(); len(list) != 1 || list[0].ID != "s2" {
+		t.Fatalf("List after End = %+v", list)
+	}
+	if _, err := m.Get("s1"); err == nil {
+		t.Fatal("Get(s1) after End succeeded")
+	}
+	if _, err := m.Get("s9"); err == nil {
+		t.Fatal("Get(s9) succeeded")
+	}
+}
+
+func TestConfigRoundTrip(t *testing.T) {
+	dir := t.TempDir()
+	t.Setenv("APPDATA", dir)
+	t.Setenv("HOME", dir)
+	if !strings.HasPrefix(ConfigPath(), dir) {
+		t.Fatalf("ConfigPath() = %q, want it under %q", ConfigPath(), dir)
+	}
+	if _, err := LoadConfig(); !errors.Is(err, os.ErrNotExist) {
+		t.Fatalf("LoadConfig before save: %v, want ErrNotExist", err)
+	}
+	want := Config{RelayURL: "https://relay.example", Token: "secret-token"}
+	if err := SaveConfig(want); err != nil {
+		t.Fatalf("SaveConfig: %v", err)
+	}
+	got, err := LoadConfig()
+	if err != nil || got != want {
+		t.Fatalf("LoadConfig = %+v, %v; want %+v", got, err, want)
+	}
+	if runtime.GOOS != "windows" {
+		fi, err := os.Stat(ConfigPath())
+		if err != nil || fi.Mode().Perm() != 0o600 {
+			t.Fatalf("config mode = %v, %v; want 0600", fi.Mode().Perm(), err)
+		}
+	}
+	if filepath.Dir(AuditPath()) != filepath.Dir(ConfigPath()) {
+		t.Fatalf("AuditPath() = %q, want next to %q", AuditPath(), ConfigPath())
+	}
+}
+
+type auditLine struct {
+	Time     string `json:"time"`
+	Session  string `json:"session"`
+	Computer string `json:"computer"`
+	Mode     string `json:"mode"`
+	Script   string `json:"script"`
+	Approval string `json:"approval"`
+	ExitCode *int   `json:"exit_code"`
+	TimedOut bool   `json:"timed_out"`
+	Error    string `json:"error"`
+}
+
+func readAudit(t *testing.T, buf *bytes.Buffer) []auditLine {
+	t.Helper()
+	var out []auditLine
+	for _, line := range strings.Split(strings.TrimSpace(buf.String()), "\n") {
+		if line == "" {
+			continue
+		}
+		var l auditLine
+		if err := json.Unmarshal([]byte(line), &l); err != nil {
+			t.Fatalf("audit line %q: %v", line, err)
+		}
+		if _, err := time.Parse(time.RFC3339, l.Time); err != nil {
+			t.Fatalf("audit time %q: %v", l.Time, err)
+		}
+		out = append(out, l)
+	}
+	return out
+}
+
+func TestAuditLogsApproval(t *testing.T) {
+	r := newRig(t)
+	h := r.helpee(&fakeExec{stdout: "ok"}, fakeClassifier{ok: false}, &fakeUI{allow: true})
+	var buf bytes.Buffer
+	m := NewManager(r.client(&fakeApprover{mode: proto.ModeSupervised, approve: true}, &buf))
+	id, _, err := m.Connect(ctx5(t), h.code)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { m.End(context.Background(), id) })
+	s, err := m.Get(id)
+	if err != nil {
+		t.Fatal(err)
+	}
+	script := "Restart-Service \"Spooler\"\r\n"
+	if _, err := s.Run(ctx5(t), script, 0); err != nil {
+		t.Fatal(err)
+	}
+	lines := readAudit(t, &buf)
+	if len(lines) != 1 {
+		t.Fatalf("audit has %d lines, want 1:\n%s", len(lines), buf.String())
+	}
+	l := lines[0]
+	if l.Session != "s1" || l.Computer != "OMA-PC" || l.Mode != "supervised" || l.Script != script ||
+		l.Approval != "given" || l.ExitCode == nil || *l.ExitCode != 3 || l.TimedOut || l.Error != "" {
+		t.Fatalf("audit line = %+v", l)
+	}
+}
+
+func TestAuditLogsDeclinedAndReadOnly(t *testing.T) {
+	r := newRig(t)
+	h := r.helpee(&fakeExec{stdout: "ok"}, fakeClassifier{ok: false}, &fakeUI{allow: true})
+	var buf bytes.Buffer
+	s := connect(t, r.client(&fakeApprover{mode: proto.ModeSupervised, approve: false}, &buf), h)
+	s.Run(ctx5(t), "Remove-Item x", 0)
+
+	h2 := r.helpee(&fakeExec{stdout: "ok"}, fakeClassifier{ok: true}, &fakeUI{allow: true})
+	s2 := connect(t, r.client(&fakeApprover{mode: proto.ModeSupervised}, &buf), h2)
+	s2.Run(ctx5(t), "Get-Date", 0)
+
+	lines := readAudit(t, &buf)
+	if len(lines) != 2 {
+		t.Fatalf("audit has %d lines, want 2:\n%s", len(lines), buf.String())
+	}
+	if l := lines[0]; l.Approval != "declined" || l.ExitCode != nil || l.Error == "" || l.Script != "Remove-Item x" {
+		t.Fatalf("declined line = %+v", l)
+	}
+	if l := lines[1]; l.Approval != "not_needed" || l.ExitCode == nil || l.Error != "" {
+		t.Fatalf("read-only line = %+v", l)
+	}
+}
+
+func TestApprovalText(t *testing.T) {
+	short := approvalText("s1", "OMA-PC", "Restart-Service Spooler", "it restarts a service")
+	for _, want := range []string{"OMA-PC", "s1", "it restarts a service", "Restart-Service Spooler"} {
+		if !strings.Contains(short, want) {
+			t.Errorf("approval text lacks %q:\n%s", want, short)
+		}
+	}
+	if strings.Contains(short, "truncated") {
+		t.Errorf("short script marked truncated:\n%s", short)
+	}
+
+	long := strings.Repeat("ä", 1500) + "TAIL"
+	text := approvalText("s1", "OMA-PC", long, "r")
+	if !strings.Contains(text, strings.Repeat("ä", 1500)+"… (truncated)") || strings.Contains(text, "TAIL") {
+		t.Errorf("long script not cut at 1500 characters")
+	}
+}
