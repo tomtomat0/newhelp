@@ -20,6 +20,7 @@ import (
 	"github.com/tomtomat0/newhelp/internal/helper"
 	"github.com/tomtomat0/newhelp/internal/proto"
 	"github.com/tomtomat0/newhelp/internal/relay"
+	"github.com/tomtomat0/newhelp/internal/secure"
 )
 
 var testInfo = proto.Hello{Computer: "OMA-PC", User: "oma", OSVersion: "Windows 11", Lang: "de"}
@@ -713,5 +714,136 @@ func TestApprovalText(t *testing.T) {
 	text := approvalText("s1", "OMA-PC", long, "r")
 	if !strings.Contains(text, strings.Repeat("ä", 1500)+"… (truncated)") || strings.Contains(text, "TAIL") {
 		t.Errorf("long script not cut at 1500 characters")
+	}
+}
+
+func TestApprovalTextTruncationWarning(t *testing.T) {
+	long := strings.Repeat("x", 1500) + "TAIL"
+	text := approvalText("s1", "OMA-PC", long, "r")
+	want := "Only the first 1500 of 1504 characters are shown. Decline unless you have reviewed the full script."
+	if !strings.Contains(text, want) {
+		t.Errorf("long script approval lacks %q:\n%s", want, text)
+	}
+	if short := approvalText("s1", "OMA-PC", "Get-Date", "r"); strings.Contains(short, "Only the first") {
+		t.Errorf("short script has a truncation warning:\n%s", short)
+	}
+}
+
+func TestApprovalTextShowsControlCharacters(t *testing.T) {
+	for _, tc := range []struct{ name, script, want, unwanted string }{
+		{"carriage return", "Remove-Item C:\\Users -Recurse\rGet-Date", `-Recurse\rGet-Date`, "\r"},
+		{"escape", "Remove-Item x\x1b[1A\x1b[2KGet-Date", `\x1b[1A\x1b[2KGet-Date`, "\x1b"},
+		{"bidi override", "Get-Date \u202eetad-teG", `\u202eetad-teG`, "\u202e"},
+		{"zero width", "Remove\u200b-Item", `Remove\u200b-Item`, "\u200b"},
+		{"C1 control", "a\u009bb", `a\u009bb`, "\u009b"},
+		{"delete", "a\x7fb", `a\x7fb`, "\x7f"},
+		{"line separator", "a\u2028b", `a\u2028b`, "\u2028"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			text := approvalText("s1", "OMA-PC", tc.script, "r")
+			if !strings.Contains(text, tc.want) || strings.Contains(text, tc.unwanted) {
+				t.Errorf("approval text for %q:\n%s\nwant it to contain %q and no raw %q", tc.script, text, tc.want, tc.unwanted)
+			}
+		})
+	}
+
+	// Reason and computer name come from the helper side and are escaped too.
+	text := approvalText("s1", "PC\rEVIL", "Get-Date", "reads\x1b[2K only")
+	if !strings.Contains(text, `PC\rEVIL`) || !strings.Contains(text, `reads\x1b[2K only`) || strings.ContainsAny(text, "\r\x1b") {
+		t.Errorf("computer or reason not escaped:\n%s", text)
+	}
+
+	// CRLF line endings are ordinary newlines; tabs stay.
+	text = approvalText("s1", "OMA-PC", "Get-Date\r\n\tGet-Service", "r")
+	if !strings.Contains(text, "Get-Date\n\tGet-Service") {
+		t.Errorf("CRLF or tab mangled:\n%s", text)
+	}
+}
+
+func TestApprovalTextCollapsesBlankLines(t *testing.T) {
+	text := approvalText("s1", "OMA-PC", "Get-Date"+strings.Repeat("\n", 51)+"Remove-Item x", "r")
+	if !strings.Contains(text, "Get-Date\n[50 blank lines]\nRemove-Item x") {
+		t.Errorf("blank lines not collapsed:\n%s", text)
+	}
+	text = approvalText("s1", "OMA-PC", "a\n  \n\t\n \nb", "r") // whitespace-only lines count as blank
+	if !strings.Contains(text, "a\n[3 blank lines]\nb") {
+		t.Errorf("whitespace-only lines not collapsed:\n%s", text)
+	}
+	text = approvalText("s1", "OMA-PC", "a\n\n\nb", "r") // two blank lines are kept
+	if !strings.Contains(text, "a\n\n\nb") {
+		t.Errorf("two blank lines changed:\n%s", text)
+	}
+}
+
+func TestNilApproverIsSupervisedAndDeclines(t *testing.T) {
+	r := newRig(t)
+	exec := &fakeExec{}
+	h := r.helpee(exec, fakeClassifier{ok: false}, &fakeUI{allow: true})
+	s := connect(t, r.client(nil, nil), h)
+	if s.Hello().Mode != proto.ModeSupervised {
+		t.Fatalf("mode = %q with no Approver, want supervised", s.Hello().Mode)
+	}
+	if _, err := s.Run(ctx5(t), "Restart-Service Spooler", 0); !errors.Is(err, ErrApprovalDeclined) {
+		t.Fatalf("Run error = %v, want ErrApprovalDeclined", err)
+	}
+	if got := exec.Scripts(); len(got) != 0 {
+		t.Fatalf("executor ran %q", got)
+	}
+}
+
+func TestHelloModeMismatchAborts(t *testing.T) {
+	r := newRig(t)
+	ctx := ctx5(t)
+	conn, channel, waitPaired, err := relay.DialHelper(ctx, r.ts.URL)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { conn.Close() })
+	secret := proto.NewSecret()
+
+	// A helper that answers start with hello in auto mode, then reports what
+	// it receives next.
+	afterHello := make(chan string, 1)
+	go func() {
+		defer close(afterHello)
+		if _, err := waitPaired(ctx); err != nil {
+			return
+		}
+		ch, err := secure.Handshake(ctx, conn, secure.RoleHelper, secret)
+		if err != nil {
+			return
+		}
+		defer ch.Close()
+		if _, err := ch.Recv(ctx); err != nil { // start
+			return
+		}
+		hello := testInfo
+		hello.Mode = proto.ModeAuto
+		b, _ := proto.Encode(proto.THello, "", hello)
+		if ch.Send(ctx, b) != nil {
+			return
+		}
+		b, err = ch.Recv(ctx)
+		if err != nil {
+			return
+		}
+		env, _ := proto.Decode(b)
+		afterHello <- env.Type
+		if _, err := ch.Recv(ctx); err != nil {
+			afterHello <- "closed"
+		}
+	}()
+
+	c := r.client(&fakeApprover{mode: proto.ModeSupervised}, nil)
+	_, err = c.Connect(ctx, proto.FormatCode(channel, secret))
+	if err == nil || !strings.Contains(err.Error(), "mode") {
+		t.Fatalf("Connect error = %v, want a mode mismatch", err)
+	}
+	var got []string
+	for typ := range afterHello {
+		got = append(got, typ)
+	}
+	if len(got) != 2 || got[0] != proto.TEnd || got[1] != "closed" {
+		t.Fatalf("helper saw %q after hello, want end then the connection closed", got)
 	}
 }

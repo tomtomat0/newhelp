@@ -11,8 +11,10 @@ import (
 	"fmt"
 	"io"
 	"strconv"
+	"strings"
 	"sync"
 	"time"
+	"unicode"
 
 	"github.com/tomtomat0/newhelp/internal/proto"
 	"github.com/tomtomat0/newhelp/internal/relay"
@@ -410,13 +412,68 @@ func errorMessage(env proto.Envelope) string {
 	return e.Message
 }
 
-// approvalText is what the supporter reads before approving a change.
+// approvalText is what the supporter reads before approving a change. The
+// script, reason and computer name come from the agent or the helper side, so
+// anything that could make the text look different from what is approved
+// (control characters, bidi and zero-width characters, screens of blank
+// lines) is shown as a visible escape.
 func approvalText(sessionID, computer, script, reason string) string {
+	warning := ""
 	if r := []rune(script); len(r) > maxApprovalScript {
-		script = string(r[:maxApprovalScript]) + "… (truncated)"
+		warning = fmt.Sprintf("Only the first %d of %d characters are shown. Decline unless you have reviewed the full script.\n\n",
+			maxApprovalScript, len(r))
+		script = visible(string(r[:maxApprovalScript])) + "… (truncated)"
+	} else {
+		script = visible(script)
 	}
-	return fmt.Sprintf("The AI agent wants to make a change on %s (session %s).\n\nReason: %s\n\nScript:\n%s\n\nAllow this change?",
-		computer, sessionID, reason, script)
+	return fmt.Sprintf("The AI agent wants to make a change on %s (session %s).\n\nReason: %s\n\n%sScript:\n%s\n\nAllow this change?",
+		visible(computer), sessionID, visible(reason), warning, script)
+}
+
+// visible escapes control and format characters (except newline and tab) and
+// collapses runs of more than two blank lines into "[N blank lines]". CRLF
+// counts as a newline.
+func visible(s string) string {
+	s = strings.ReplaceAll(s, "\r\n", "\n")
+	var b strings.Builder
+	for _, r := range s {
+		switch {
+		case r == '\n' || r == '\t':
+			b.WriteRune(r)
+		case r == '\r':
+			b.WriteString(`\r`)
+		case r < 0x20 || r == 0x7f:
+			fmt.Fprintf(&b, `\x%02x`, r)
+		case unicode.IsControl(r) || unicode.In(r, unicode.Cf, unicode.Zl, unicode.Zp):
+			fmt.Fprintf(&b, `\u%04x`, r)
+		default:
+			b.WriteRune(r)
+		}
+	}
+
+	lines := strings.Split(b.String(), "\n")
+	out := make([]string, 0, len(lines))
+	blank := 0
+	flush := func() {
+		if blank > 2 {
+			out = append(out, fmt.Sprintf("[%d blank lines]", blank))
+		} else {
+			for range blank {
+				out = append(out, "")
+			}
+		}
+		blank = 0
+	}
+	for _, l := range lines {
+		if strings.TrimSpace(l) == "" {
+			blank++
+			continue
+		}
+		flush()
+		out = append(out, l)
+	}
+	flush()
+	return strings.Join(out, "\n")
 }
 
 // Approval values in the audit log.
