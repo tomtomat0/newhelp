@@ -1,0 +1,70 @@
+package i18n
+
+import (
+	"strings"
+	"testing"
+)
+
+func TestT(t *testing.T) {
+	tests := []struct{ lang, key, want string }{
+		{"de", "code_title", "Ihr Code:"},
+		{"en", "code_title", "Your code:"},
+		{"fr", "code_title", "Your code:"},
+		{"", "ended", "Session ended."},
+		{"de", "ended", "Sitzung beendet."},
+		{"de", "no_such_key", "no_such_key"},
+		{"en", "no_such_key", "no_such_key"},
+	}
+	for _, tt := range tests {
+		if got := T(tt.lang, tt.key); got != tt.want {
+			t.Errorf("T(%q, %q) = %q, want %q", tt.lang, tt.key, got, tt.want)
+		}
+	}
+}
+
+func TestAllKeysTranslated(t *testing.T) {
+	en, de := messages["en"], messages["de"]
+	if len(en) == 0 {
+		t.Fatal("no English messages")
+	}
+	for k := range en {
+		if de[k] == "" {
+			t.Errorf("key %q has no German text", k)
+		}
+	}
+	for k := range de {
+		if en[k] == "" {
+			t.Errorf("key %q has no English text", k)
+		}
+	}
+	// Placeholders must match so a translation can't break fmt.Sprintf.
+	for k, e := range en {
+		if strings.Count(e, "%") != strings.Count(de[k], "%") {
+			t.Errorf("key %q: placeholders differ: %q vs %q", k, e, de[k])
+		}
+	}
+}
+
+func TestBriefStrings(t *testing.T) {
+	want := map[string][2]string{
+		"code_title":      {"Your code:", "Ihr Code:"},
+		"code_hint":       {"Read this code to your supporter.", "Lesen Sie diesen Code Ihrem Helfer vor."},
+		"allow_q":         {"%s wants to connect to this PC (%s). Allow? [Y/N]", "%s möchte sich mit diesem PC verbinden (%s). Erlauben? [J/N]"},
+		"mode_supervised": {"changes need approval", "Änderungen nur mit Freigabe"},
+		"mode_auto":       {"automatic", "automatisch"},
+		"connected":       {"Connected: %s. Close this window to end the session.", "Verbunden: %s. Schließen Sie dieses Fenster, um die Sitzung zu beenden."},
+		"act_readonly":    {"Checked: %s", "Geprüft: %s"},
+		"act_change":      {"Changed: %s", "Geändert: %s"},
+		"ended":           {"Session ended.", "Sitzung beendet."},
+		"wrong_code":      {"That code didn't work. New code:", "Der Code hat nicht funktioniert. Neuer Code:"},
+		"admin_needed":    {"RemoteHelp needs administrator rights. Please click Yes.", "RemoteHelp benötigt Administratorrechte. Bitte klicken Sie auf Ja."},
+	}
+	for k, w := range want {
+		if got := T("en", k); got != w[0] {
+			t.Errorf("en %s = %q, want %q", k, got, w[0])
+		}
+		if got := T("de", k); got != w[1] {
+			t.Errorf("de %s = %q, want %q", k, got, w[1])
+		}
+	}
+}
