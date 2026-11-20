@@ -606,3 +606,34 @@ func TestFirstLine(t *testing.T) {
 		}
 	}
 }
+
+func TestServeInvalidRunBodyContinues(t *testing.T) {
+	h := started(t, proto.ModeAuto)
+	h.sendRaw([]byte(`{"type":"run","id":"m1","body":{"script":42}}`))
+	var e proto.Error
+	h.recvType(proto.TError, "m1", &e)
+	if e.Message != "invalid run" {
+		t.Fatalf("error = %q", e.Message)
+	}
+	if len(h.exec.Calls()) != 0 {
+		t.Fatal("executor called for invalid run")
+	}
+	h.run("ok", "Get-Date", 0, "")
+	h.recvType(proto.TResult, "ok", nil)
+}
+
+func TestServeInvalidModeRejected(t *testing.T) {
+	h := newHarness(t, true)
+	h.send(proto.TStart, "", proto.Start{Mode: "yolo"})
+	var e proto.Error
+	h.recvType(proto.TError, "", &e)
+	if e.Message != "invalid mode" {
+		t.Fatalf("error = %q", e.Message)
+	}
+	if err := h.wait(); err == nil {
+		t.Fatal("Serve = nil, want error")
+	}
+	if h.ui.askedBy != "" {
+		t.Fatal("helpee was asked to allow an invalid mode")
+	}
+}

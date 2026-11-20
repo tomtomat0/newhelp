@@ -142,13 +142,17 @@ func Serve(ctx context.Context, ch Chan, supporter string, d Deps) error {
 		}
 		return ErrDenied
 	}
+	// Deadlines are fixed before hello so the peer can't observe the session
+	// before its clock starts.
+	start := d.Now()
+	sessionEnd, idleEnd := start.Add(MaxSession), start.Add(IdleTimeout)
 	hello := d.Info
 	hello.Mode = mode
 	if err := s.send(proto.THello, "", hello); err != nil {
 		return err
 	}
 	d.UI.Activity(ActConnected, supporter)
-	return s.loop(ctx, msgs, mode)
+	return s.loop(ctx, msgs, mode, sessionEnd, idleEnd)
 }
 
 type inbound struct {
@@ -215,10 +219,7 @@ func (s *session) awaitStart(ctx context.Context, msgs <-chan inbound) (proto.Mo
 }
 
 // loop handles run and end messages until the session ends.
-func (s *session) loop(ctx context.Context, msgs <-chan inbound, mode proto.Mode) error {
-	sessionEnd := s.d.Now().Add(MaxSession)
-	idleEnd := s.d.Now().Add(IdleTimeout)
-
+func (s *session) loop(ctx context.Context, msgs <-chan inbound, mode proto.Mode, sessionEnd, idleEnd time.Time) error {
 	var (
 		busy       bool
 		cancelWork context.CancelFunc = func() {}
