@@ -125,6 +125,12 @@ func (c *Client) Connect(ctx context.Context, code string) (*Session, error) {
 	if s.ended() {
 		return nil, s.endedErr()
 	}
+	if err := ctx.Err(); err != nil {
+		// Cancelled while the supporter chose: no session is requested.
+		s.shutdown(reasonEndedBySupporter)
+		<-s.readerDone
+		return nil, err
+	}
 	if err := s.send(proto.TStart, "", proto.Start{Mode: mode}); err != nil {
 		s.shutdown("connection lost")
 		return nil, s.endedErr()
@@ -318,6 +324,10 @@ func (s *Session) run(ctx context.Context, script string, timeout time.Duration,
 			return proto.Result{}, ErrApprovalDeclined
 		}
 		rec.Approval = approvalGiven
+		if err := ctx.Err(); err != nil {
+			// The approval came after the call was cancelled: don't run it.
+			return proto.Result{}, err
+		}
 		run.ApprovedSHA256 = proto.ScriptHash(script)
 		if env, err = s.request(ctx, run, release); err != nil {
 			return proto.Result{}, err

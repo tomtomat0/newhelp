@@ -176,10 +176,18 @@ type helpee struct {
 
 func (r *rig) helpee(exec *fakeExec, cls fakeClassifier, ui *fakeUI) *helpee {
 	r.t.Helper()
+	h := r.helpeeUI(exec, cls, ui)
+	h.ui = ui
+	return h
+}
+
+// helpeeUI is helpee with any helpee UI; the result's ui field is nil.
+func (r *rig) helpeeUI(exec *fakeExec, cls fakeClassifier, ui helper.UI) *helpee {
+	r.t.Helper()
 	ctx, cancel := context.WithCancel(context.Background())
-	h := &helpee{exec: exec, ui: ui, done: make(chan error, 1), stop: cancel}
+	h := &helpee{exec: exec, done: make(chan error, 1), stop: cancel}
 	codes := make(chan string, 10)
-	d := helper.Deps{Exec: exec, Classify: cls, UI: h.ui, Info: testInfo}
+	d := helper.Deps{Exec: exec, Classify: cls, UI: ui, Info: testInfo}
 	go func() {
 		h.done <- helper.RunClient(ctx, r.ts.URL, d, func(c string) {
 			select {
@@ -938,3 +946,63 @@ func TestConnectAnswersPingsDuringModeChoice(t *testing.T) {
 		t.Fatalf("Run = %+v, %v", res, err)
 	}
 }
+
+// TestRunApprovedAfterCancelDoesNotRun: a Yes that comes after the tool call
+// was cancelled must not send the approved run.
+func TestRunApprovedAfterCancelDoesNotRun(t *testing.T) {
+	r := newRig(t)
+	exec := &fakeExec{stdout: "ok"}
+	h := r.helpee(exec, fakeClassifier{ok: false}, &fakeUI{allow: true})
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	a := &fakeApprover{mode: proto.ModeSupervised, approve: true, onApprove: cancel}
+	s := connect(t, r.client(a, nil), h)
+
+	if _, err := s.Run(ctx, "Restart-Service Spooler", 0); !errors.Is(err, context.Canceled) {
+		t.Fatalf("Run error = %v, want context.Canceled", err)
+	}
+	a.onApprove = nil
+	a.approve = false
+	// The next run is answered (declined) rather than finding the session
+	// busy, and the cancelled one never reached the executor.
+	if _, err := s.Run(ctx5(t), "Get-Date", 0); !errors.Is(err, ErrApprovalDeclined) {
+		t.Fatalf("next Run error = %v, want ErrApprovalDeclined", err)
+	}
+	if got := exec.Scripts(); len(got) != 0 {
+		t.Fatalf("executor ran %q after the approval came too late", got)
+	}
+}
+
+// TestConnectCancelledDuringModeChoice: if the tool call is cancelled while
+// the supporter picks the mode, no session is requested.
+func TestConnectCancelledDuringModeChoice(t *testing.T) {
+	r := newRig(t)
+	asked := make(chan struct{}, 1)
+	ui := &askRecorder{asked: asked}
+	exec := &fakeExec{}
+	h := r.helpeeUI(exec, fakeClassifier{ok: true}, ui)
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	a := &fakeApprover{mode: proto.ModeAuto, onChoose: cancel}
+	if _, err := r.client(a, nil).Connect(ctx, h.code); !errors.Is(err, context.Canceled) {
+		t.Fatalf("Connect error = %v, want context.Canceled", err)
+	}
+	select {
+	case <-asked:
+		t.Fatal("the helpee was asked to allow a session after Connect was cancelled")
+	case err := <-h.done:
+		h.done <- err
+	case <-time.After(5 * time.Second):
+		t.Fatal("helper still waiting for start after the supporter gave up")
+	}
+}
+
+// askRecorder is a helpee UI that reports being asked to allow.
+type askRecorder struct{ asked chan struct{} }
+
+func (u *askRecorder) AskAllow(string, proto.Mode) bool {
+	u.asked <- struct{}{}
+	return true
+}
+func (u *askRecorder) Activity(helper.ActivityKind, string) {}
+func (u *askRecorder) Ended(string)                         {}
