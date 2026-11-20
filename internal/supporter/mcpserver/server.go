@@ -143,7 +143,7 @@ func New(m *supporter.Manager) *mcp.Server {
 
 	mcp.AddTool(s, &mcp.Tool{
 		Name:        "connect",
-		Description: "Connect to a helpee's PC using the 8-digit code they read to you. The helpee must click Allow; the human supporter chooses Supervised or Auto mode.",
+		Description: "Connect to a helpee's PC using the 8-digit code they read to you. The helpee must allow it in the helper window; the human supporter chooses Supervised or Auto mode.",
 	}, func(ctx context.Context, _ *mcp.CallToolRequest, in connectIn) (*mcp.CallToolResult, connectOut, error) {
 		id, h, err := m.Connect(ctx, in.Code)
 		if err != nil {
@@ -167,7 +167,7 @@ func New(m *supporter.Manager) *mcp.Server {
 
 	mcp.AddTool(s, &mcp.Tool{
 		Name:        "run_powershell",
-		Description: "Run a Windows PowerShell 5.1 script as administrator on the helpee's PC. In Supervised mode, scripts that may change the PC wait for the human supporter's approval. Output is UTF-8; each stream is capped at 1 MiB.",
+		Description: "Run a Windows PowerShell 5.1 script as administrator on the helpee's PC. In Supervised mode, scripts that may change the PC wait for the human supporter's approval. Output is UTF-8; each stream is capped at 1 MiB, and both are cut further (truncated is set) if the result would not fit in one message.",
 	}, func(ctx context.Context, _ *mcp.CallToolRequest, in runIn) (*mcp.CallToolResult, runOut, error) {
 		sess, err := m.Get(in.Session)
 		if err != nil {

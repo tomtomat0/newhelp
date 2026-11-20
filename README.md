@@ -34,7 +34,9 @@ Output: `bin\relay.exe`, `bin\relay-linux-amd64`, `bin\helper.exe`,
 `bin\supporter.exe`. Without `REMOTEHELP_RELAY` the script warns and
 `helper.exe` must be started with `--relay URL`. If `REMOTEHELP_SIGN_CERT`
 (and `REMOTEHELP_SIGN_PASS`) are set, `helper.exe` and `supporter.exe` are
-signed with `signtool`, which avoids most SmartScreen warnings.
+signed with `signtool`. Only a certificate from a trusted code-signing
+authority reduces SmartScreen warnings (planned for milestone 4); a
+self-signed certificate does not avoid them.
 
 ## Supporter
 
@@ -60,10 +62,20 @@ signed with `signtool`, which avoids most SmartScreen warnings.
 read-only run at once; anything that may change the PC needs your approval in
 a dialog showing the script and the reason (the default button is No).
 *Auto*: everything runs without asking you. In both modes the helpee must
-first click Allow, and can close the window to end the session at any time.
+first allow the session in the helper window (by typing J or Y and pressing
+Enter), and can close the window to end the session at any time.
 
-**Approvals.** Approval dialogs only appear on your PC; the AI agent cannot
-click them. If a dialog cannot be shown, the change is declined.
+**Approvals.** Approval dialogs only appear on your PC. A long script is cut
+to 40 lines of at most 100 characters in the dialog, with a warning; decline
+unless you have read the whole script elsewhere. If a dialog cannot be shown,
+the change is declined.
+
+**Trust boundary.** The mode and approvals are human decisions only as long
+as the AI agent is confined to RemoteHelp's MCP tools. An agent that can run
+shell commands or automate the desktop on the supporter PC could answer the
+dialogs itself or read the relay token in `supporter.json`, so do not give
+it that unattended. The approval hash binds which script runs, not who
+approved it.
 
 **Audit log.** Every run is recorded as one JSON line in
 `%APPDATA%\RemoteHelp\audit.log` (next to `supporter.json`).
@@ -76,13 +88,17 @@ click them. If a dialog cannot be shown, the change is declined.
 2. Öffnen Sie die Datei. Erscheint die blaue Windows-Meldung („Der Computer
    wurde durch Windows geschützt"), klicken Sie auf **Weitere Informationen**
    und dann auf **Trotzdem ausführen**.
-3. Bei der Frage „Möchten Sie zulassen, dass diese App Änderungen an Ihrem
-   Gerät vornimmt?" klicken Sie auf **Ja**.
+3. Bei der Frage „Möchten Sie zulassen, dass durch diese App Änderungen an
+   Ihrem Gerät vorgenommen werden?" klicken Sie auf **Ja**.
 4. Im schwarzen Fenster erscheint ein 8-stelliger Code. Lesen Sie ihn der
    Person vor, die Ihnen hilft.
-5. Es erscheint die Frage, ob Sie den Zugriff erlauben. Klicken Sie auf
-   **Zulassen**, wenn Sie die Person kennen.
+5. Im Fenster erscheint die Frage, ob Sie den Zugriff erlauben. Wenn Sie die
+   Person kennen, tippen Sie **J** und drücken Sie die **Eingabetaste**
+   (**N** und Eingabetaste lehnt ab).
 6. Zum Beenden schließen Sie einfach das Fenster.
+
+Meldet das Fenster, dass mehrere Verbindungsversuche fehlgeschlagen sind,
+drücken Sie die Eingabetaste für einen neuen Code.
 
 ### English
 
@@ -93,9 +109,12 @@ click them. If a dialog cannot be shown, the change is declined.
    click **Yes**.
 4. An 8-digit code appears in the black window. Read it to the person who is
    helping you.
-5. You are asked whether to allow access. Click **Allow** if you know the
-   person.
+5. The window asks whether to allow access. If you know the person, type
+   **Y** and press **Enter** (**N** and Enter declines).
 6. To stop at any time, close the window.
+
+If the window says that several connection attempts failed, press Enter for
+a new code.
 
 ## Manual smoke test
 
@@ -111,16 +130,24 @@ German Windows).
    Confirm the UAC prompt with Yes. The console shows an 8-digit code, in
    German on a German Windows.
 4. In Claude Code on A: connect with that code. Choose Supervised in the mode
-   dialog. On B, the Allow prompt appears (in German); click Zulassen.
+   dialog. On B, the Allow question appears (in German); type `ja` (not just
+   J) and press Enter. An empty Enter or another answer asks again.
 5. Ask Claude to run `Get-PnpDevice -Class AudioEndpoint`: it runs without an
    approval dialog and returns the devices; B's console shows the activity.
 6. Ask Claude to run `Restart-Service Audiosrv`: an approval dialog appears on
    A; approve it; the command succeeds.
-7. Repeat the step with a wrong code in `connect`: it fails with "wrong code",
-   and B's console shows a new code.
-8. Close B's window during a running command: Claude reports the session
-   ended within a few seconds.
-9. Check `%APPDATA%\RemoteHelp\audit.log` on A for the runs.
+7. Ask Claude to run a change made of 70 short lines (for example 69
+   `Write-Output` lines and then `Restart-Service Audiosrv`): the approval
+   dialog shows 40 lines and says "Only part of the script is shown (40 of
+   70 lines)". Decline it.
+8. Ask Claude to run `'<' * 1MB`: the result arrives marked truncated, and
+   the next command still works.
+9. Repeat the step with a wrong code in `connect`: it fails with "Wrong
+   code", and B's console shows a new code.
+10. Close B's window during a running command (for example
+    `Start-Sleep 120`): Claude reports the session ended within a few
+    seconds.
+11. Check `%APPDATA%\RemoteHelp\audit.log` on A for the runs.
 
 Record the results in the PR description.
 
@@ -135,12 +162,14 @@ Record the results in the PR description.
 - Supervised mode's read-only classifier errs toward asking: anything it
   cannot prove harmless needs your approval. It is a safety net, not a
   sandbox; use Supervised mode with an AI agent you do not fully trust.
+- "Read-only" means the helpee's PC is not changed. A read-only command can
+  still read network paths (such as `\\server\share`) with the helpee's
+  Windows credentials, and the server sees that access.
 - Sessions end after 30 minutes without a command or 8 hours in total.
+- The relay pings both sides every 15 seconds; a session whose connection
+  silently went away ends within about 25 seconds.
 
 Known limitations in milestone 1:
 
-- No keepalive or idle detection for silently dead connections: if the
-  network drops without the connection being closed, a session may appear
-  alive until the next command fails.
 - Processes started by a script are killed when the script ends, so scripts
   cannot start long-running background programs.

@@ -138,7 +138,7 @@ func shellCmd(args []string, in io.Reader, out io.Writer) error {
 
 	// Ctrl-C while connecting abandons the connection attempt.
 	cctx, stop := signal.NotifyContext(context.Background(), os.Interrupt)
-	fmt.Fprintln(out, "Connecting (the helpee must click Allow)...")
+	fmt.Fprintln(out, "Connecting (the helpee must allow it in the helper window)...")
 	id, h, err := m.Connect(cctx, args[0])
 	stop()
 	if err != nil {
