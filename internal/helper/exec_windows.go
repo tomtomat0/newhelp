@@ -19,7 +19,9 @@ import (
 
 // scriptPrefix runs before every script: no progress records (they would
 // reach stderr as CLIXML) and UTF-8 output whatever the system code page.
-const scriptPrefix = "$ProgressPreference='SilentlyContinue';[Console]::OutputEncoding=[Text.Encoding]::UTF8;$OutputEncoding=[Text.Encoding]::UTF8;"
+// Text piped to programs is UTF-8 without a byte order mark, which they would
+// read as part of their input.
+const scriptPrefix = "$ProgressPreference='SilentlyContinue';[Console]::OutputEncoding=[Text.Encoding]::UTF8;$OutputEncoding=New-Object Text.UTF8Encoding $false;"
 
 // maxCommandLen is the longest -Command argument used; longer scripts go
 // through a temporary file so the command line stays around 8 KB.

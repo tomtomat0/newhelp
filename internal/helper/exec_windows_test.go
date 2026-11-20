@@ -34,6 +34,15 @@ func TestExecutorUTF8(t *testing.T) {
 	}
 }
 
+func TestExecutorNativeStdinHasNoBOM(t *testing.T) {
+	t.Parallel()
+	// findstr /n numbers the lines it reads from stdin, byte for byte.
+	res := runPS(t, 1<<20, `'hi' | findstr /n "^"`, 30*time.Second)
+	if res.Stdout != "1:hi\r\n" {
+		t.Fatalf("stdout = %q", res.Stdout)
+	}
+}
+
 func TestExecutorExitCode(t *testing.T) {
 	t.Parallel()
 	if res := runPS(t, 1<<20, "exit 3", 30*time.Second); res.ExitCode != 3 {

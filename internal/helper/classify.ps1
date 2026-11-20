@@ -9,22 +9,67 @@ Set-StrictMode -Version 2
 
 $AstNs = 'System.Management.Automation.Language.'
 
-# Commands named Verb-Noun with these verbs only read, by PowerShell convention.
-$readVerbs = 'Get', 'Test', 'Select', 'Where', 'ForEach', 'Sort', 'Group', 'Measure',
-    'ConvertTo', 'ConvertFrom', 'Compare', 'Resolve'
-# Format is not on the verb list: Format-Volume erases a disk.
-$readCommands = 'Format-Table', 'Format-List', 'Format-Wide', 'Format-Custom', 'Format-Hex',
-    'Out-String', 'Out-Null', 'Write-Output', 'Write-Host'
+# The only cmdlets a read-only script may run. A verb such as Get- is no
+# guarantee: Get-SecureBootUEFI -OutputFilePath and Get-WindowsImage -LogPath
+# write files, Get-LapsDiagnostics -ResetPassword resets a password.
+$readCommands = @(
+    # Files and registry.
+    'Get-ChildItem', 'Get-Item', 'Get-ItemProperty', 'Get-ItemPropertyValue', 'Get-Content', 'Get-Acl',
+    'Get-FileHash', 'Test-Path', 'Resolve-Path', 'Get-Location', 'Get-PSDrive', 'Select-String',
+    # Services, processes, scheduled tasks.
+    'Get-Service', 'Get-Process', 'Get-ScheduledTask', 'Get-ScheduledTaskInfo',
+    # Devices and storage.
+    'Get-PnpDevice', 'Get-PnpDeviceProperty', 'Get-Volume', 'Get-Disk', 'Get-PhysicalDisk', 'Get-Partition',
+    'Get-Printer', 'Get-PrintJob',
+    # System information.
+    'Get-ComputerInfo', 'Get-HotFix', 'Get-WinEvent', 'Get-EventLog', 'Get-CimInstance', 'Get-WmiObject',
+    'Get-CimClass', 'Get-Counter', 'Get-AppxPackage', 'Get-TimeZone', 'Get-Culture', 'Get-UICulture',
+    'Get-Date', 'Get-Host',
+    # Network.
+    'Get-NetAdapter', 'Get-NetIPAddress', 'Get-NetIPConfiguration', 'Get-NetConnectionProfile', 'Get-NetRoute',
+    'Get-NetNeighbor', 'Get-NetTCPConnection', 'Get-NetUDPEndpoint', 'Get-DnsClientServerAddress',
+    'Get-SmbShare', 'Test-Connection', 'Test-NetConnection', 'Resolve-DnsName',
+    # Users and security.
+    'Get-LocalUser', 'Get-LocalGroup', 'Get-LocalGroupMember', 'Get-MpComputerStatus', 'Get-BitLockerVolume',
+    # PowerShell itself.
+    'Get-Command', 'Get-Help', 'Get-Member', 'Get-Alias',
+    # Pipeline, conversion and output.
+    'Select-Object', 'Where-Object', 'ForEach-Object', 'Sort-Object', 'Group-Object', 'Measure-Object',
+    'Measure-Command', 'Compare-Object', 'Format-Table', 'Format-List', 'Format-Wide', 'Format-Custom',
+    'Format-Hex', 'ConvertTo-Json', 'ConvertTo-Csv', 'ConvertTo-Html', 'ConvertTo-Xml', 'ConvertFrom-Json',
+    'ConvertFrom-Csv', 'ConvertFrom-StringData', 'Out-String', 'Out-Null', 'Write-Output', 'Write-Host'
+)
 $readPrograms = 'whoami', 'hostname', 'ipconfig', 'systeminfo', 'ping', 'nslookup', 'tracert',
     'driverquery', 'tasklist'
 # ipconfig also releases and renews leases and flushes the DNS cache.
 $ipconfigArgs = '/all', '-all', '/displaydns', '-displaydns', '/allcompartments', '-allcompartments', '/?', '-?'
-# Commands with a read verb that change things, prompt the helpee or install software.
-$deniedCommands = 'Test-ComputerSecureChannel', 'Get-WindowsUpdateLog', 'Get-Credential',
-    'Get-Package', 'Get-PackageProvider', 'Get-PackageSource'
-# Parameters that write a file or open a window, with the shortest prefix
-# that names them (Get-Help -Online and -ShowWindow open windows).
-$deniedParams = @{ outfile = 4; filepath = 5; online = 2; showwindow = 2 }
+# Parameters that may write, export, reset, repair or install, or open a
+# window (Get-Help -Online, -ShowWindow); a second layer behind $readCommands.
+$deniedParamPattern = 'Path$|File|Folder|Destination|Log|Scratch|Output|Export|Reset|Repair|Install|Bootstrap|Force|^Online$|^ShowWindow$'
+# Parameters matching $deniedParamPattern that only choose what to read.
+$allowedParams = @{
+    'Get-ChildItem'         = 'Path', 'LiteralPath', 'File', 'Force'
+    'Get-Item'              = 'Path', 'LiteralPath', 'Force'
+    'Get-ItemProperty'      = 'Path', 'LiteralPath'
+    'Get-ItemPropertyValue' = 'Path', 'LiteralPath'
+    'Get-Content'           = 'Path', 'LiteralPath', 'Force'
+    'Get-Acl'               = 'Path', 'LiteralPath'
+    'Get-FileHash'          = 'Path', 'LiteralPath'
+    'Test-Path'             = 'Path', 'LiteralPath'
+    'Resolve-Path'          = 'Path', 'LiteralPath'
+    'Select-String'         = 'Path', 'LiteralPath'
+    'Format-Hex'            = 'Path', 'LiteralPath'
+    'Get-WinEvent'          = 'Path', 'LogName', 'ListLog'
+    'Get-EventLog'          = 'LogName'
+    'Get-ScheduledTask'     = 'TaskPath'
+    'Get-ScheduledTaskInfo' = 'TaskPath'
+}
+# WMI classes whose enumeration makes Windows Installer check and repair every
+# installed MSI package (KB974524).
+$deniedWmiPattern = 'Win32_(Product|Software)'
+# WMI cmdlets: their arguments must be plain constants, so the class or query
+# is visible to the $deniedWmiPattern check.
+$wmiCommands = 'Get-CimInstance', 'Get-WmiObject'
 # Commands that run script blocks given as arguments: their arguments must be
 # written out in the script, so no script block can come from elsewhere.
 $scriptCommands = 'ForEach-Object', 'Where-Object', 'Sort-Object', 'Group-Object', 'Select-Object',
@@ -112,6 +157,49 @@ function Test-Inert($Ast) {
     return $false
 }
 
+# A constant argument is a literal: no variable, subexpression or script block.
+function Test-Constant($Ast) {
+    if ($Ast -is ($AstNs + 'ConstantExpressionAst')) { return $true }
+    if ($Ast -is ($AstNs + 'ExpandableStringExpressionAst')) { return $Ast.NestedExpressions.Count -eq 0 }
+    if ($Ast -is ($AstNs + 'CommandParameterAst')) {
+        return ($null -eq $Ast.Argument) -or (Test-Constant $Ast.Argument)
+    }
+    if ($Ast -is ($AstNs + 'VariableExpressionAst')) { return Test-Inert $Ast }
+    if ($Ast -is ($AstNs + 'UnaryExpressionAst')) {
+        return ('Minus', 'Plus' -contains $Ast.TokenKind) -and (Test-Constant $Ast.Child)
+    }
+    if ($Ast -is ($AstNs + 'ArrayLiteralAst')) {
+        foreach ($e in $Ast.Elements) { if (-not (Test-Constant $e)) { return $false } }
+        return $true
+    }
+    return $false
+}
+
+# The full names of the parameters Command may bind: what PowerShell's static
+# binder binds (positional arguments included), and every parameter each
+# written name can stand for (it may be an ambiguous prefix or an alias).
+function Get-ParameterNames($Command, [string]$Name) {
+    $names = @()
+    try {
+        $names += @([System.Management.Automation.Language.StaticParameterBinder]::BindCommand($Command, $true).BoundParameters.Keys)
+    } catch { }
+    $params = @()
+    try {
+        $info = Get-Command -Name $Name -CommandType Cmdlet, Function -ErrorAction Stop | Select-Object -First 1
+        $params = @($info.Parameters.Values)
+    } catch { }
+    foreach ($e in $Command.CommandElements) {
+        if ($e -isnot ($AstNs + 'CommandParameterAst')) { continue }
+        $written = $e.ParameterName
+        $exact = @($params | Where-Object { $_.Name -eq $written -or $_.Aliases -contains $written })
+        if ($exact.Count -eq 0) {
+            $exact = @($params | Where-Object { $_.Name.StartsWith($written, [StringComparison]::OrdinalIgnoreCase) })
+        }
+        if ($exact.Count -eq 0) { $names += $written } else { $names += @($exact | ForEach-Object { $_.Name }) }
+    }
+    return $names
+}
+
 # Why assigning to Target may change the computer, or $null.
 function Get-TargetProblem($Target) {
     if ($Target -is ($AstNs + 'ConvertExpressionAst')) { return Get-TargetProblem $Target.Child }
@@ -137,7 +225,13 @@ function Get-CommandProblem($Command) {
     $program = $name -replace '\.exe$', ''
     $elements = @($Command.CommandElements | Select-Object -Skip 1)
 
+    $position = 0
+    if ($Command.Parent -is ($AstNs + 'PipelineAst')) { $position = $Command.Parent.PipelineElements.IndexOf($Command) }
+
     if ($readPrograms -contains $program) {
+        # Piped data reaches the program's stdin, where interactive nslookup
+        # takes commands such as "ls -d domain > file".
+        if ($position -gt 0) { return "piping into $program is not read-only" }
         if ($program -eq 'ipconfig') {
             foreach ($e in $elements) {
                 if (-not ($e -is ($AstNs + 'StringConstantExpressionAst') -or $e -is ($AstNs + 'CommandParameterAst')) -or
@@ -146,19 +240,32 @@ function Get-CommandProblem($Command) {
                 }
             }
         }
+        if ($program -eq 'nslookup') {
+            $hostGiven = $false
+            foreach ($e in $elements) {
+                if ($e -is ($AstNs + 'StringConstantExpressionAst')) { $text = $e.Value }
+                elseif ($e -is ($AstNs + 'CommandParameterAst')) { $text = $e.Extent.Text }
+                else { return "nslookup may only be given values written out in the script, not $($e.Extent.Text)" }
+                if ($text -eq '-') { return 'interactive nslookup is not read-only' }
+                if (-not $text.StartsWith('-')) { $hostGiven = $true }
+            }
+            if (-not $hostGiven) { return 'interactive nslookup (no host name) is not read-only' }
+        }
         return $null
     }
-    if ($deniedCommands -contains $name) { return "$name is not read-only" }
-    if (-not ($readCommands -contains $name -or $name -match ('^(' + ($readVerbs -join '|') + ')-[A-Za-z0-9]+$'))) {
-        return "$name is not read-only"
+    if ($readCommands -notcontains $name) { return "$name is not read-only" }
+
+    $allowed = @()
+    if ($allowedParams.ContainsKey($name)) { $allowed = @($allowedParams[$name]) }
+    foreach ($p in (Get-ParameterNames $Command $name)) {
+        if ($p -match $deniedParamPattern -and $allowed -notcontains $p) { return "$name -$p is not read-only" }
     }
 
-    foreach ($e in $elements) {
-        if ($e -isnot ($AstNs + 'CommandParameterAst')) { continue }
-        $p = $e.ParameterName.ToLowerInvariant()
-        foreach ($d in $deniedParams.Keys) {
-            if ($p.Length -ge $deniedParams[$d] -and $d.StartsWith($p)) {
-                return "$name -$($e.ParameterName) is not read-only"
+    if ($wmiCommands -contains $name) {
+        if ($position -gt 0) { return "piping into $name is not read-only" }
+        foreach ($e in $elements) {
+            if (-not (Test-Constant $e)) {
+                return "$name may only be given constant values, not $($e.Extent.Text)"
             }
         }
     }
@@ -179,8 +286,6 @@ function Get-CommandProblem($Command) {
 
     # A command that receives pipeline input runs a script block given to a
     # parameter that takes pipeline input (delay-bind).
-    $position = 0
-    if ($Command.Parent -is ($AstNs + 'PipelineAst')) { $position = $Command.Parent.PipelineElements.IndexOf($Command) }
     if ($position -gt 0 -or $scriptCommands -contains $name) {
         foreach ($e in $elements) {
             if (-not (Test-Inert $e)) {
@@ -241,6 +346,10 @@ function Get-NodeProblem($Node) {
     }
     if ($Node -is ($AstNs + 'StringConstantExpressionAst') -and $Node.Value -match 'PSDefaultParameterValues') {
         return 'using $PSDefaultParameterValues is not read-only'
+    }
+    if (($Node -is ($AstNs + 'StringConstantExpressionAst') -or $Node -is ($AstNs + 'ExpandableStringExpressionAst')) -and
+        $Node.Value -match $deniedWmiPattern) {
+        return "querying $($Matches[0]) is not read-only (Windows Installer checks and repairs every installed package)"
     }
 
     if ($Node -is ($AstNs + 'TypeConstraintAst')) {
