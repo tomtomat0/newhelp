@@ -752,3 +752,29 @@ func TestFitResult(t *testing.T) {
 		t.Errorf("fitResult changed a small result: %+v", got)
 	}
 }
+
+// TestServeSecondStartCannotChangeMode: the mode is fixed once the helpee
+// allowed the session; a later start is an error and changes nothing.
+func TestServeSecondStartCannotChangeMode(t *testing.T) {
+	h := started(t, proto.ModeSupervised)
+	h.send(proto.TStart, "s2", proto.Start{Mode: proto.ModeAuto})
+	var e proto.Error
+	h.recvType(proto.TError, "s2", &e)
+	if e.Message == "" {
+		t.Fatal("empty error message")
+	}
+	h.cls.mu.Lock()
+	h.cls.ok, h.cls.reason = false, "Restart-Service changes the system"
+	h.cls.mu.Unlock()
+	h.run("c1", "Restart-Service Spooler", 0, "")
+	h.recvType(proto.TApprovalRequired, "c1", nil)
+	if len(h.exec.Calls()) != 0 {
+		t.Fatal("executor ran a change without approval after a second start")
+	}
+	h.ui.mu.Lock()
+	asked := h.ui.askedMode
+	h.ui.mu.Unlock()
+	if asked != proto.ModeSupervised {
+		t.Fatalf("helpee was asked about mode %q", asked)
+	}
+}
