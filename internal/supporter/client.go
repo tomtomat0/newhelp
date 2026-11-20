@@ -15,6 +15,7 @@ import (
 	"sync"
 	"time"
 	"unicode"
+	"unicode/utf8"
 
 	"github.com/tomtomat0/newhelp/internal/proto"
 	"github.com/tomtomat0/newhelp/internal/relay"
@@ -35,8 +36,12 @@ const (
 	handshakeTimeout = time.Minute
 	sendTimeout      = 30 * time.Second
 	endTimeout       = 5 * time.Second
-	// maxApprovalScript is how many characters of a script an approval shows.
-	maxApprovalScript = 1500
+	// An approval shows at most maxApprovalScript characters of a script, in
+	// at most maxApprovalLines lines of at most maxApprovalLineLen characters:
+	// a message box does not scroll.
+	maxApprovalScript  = 1500
+	maxApprovalLines   = 40
+	maxApprovalLineLen = 100
 )
 
 // helloTimeout bounds the wait for the helpee to allow the session.
@@ -416,18 +421,64 @@ func errorMessage(env proto.Envelope) string {
 // script, reason and computer name come from the agent or the helper side, so
 // anything that could make the text look different from what is approved
 // (control characters, bidi and zero-width characters, screens of blank
-// lines) is shown as a visible escape.
+// lines) is shown as a visible escape. A script that does not fit is cut, with
+// a warning to decline unless it has been reviewed in full.
 func approvalText(sessionID, computer, script, reason string) string {
-	warning := ""
-	if r := []rune(script); len(r) > maxApprovalScript {
-		warning = fmt.Sprintf("Only the first %d of %d characters are shown. Decline unless you have reviewed the full script.\n\n",
-			maxApprovalScript, len(r))
-		script = visible(string(r[:maxApprovalScript])) + "… (truncated)"
-	} else {
-		script = visible(script)
+	shown, warning := approvalScript(script)
+	if warning != "" {
+		warning += " Decline unless you have reviewed the full script.\n\n"
 	}
 	return fmt.Sprintf("The AI agent wants to make a change on %s (session %s).\n\nReason: %s\n\n%sScript:\n%s\n\nAllow this change?",
-		visible(computer), sessionID, visible(reason), warning, script)
+		visible(computer), sessionID, visible(reason), warning, shown)
+}
+
+// approvalScript returns the part of script an approval shows, and what was
+// left out ("" if nothing). The script is cut to maxApprovalScript
+// characters, then to maxApprovalLines lines, and each line longer than
+// maxApprovalLineLen characters is cut with a marker saying how much is
+// missing.
+func approvalScript(script string) (shown, warning string) {
+	allLines := strings.Count(visible(script), "\n") + 1
+	chars := utf8.RuneCountInString(script)
+	charsCut := chars > maxApprovalScript
+	if charsCut {
+		script = string([]rune(script)[:maxApprovalScript])
+	}
+	lines := strings.Split(visible(script), "\n")
+	linesCut := len(lines) > maxApprovalLines
+	if linesCut {
+		lines = lines[:maxApprovalLines]
+	}
+	longCut := false
+	for i, l := range lines {
+		if r := []rune(l); len(r) > maxApprovalLineLen {
+			lines[i] = fmt.Sprintf("%s…[+%d chars]", string(r[:maxApprovalLineLen]), len(r)-maxApprovalLineLen)
+			longCut = true
+		}
+	}
+	shown = strings.Join(lines, "\n")
+	switch {
+	case linesCut:
+		shown += "\n… (truncated)"
+	case charsCut:
+		shown += "… (truncated)"
+	}
+
+	if !linesCut && !longCut {
+		if charsCut {
+			warning = fmt.Sprintf("Only the first %d of %d characters are shown.", maxApprovalScript, chars)
+		}
+		return shown, warning
+	}
+	var detail strings.Builder
+	fmt.Fprintf(&detail, "%d of %d lines", len(lines), allLines)
+	if longCut {
+		detail.WriteString(", long lines cut")
+	}
+	if charsCut {
+		fmt.Fprintf(&detail, ", the first %d of %d characters", maxApprovalScript, chars)
+	}
+	return shown, fmt.Sprintf("Only part of the script is shown (%s).", detail.String())
 }
 
 // visible escapes control and format characters (except newline and tab) and

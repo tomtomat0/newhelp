@@ -5,6 +5,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"io"
 	"log"
 	"net"
@@ -710,15 +711,16 @@ func TestApprovalText(t *testing.T) {
 		t.Errorf("short script marked truncated:\n%s", short)
 	}
 
-	long := strings.Repeat("ä", 1500) + "TAIL"
+	line := strings.Repeat("ä", 49) + "\n"
+	long := strings.Repeat(line, 30) + "TAIL" // 30 lines of 50 characters, then TAIL
 	text := approvalText("s1", "OMA-PC", long, "r")
-	if !strings.Contains(text, strings.Repeat("ä", 1500)+"… (truncated)") || strings.Contains(text, "TAIL") {
-		t.Errorf("long script not cut at 1500 characters")
+	if !strings.Contains(text, strings.Repeat(line, 30)+"… (truncated)") || strings.Contains(text, "TAIL") {
+		t.Errorf("long script not cut at 1500 characters:\n%s", text)
 	}
 }
 
 func TestApprovalTextTruncationWarning(t *testing.T) {
-	long := strings.Repeat("x", 1500) + "TAIL"
+	long := strings.Repeat(strings.Repeat("x", 99)+"\n", 15) + "TAIL"
 	text := approvalText("s1", "OMA-PC", long, "r")
 	want := "Only the first 1500 of 1504 characters are shown. Decline unless you have reviewed the full script."
 	if !strings.Contains(text, want) {
@@ -845,5 +847,68 @@ func TestHelloModeMismatchAborts(t *testing.T) {
 	}
 	if len(got) != 2 || got[0] != proto.TEnd || got[1] != "closed" {
 		t.Fatalf("helper saw %q after hello, want end then the connection closed", got)
+	}
+}
+
+// numberedLines returns n lines "Write-Output 1" … "Write-Output n".
+func numberedLines(n int) []string {
+	lines := make([]string, n)
+	for i := range lines {
+		lines[i] = fmt.Sprintf("Write-Output %d", i+1)
+	}
+	return lines
+}
+
+func TestApprovalTextLineCap(t *testing.T) {
+	text := approvalText("s1", "OMA-PC", strings.Join(numberedLines(70), "\n"), "r")
+	want := "Only part of the script is shown (40 of 70 lines). Decline unless you have reviewed the full script."
+	if !strings.Contains(text, want) {
+		t.Errorf("approval text lacks %q:\n%s", want, text)
+	}
+	if !strings.Contains(text, "Write-Output 40\n") || strings.Contains(text, "Write-Output 41") {
+		t.Errorf("approval text does not show exactly the first 40 lines:\n%s", text)
+	}
+	if !strings.Contains(text, "… (truncated)") {
+		t.Errorf("cut script not marked:\n%s", text)
+	}
+	if short := approvalText("s1", "OMA-PC", strings.Join(numberedLines(40), "\n"), "r"); strings.Contains(short, "Only part") || strings.Contains(short, "truncated") {
+		t.Errorf("40-line script has a warning:\n%s", short)
+	}
+}
+
+func TestApprovalTextLongLine(t *testing.T) {
+	line := "Remove-Item " + strings.Repeat("a", 288) // 300 characters
+	text := approvalText("s1", "OMA-PC", "Get-Date\n"+line+"\nGet-Service", "r")
+	if want := "Remove-Item " + strings.Repeat("a", 88) + "…[+200 chars]\nGet-Service"; !strings.Contains(text, want) {
+		t.Errorf("long line not cut at 100 characters with a marker:\n%s", text)
+	}
+	if strings.Contains(text, strings.Repeat("a", 89)) {
+		t.Errorf("more than 100 characters of the long line shown:\n%s", text)
+	}
+	want := "Only part of the script is shown (3 of 3 lines, long lines cut). Decline unless you have reviewed the full script."
+	if !strings.Contains(text, want) {
+		t.Errorf("approval text lacks %q:\n%s", want, text)
+	}
+	exact := approvalText("s1", "OMA-PC", strings.Repeat("b", 100), "r")
+	if strings.Contains(exact, "Only part") || strings.Contains(exact, "chars]") {
+		t.Errorf("a 100-character line was cut:\n%s", exact)
+	}
+}
+
+func TestApprovalTextCombinedCaps(t *testing.T) {
+	lines := numberedLines(50)
+	lines[2] = "Remove-Item " + strings.Repeat("c", 288)
+	text := approvalText("s1", "OMA-PC", strings.Join(lines, "\n"), "r")
+	want := "Only part of the script is shown (40 of 50 lines, long lines cut). Decline unless you have reviewed the full script."
+	if !strings.Contains(text, want) || strings.Count(text, "Decline unless") != 1 {
+		t.Errorf("approval text lacks the one combined warning %q:\n%s", want, text)
+	}
+
+	// Over 1500 characters and over 40 lines: one warning names both.
+	long := strings.Repeat(strings.Repeat("d", 29)+"\n", 60) // 1800 characters, 61 lines
+	text = approvalText("s1", "OMA-PC", long, "r")
+	want = "Only part of the script is shown (40 of 61 lines, the first 1500 of 1800 characters). Decline unless you have reviewed the full script."
+	if !strings.Contains(text, want) || strings.Count(text, "Decline unless") != 1 {
+		t.Errorf("approval text lacks the one combined warning %q:\n%s", want, text)
 	}
 }
