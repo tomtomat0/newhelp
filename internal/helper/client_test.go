@@ -3,11 +3,13 @@ package helper
 import (
 	"context"
 	"errors"
+	"fmt"
 	"io"
 	"log"
 	"net/http/httptest"
 	"path/filepath"
 	"slices"
+	"strconv"
 	"sync"
 	"testing"
 	"time"
@@ -27,6 +29,10 @@ type clientRig struct {
 	done   chan error
 	cancel context.CancelFunc
 	ui     *fakeUI
+	// retryAsked receives when RunClient asks the helpee before showing a
+	// new code; a send on retryOK lets it go on.
+	retryAsked chan struct{}
+	retryOK    chan struct{}
 }
 
 // sleepRecorder is a Deps.After that records each wait and returns at once.
@@ -71,11 +77,22 @@ func newClientRig(t *testing.T, opts relay.Options, sleeps *sleepRecorder) *clie
 	ctx, cancel := context.WithCancel(context.Background())
 	r := &clientRig{
 		t: t, url: ts.URL, token: token, cancel: cancel,
-		codes: make(chan string, 100),
-		done:  make(chan error, 1),
-		ui:    &fakeUI{allow: true},
+		codes:      make(chan string, 100),
+		done:       make(chan error, 1),
+		ui:         &fakeUI{allow: true},
+		retryAsked: make(chan struct{}, 10),
+		retryOK:    make(chan struct{}),
 	}
 	d := Deps{Exec: &fakeExec{stdout: "out"}, Classify: &fakeClassifier{ok: true}, UI: r.ui, Info: testInfo}
+	d.WaitRetry = func(ctx context.Context) error {
+		r.retryAsked <- struct{}{}
+		select {
+		case <-r.retryOK:
+			return nil
+		case <-ctx.Done():
+			return ctx.Err()
+		}
+	}
 	if sleeps != nil {
 		d.After = sleeps.After
 	}
@@ -194,8 +211,8 @@ func TestRunClientNewCodeAfterExpiry(t *testing.T) {
 	for range 4 {
 		code = r.nextNewCode(code)
 	}
-	// Expiries in a row back off 1s, 2s, 4s, 8s before codes 2 to 5.
-	wantSleeps(t, sleeps.Sleeps()[:4], time.Second, 2*time.Second, 4*time.Second, 8*time.Second)
+	// A code nobody claimed is no failure: the next one comes at once.
+	wantSleeps(t, sleeps.Sleeps())
 }
 
 func TestRunClientSupporterDropsBeforeHandshake(t *testing.T) {
@@ -221,13 +238,110 @@ func TestRunClientSupporterDropsMidHandshake(t *testing.T) {
 		conn.Close()
 		code = r.nextNewCode(code)
 	}
-	// Each failure came after a supporter claimed the code, so the backoff
-	// started over at 1s instead of doubling.
-	wantSleeps(t, sleeps.Sleeps(), time.Second, time.Second)
+	// Claiming a code is not a successful handshake: the backoff doubles.
+	wantSleeps(t, sleeps.Sleeps(), time.Second, 2*time.Second)
 	select {
 	case err := <-r.done:
 		t.Fatalf("RunClient returned %v, want it to keep going", err)
 	default:
+	}
+}
+
+func TestRunClientBackoffGrowsAcrossClaimAndDrop(t *testing.T) {
+	sleeps := &sleepRecorder{}
+	r := newClientRig(t, relay.Options{}, sleeps)
+	ctx := clientCtx(t)
+	code := r.nextCode()
+	for range 3 {
+		r.claim(ctx, code).Close()
+		code = r.nextNewCode(code)
+	}
+	wantSleeps(t, sleeps.Sleeps(), time.Second, 2*time.Second, 4*time.Second)
+}
+
+// wrongCode handshakes with a secret that is not code's.
+func (r *clientRig) wrongCode(ctx context.Context, code string) {
+	r.t.Helper()
+	_, secret, err := proto.ParseCode(code)
+	if err != nil {
+		r.t.Fatal(err)
+	}
+	n, _ := strconv.Atoi(secret)
+	wrong := fmt.Sprintf("%04d", (n+1)%10000)
+	if _, err := r.supporter(ctx, code, wrong); !errors.Is(err, secure.ErrWrongCode) {
+		r.t.Fatalf("supporter handshake err = %v, want ErrWrongCode", err)
+	}
+}
+
+func TestRunClientAsksHelpeeAfterFiveFailedHandshakes(t *testing.T) {
+	sleeps := &sleepRecorder{}
+	r := newClientRig(t, relay.Options{}, sleeps)
+	ctx := clientCtx(t)
+	code := r.nextCode()
+	for i := range 5 {
+		r.wrongCode(ctx, code)
+		if i < 4 {
+			code = r.nextNewCode(code)
+		}
+	}
+	select {
+	case <-r.retryAsked:
+	case <-time.After(5 * time.Second):
+		t.Fatal("helpee not asked after 5 failed handshakes")
+	}
+	select {
+	case c := <-r.codes:
+		t.Fatalf("code %q shown before the helpee asked for one", c)
+	case <-time.After(200 * time.Millisecond):
+	}
+	wantSleeps(t, sleeps.Sleeps(), time.Second, 2*time.Second, 4*time.Second, 8*time.Second)
+
+	r.retryOK <- struct{}{}
+	code = r.nextNewCode(code)
+	// The helpee asked for a new code: failures count from zero again.
+	for range 4 {
+		r.wrongCode(ctx, code)
+		code = r.nextNewCode(code)
+	}
+	select {
+	case <-r.retryAsked:
+		t.Fatal("helpee asked again after only 4 more failures")
+	default:
+	}
+	s := sleeps.Sleeps()
+	wantSleeps(t, s[4:], time.Second, 2*time.Second, 4*time.Second, 8*time.Second)
+}
+
+func TestRunClientGivesUpAfterFailedHandshakesWithoutWaitRetry(t *testing.T) {
+	acc, err := relay.LoadAccounts(filepath.Join(t.TempDir(), "accounts.json"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	token, err := acc.Add("Tom")
+	if err != nil {
+		t.Fatal(err)
+	}
+	ts := httptest.NewUnstartedServer(relay.NewServer(acc, relay.Options{}).Handler())
+	ts.Config.ErrorLog = log.New(io.Discard, "", 0)
+	ts.Start()
+	t.Cleanup(ts.Close)
+	r := &clientRig{t: t, url: ts.URL, token: token, codes: make(chan string, 100)}
+
+	sleeps := &sleepRecorder{}
+	d := Deps{Exec: &fakeExec{}, Classify: &fakeClassifier{}, UI: &fakeUI{}, Info: testInfo, After: sleeps.After}
+	ctx := clientCtx(t)
+	done := make(chan error, 1)
+	go func() { done <- RunClient(ctx, ts.URL, d, func(c string) { r.codes <- c }) }()
+	for range 5 {
+		r.wrongCode(ctx, r.nextCode())
+	}
+	select {
+	case err := <-done:
+		if err == nil || ctx.Err() != nil {
+			t.Fatalf("RunClient = %v, want an error about failed attempts", err)
+		}
+	case <-time.After(5 * time.Second):
+		t.Fatal("RunClient kept showing codes after 5 failed handshakes with no WaitRetry")
 	}
 }
 

@@ -2,6 +2,7 @@ package helper
 
 import (
 	"bufio"
+	"context"
 	"fmt"
 	"io"
 	"os"
@@ -147,6 +148,26 @@ func (u *ConsoleUI) HasEnded() bool { return u.ended }
 func (u *ConsoleUI) WaitEnter() {
 	fmt.Fprintf(u.out, "\n%s\n", u.text("press_enter"))
 	u.freshInput().ReadString('\n')
+}
+
+// WaitRetry tells the helpee that several connection attempts failed and
+// waits until they press Enter for a new code (ignoring keys pressed before).
+// It returns an error at the end of input or when ctx ends. It is
+// Deps.WaitRetry.
+func (u *ConsoleUI) WaitRetry(ctx context.Context) error {
+	fmt.Fprintf(u.out, "\n%s\n", u.text("retry_wait"))
+	in := u.freshInput()
+	done := make(chan error, 1)
+	go func() {
+		_, err := in.ReadString('\n')
+		done <- err
+	}()
+	select {
+	case err := <-done:
+		return err
+	case <-ctx.Done():
+		return ctx.Err() // the read goes on until the process exits
+	}
 }
 
 // printable drops control characters (escape sequences, carriage returns)

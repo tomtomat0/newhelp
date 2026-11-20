@@ -2,6 +2,7 @@ package helper
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"time"
 
@@ -21,32 +22,48 @@ const (
 	// maxDialFailures is how many failed relay connections in a row RunClient
 	// accepts before giving up.
 	maxDialFailures = 10
+	// maxHandshakeFailures is how many failed handshakes in a row RunClient
+	// accepts before it asks the helpee (Deps.WaitRetry). Each one is a guess
+	// at the code by whoever claimed it.
+	maxHandshakeFailures = 5
 )
 
 // RunClient connects to the relay at relayURL, shows a code through onCode,
 // and serves the first supporter who proves they know it, returning Serve's
-// result. Any failure before that while ctx is alive (the code expires, a
-// supporter uses a wrong code, drops or stalls during the handshake) burns
-// the code: after a backoff a fresh code is shown through onCode. The
-// backoff starts at 1s and doubles up to 30s for failures in a row; it
-// starts over once a supporter claims a code. RunClient gives up after
-// maxDialFailures failed relay connections in a row. The backoff waits on
-// d.After (time.After if nil).
+// result. Any failure before that while ctx is alive burns the code and a
+// fresh code is shown through onCode:
+//
+//   - A code that expires unclaimed is no failure: the next code comes at once.
+//   - After a failed handshake (a wrong code, or a supporter that drops or
+//     stalls) or trouble with the relay, RunClient backs off before the next
+//     code: 1s, doubling up to 30s for failures in a row. Only a successful
+//     handshake starts the backoff over.
+//   - After maxHandshakeFailures failed handshakes in a row, RunClient shows
+//     no more codes until d.WaitRetry returns (and gives up if it returns an
+//     error or is nil); the count and backoff then start over.
+//   - After maxDialFailures failed relay connections in a row it gives up.
+//
+// The backoff waits on d.After (time.After if nil).
 func RunClient(ctx context.Context, relayURL string, d Deps, onCode func(code string)) error {
 	after := d.After
 	if after == nil {
 		after = time.After
 	}
 	backoff := minBackoff
-	dialFailures := 0
-	for attempt := 0; ; attempt++ {
-		if attempt > 0 {
+	var wait time.Duration // before the next attempt
+	failed := func() {
+		wait = backoff
+		backoff = min(2*backoff, maxBackoff)
+	}
+	dialFailures, handshakeFailures := 0, 0
+	for {
+		if wait > 0 {
 			select {
-			case <-after(backoff):
+			case <-after(wait):
 			case <-ctx.Done():
 				return ctx.Err()
 			}
-			backoff = min(2*backoff, maxBackoff)
+			wait = 0
 		}
 
 		conn, channel, waitPaired, err := relay.DialHelper(ctx, relayURL)
@@ -57,6 +74,7 @@ func RunClient(ctx context.Context, relayURL string, d Deps, onCode func(code st
 			if dialFailures++; dialFailures >= maxDialFailures {
 				return fmt.Errorf("helper: connect to relay: %w", err)
 			}
+			failed()
 			continue
 		}
 		dialFailures = 0
@@ -69,9 +87,11 @@ func RunClient(ctx context.Context, relayURL string, d Deps, onCode func(code st
 			if ctx.Err() != nil {
 				return ctx.Err()
 			}
-			continue // expired or relay trouble: new code
+			if !errors.Is(err, relay.ErrNoSuchChannel) {
+				failed() // relay trouble; an expired code is no failure
+			}
+			continue
 		}
-		backoff = minBackoff // a supporter claimed the code
 
 		hctx, cancel := context.WithTimeout(ctx, handshakeTimeout)
 		ch, err := secure.Handshake(hctx, conn, secure.RoleHelper, secret)
@@ -81,7 +101,22 @@ func RunClient(ctx context.Context, relayURL string, d Deps, onCode func(code st
 			if ctx.Err() != nil {
 				return ctx.Err()
 			}
-			continue // wrong code, or the supporter dropped or stalled
+			// A wrong code, or the supporter dropped or stalled.
+			if handshakeFailures++; handshakeFailures < maxHandshakeFailures {
+				failed()
+				continue
+			}
+			if d.WaitRetry == nil {
+				return fmt.Errorf("helper: %d connection attempts in a row failed", handshakeFailures)
+			}
+			if err := d.WaitRetry(ctx); err != nil {
+				if ctx.Err() != nil {
+					return ctx.Err()
+				}
+				return fmt.Errorf("helper: %w", err)
+			}
+			handshakeFailures, backoff = 0, minBackoff
+			continue
 		}
 
 		err = Serve(ctx, ch, supporter, d)

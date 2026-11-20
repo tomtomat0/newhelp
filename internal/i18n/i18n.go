@@ -21,6 +21,7 @@ var messages = map[string]map[string]string{
 		"error":            "Something went wrong: %v",
 		"press_enter":      "Press Enter to close this window.",
 		"admin_needed":     "RemoteHelp needs administrator rights. Please click Yes.",
+		"retry_wait":       "Several connection attempts failed. Press Enter for a new code.",
 		"smartscreen_hint": "If Windows shows \"Windows protected your PC\", click \"More info\" and then \"Run anyway\".",
 	},
 	"de": {
@@ -40,6 +41,7 @@ var messages = map[string]map[string]string{
 		"error":            "Es ist ein Fehler aufgetreten: %v",
 		"press_enter":      "Drücken Sie die Eingabetaste, um dieses Fenster zu schließen.",
 		"admin_needed":     "RemoteHelp benötigt Administratorrechte. Bitte klicken Sie auf Ja.",
+		"retry_wait":       "Mehrere Verbindungsversuche sind fehlgeschlagen. Drücken Sie die Eingabetaste für einen neuen Code.",
 		"smartscreen_hint": "Falls Windows „Der Computer wurde durch Windows geschützt“ anzeigt, klicken Sie auf „Weitere Informationen“ und dann auf „Trotzdem ausführen“.",
 	},
 }

@@ -2,6 +2,9 @@ package helper
 
 import (
 	"bytes"
+	"context"
+	"errors"
+	"io"
 	"regexp"
 	"strings"
 	"testing"
@@ -190,5 +193,39 @@ func TestHostInfo(t *testing.T) {
 	}
 	if info.Lang != "de" {
 		t.Errorf("Lang = %q", info.Lang)
+	}
+}
+
+func TestConsoleWaitRetry(t *testing.T) {
+	in := &staleInput{stale: strings.NewReader("\n"), fresh: strings.NewReader("\n")}
+	var out bytes.Buffer
+	ui := newConsoleUI("de", in, &out)
+	ui.flushInput = in.flush
+	if err := ui.WaitRetry(context.Background()); err != nil {
+		t.Fatalf("WaitRetry = %v", err)
+	}
+	if !in.flushed {
+		t.Fatal("input not flushed before waiting for Enter")
+	}
+	want := "Mehrere Verbindungsversuche sind fehlgeschlagen. Drücken Sie die Eingabetaste für einen neuen Code."
+	if !strings.Contains(out.String(), want) {
+		t.Fatalf("output %q lacks %q", out.String(), want)
+	}
+
+	ui, out2 := newTestConsole("en", "")
+	if err := ui.WaitRetry(context.Background()); err == nil {
+		t.Fatal("WaitRetry at end of input = nil, want an error")
+	}
+	if want := "Several connection attempts failed. Press Enter for a new code."; !strings.Contains(out2.String(), want) {
+		t.Fatalf("output %q lacks %q", out2.String(), want)
+	}
+
+	pr, pw := io.Pipe() // nobody presses Enter
+	defer pw.Close()
+	ui = newConsoleUI("en", pr, io.Discard)
+	ctx, cancel := context.WithCancel(context.Background())
+	cancel()
+	if err := ui.WaitRetry(ctx); !errors.Is(err, context.Canceled) {
+		t.Fatalf("WaitRetry with a cancelled context = %v", err)
 	}
 }

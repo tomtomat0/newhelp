@@ -90,6 +90,11 @@ type Deps struct {
 	// Now and After replace the real clock in tests; nil means time.Now and time.After.
 	Now   func() time.Time
 	After func(time.Duration) <-chan time.Time
+	// WaitRetry is called by RunClient after maxHandshakeFailures failed
+	// handshakes in a row, so a relay or supporter can't keep guessing
+	// codes: it asks the helpee and returns once they want a new code, or
+	// returns an error to give up. nil gives up.
+	WaitRetry func(ctx context.Context) error
 }
 
 // End reasons sent by the helper.

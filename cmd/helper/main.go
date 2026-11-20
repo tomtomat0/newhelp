@@ -86,6 +86,9 @@ func run() int {
 		Classify: helper.NewPowerShellClassifier(),
 		UI:       ui,
 		Info:     helper.HostInfo(*lang),
+		// After several failed handshakes, show no new code until the helpee
+		// presses Enter.
+		WaitRetry: ui.WaitRetry,
 	}
 	ui.Say("connecting")
 	err := helper.RunClient(ctx, *relayURL, d, ui.ShowCode)

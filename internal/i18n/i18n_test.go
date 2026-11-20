@@ -58,6 +58,8 @@ func TestBriefStrings(t *testing.T) {
 		"ended":           {"Session ended.", "Sitzung beendet."},
 		"wrong_code":      {"That code didn't work. New code:", "Der Code hat nicht funktioniert. Neuer Code:"},
 		"admin_needed":    {"RemoteHelp needs administrator rights. Please click Yes.", "RemoteHelp benötigt Administratorrechte. Bitte klicken Sie auf Ja."},
+		"retry_wait": {"Several connection attempts failed. Press Enter for a new code.",
+			"Mehrere Verbindungsversuche sind fehlgeschlagen. Drücken Sie die Eingabetaste für einen neuen Code."},
 	}
 	for k, w := range want {
 		if got := T("en", k); got != w[0] {
