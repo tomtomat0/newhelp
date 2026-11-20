@@ -404,8 +404,8 @@ func TestConnectHelpeeDoesNotAnswer(t *testing.T) {
 	ui := &fakeUI{allow: true, hold: make(chan struct{})}
 	h := r.helpee(&fakeExec{}, fakeClassifier{ok: true}, ui)
 	_, err := r.client(&fakeApprover{mode: proto.ModeSupervised}, nil).Connect(ctx5(t), h.code)
-	if err == nil || err.Error() != "helpee did not answer" {
-		t.Fatalf("Connect error = %v, want \"helpee did not answer\"", err)
+	if !errors.Is(err, ErrNoAnswer) || err.Error() != "helpee did not answer" {
+		t.Fatalf("Connect error = %v, want ErrNoAnswer", err)
 	}
 	close(ui.hold) // the helpee allows too late: the helper sees the end
 	select {
@@ -1006,3 +1006,28 @@ func (u *askRecorder) AskAllow(string, proto.Mode) bool {
 }
 func (u *askRecorder) Activity(helper.ActivityKind, string) {}
 func (u *askRecorder) Ended(string)                         {}
+
+func TestConnectErrorsHaveOnePrefix(t *testing.T) {
+	r := newRig(t)
+	h := r.helpee(&fakeExec{}, fakeClassifier{ok: true}, &fakeUI{allow: true})
+	c := r.client(&fakeApprover{mode: proto.ModeSupervised}, nil)
+	c.Token = "wrong"
+	_, err := c.Connect(ctx5(t), h.code)
+	if !errors.Is(err, relay.ErrBadToken) || strings.Contains(err.Error(), "relay: relay:") {
+		t.Fatalf("Connect error = %q, want ErrBadToken with one prefix", err)
+	}
+}
+
+func TestSessionEndedErrorCarriesReason(t *testing.T) {
+	err := fmt.Errorf("session s1: %w", &SessionEndedError{Reason: "idle"})
+	if !errors.Is(err, ErrSessionEnded) {
+		t.Fatal("SessionEndedError is not ErrSessionEnded")
+	}
+	if got := err.Error(); got != "session s1: session ended: idle" {
+		t.Fatalf("Error() = %q", got)
+	}
+	var e *SessionEndedError
+	if !errors.As(err, &e) || e.Reason != "idle" {
+		t.Fatalf("reason not found in %v", err)
+	}
+}

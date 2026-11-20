@@ -11,6 +11,8 @@ import (
 
 	"github.com/modelcontextprotocol/go-sdk/mcp"
 
+	"github.com/tomtomat0/newhelp/internal/relay"
+	"github.com/tomtomat0/newhelp/internal/secure"
 	"github.com/tomtomat0/newhelp/internal/supporter"
 )
 
@@ -85,15 +87,47 @@ func toolErr[Out any](msg string) (*mcp.CallToolResult, Out, error) {
 	return &mcp.CallToolResult{IsError: true, Content: []mcp.Content{&mcp.TextContent{Text: msg}}}, zero, nil
 }
 
+// endReasons are the end reasons the agent is told about. Others, such as a
+// reason made up by the helper side, are left out.
+var endReasons = map[string]string{
+	"idle":               "idle",
+	"time limit":         "time limit",
+	"helper closed":      "the helpee closed RemoteHelp",
+	"connection lost":    "connection lost",
+	"ended by supporter": "ended by the supporter",
+}
+
 // sessionErr maps a Manager error to the text the agent sees.
 func sessionErr(err error) string {
+	var ended *supporter.SessionEndedError
 	switch {
+	case errors.As(err, &ended) && endReasons[ended.Reason] != "":
+		return "Session ended (" + endReasons[ended.Reason] + ")."
 	case errors.Is(err, supporter.ErrSessionEnded):
 		return "Session ended."
 	case errors.Is(err, supporter.ErrApprovalDeclined):
 		return "The supporter declined this change."
 	}
 	return err.Error()
+}
+
+// connectErr maps a Connect error to the text the agent sees.
+func connectErr(err error) string {
+	switch {
+	case errors.Is(err, secure.ErrWrongCode):
+		return "Wrong code. Ask the helpee to read the new code shown on their screen."
+	case errors.Is(err, relay.ErrNoSuchChannel):
+		return "Code not found or expired. Ask the helpee for the current code."
+	case errors.Is(err, relay.ErrBadToken):
+		return "The relay rejected the supporter token. Run `supporter init` again."
+	case errors.Is(err, relay.ErrRateLimited):
+		return "Too many attempts. Wait a minute and try again."
+	case errors.Is(err, supporter.ErrNoAnswer):
+		return "The helpee did not answer the Allow prompt."
+	case errors.Is(err, supporter.ErrDenied):
+		return "The helpee did not allow the session."
+	}
+	return sessionErr(err)
 }
 
 // isUnknown reports whether err comes from Manager not knowing the session.
@@ -113,10 +147,7 @@ func New(m *supporter.Manager) *mcp.Server {
 	}, func(ctx context.Context, _ *mcp.CallToolRequest, in connectIn) (*mcp.CallToolResult, connectOut, error) {
 		id, h, err := m.Connect(ctx, in.Code)
 		if err != nil {
-			if errors.Is(err, supporter.ErrDenied) {
-				return toolErr[connectOut]("The helpee did not allow the session.")
-			}
-			return toolErr[connectOut](err.Error())
+			return toolErr[connectOut](connectErr(err))
 		}
 		out := connectOut{Session: id, Computer: h.Computer, User: h.User, OSVersion: h.OSVersion, Lang: h.Lang, Mode: string(h.Mode)}
 		return &mcp.CallToolResult{Content: []mcp.Content{&mcp.TextContent{

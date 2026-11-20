@@ -30,7 +30,18 @@ var (
 	ErrSessionEnded = errors.New("session ended")
 	// ErrApprovalDeclined means the supporter did not approve a change.
 	ErrApprovalDeclined = errors.New("the supporter did not approve this change")
+	// ErrNoAnswer means the helpee did not answer the Allow prompt in time.
+	ErrNoAnswer = errors.New("helpee did not answer")
 )
+
+// SessionEndedError is ErrSessionEnded with the reason the session ended,
+// such as "idle", "time limit", "helper closed" or "connection lost".
+type SessionEndedError struct{ Reason string }
+
+func (e *SessionEndedError) Error() string { return ErrSessionEnded.Error() + ": " + e.Reason }
+
+// Is makes errors.Is(err, ErrSessionEnded) true.
+func (e *SessionEndedError) Is(target error) bool { return target == ErrSessionEnded }
 
 const (
 	handshakeTimeout = time.Minute
@@ -100,6 +111,9 @@ func (c *Client) Connect(ctx context.Context, code string) (*Session, error) {
 	}
 	conn, err := relay.DialSupporter(ctx, c.RelayURL, c.Token, channel)
 	if err != nil {
+		if strings.HasPrefix(err.Error(), "relay: ") {
+			return nil, err // the relay's own errors already say where they come from
+		}
 		return nil, fmt.Errorf("connect to relay: %w", err)
 	}
 	hctx, cancel := context.WithTimeout(ctx, handshakeTimeout)
@@ -145,7 +159,7 @@ func (c *Client) Connect(ctx context.Context, code string) (*Session, error) {
 		return nil, s.endedErr()
 	case <-timer.C:
 		s.abort()
-		return nil, errors.New("helpee did not answer")
+		return nil, ErrNoAnswer
 	case <-ctx.Done():
 		s.abort()
 		return nil, ctx.Err()
@@ -264,7 +278,7 @@ func (s *Session) shutdown(reason string) {
 func (s *Session) endedErr() error {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	return fmt.Errorf("%w: %s", ErrSessionEnded, s.reason)
+	return &SessionEndedError{Reason: s.reason}
 }
 
 func (s *Session) ended() bool {
