@@ -7,12 +7,15 @@ import (
 	"log"
 	"net/http/httptest"
 	"path/filepath"
+	"slices"
+	"sync"
 	"testing"
 	"time"
 
 	"github.com/tomtomat0/newhelp/internal/proto"
 	"github.com/tomtomat0/newhelp/internal/relay"
 	"github.com/tomtomat0/newhelp/internal/secure"
+	"github.com/tomtomat0/newhelp/internal/transport"
 )
 
 // clientRig runs RunClient against an in-process relay.
@@ -26,7 +29,31 @@ type clientRig struct {
 	ui     *fakeUI
 }
 
-func newClientRig(t *testing.T, opts relay.Options) *clientRig {
+// sleepRecorder is a Deps.After that records each wait and returns at once.
+type sleepRecorder struct {
+	mu     sync.Mutex
+	sleeps []time.Duration
+}
+
+func (s *sleepRecorder) After(d time.Duration) <-chan time.Time {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.sleeps = append(s.sleeps, d)
+	c := make(chan time.Time, 1)
+	c <- time.Time{}
+	return c
+}
+
+func (s *sleepRecorder) Sleeps() []time.Duration {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return slices.Clone(s.sleeps)
+}
+
+// newClientRig starts RunClient against a fresh relay. If sleeps is non-nil
+// it replaces the clock, so backoffs return at once and are recorded;
+// otherwise the real clock is used (needed when a session is served).
+func newClientRig(t *testing.T, opts relay.Options, sleeps *sleepRecorder) *clientRig {
 	t.Helper()
 	acc, err := relay.LoadAccounts(filepath.Join(t.TempDir(), "accounts.json"))
 	if err != nil {
@@ -44,12 +71,21 @@ func newClientRig(t *testing.T, opts relay.Options) *clientRig {
 	ctx, cancel := context.WithCancel(context.Background())
 	r := &clientRig{
 		t: t, url: ts.URL, token: token, cancel: cancel,
-		codes: make(chan string, 10),
+		codes: make(chan string, 100),
 		done:  make(chan error, 1),
 		ui:    &fakeUI{allow: true},
 	}
 	d := Deps{Exec: &fakeExec{stdout: "out"}, Classify: &fakeClassifier{ok: true}, UI: r.ui, Info: testInfo}
-	go func() { r.done <- RunClient(ctx, ts.URL, d, func(code string) { r.codes <- code }) }()
+	if sleeps != nil {
+		d.After = sleeps.After
+	}
+	onCode := func(code string) {
+		select {
+		case r.codes <- code:
+		default: // a test that stopped reading codes must not block RunClient
+		}
+	}
+	go func() { r.done <- RunClient(ctx, ts.URL, d, onCode) }()
 	t.Cleanup(func() {
 		cancel()
 		select {
@@ -91,6 +127,40 @@ func (r *clientRig) supporter(ctx context.Context, code, secret string) (*secure
 	return ch, nil
 }
 
+// claim claims code's channel as the supporter without handshaking.
+func (r *clientRig) claim(ctx context.Context, code string) transport.MsgConn {
+	r.t.Helper()
+	channel, _, err := proto.ParseCode(code)
+	if err != nil {
+		r.t.Fatalf("code %q: %v", code, err)
+	}
+	conn, err := relay.DialSupporter(ctx, r.url, r.token, channel)
+	if err != nil {
+		r.t.Fatal(err)
+	}
+	return conn
+}
+
+// nextNewCode waits for the code after prev and checks it is a different, valid code.
+func (r *clientRig) nextNewCode(prev string) string {
+	r.t.Helper()
+	next := r.nextCode()
+	if next == prev {
+		r.t.Fatalf("new code %q equals the previous one", next)
+	}
+	if _, _, err := proto.ParseCode(next); err != nil {
+		r.t.Fatalf("new code %q: %v", next, err)
+	}
+	return next
+}
+
+func wantSleeps(t *testing.T, got []time.Duration, want ...time.Duration) {
+	t.Helper()
+	if !slices.Equal(got, want) {
+		t.Fatalf("backoff sleeps = %v, want %v", got, want)
+	}
+}
+
 func clientCtx(t *testing.T) context.Context {
 	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
 	t.Cleanup(cancel)
@@ -98,7 +168,8 @@ func clientCtx(t *testing.T) context.Context {
 }
 
 func TestRunClientNewCodeAfterWrongCode(t *testing.T) {
-	r := newClientRig(t, relay.Options{})
+	sleeps := &sleepRecorder{}
+	r := newClientRig(t, relay.Options{}, sleeps)
 	ctx := clientCtx(t)
 	first := r.nextCode()
 	_, secret, err := proto.ParseCode(first)
@@ -112,25 +183,75 @@ func TestRunClientNewCodeAfterWrongCode(t *testing.T) {
 	if _, err := r.supporter(ctx, first, wrong); !errors.Is(err, secure.ErrWrongCode) {
 		t.Fatalf("supporter handshake err = %v, want ErrWrongCode", err)
 	}
-	second := r.nextCode()
-	if second == first {
-		t.Fatalf("second code %q equals the first", second)
-	}
-	if _, _, err := proto.ParseCode(second); err != nil {
-		t.Fatalf("second code %q: %v", second, err)
-	}
+	r.nextNewCode(first)
+	wantSleeps(t, sleeps.Sleeps(), time.Second)
 }
 
 func TestRunClientNewCodeAfterExpiry(t *testing.T) {
-	r := newClientRig(t, relay.Options{CodeTTL: 100 * time.Millisecond, Now: time.Now})
+	sleeps := &sleepRecorder{}
+	r := newClientRig(t, relay.Options{CodeTTL: 100 * time.Millisecond, Now: time.Now}, sleeps)
+	code := r.nextCode()
+	for range 4 {
+		code = r.nextNewCode(code)
+	}
+	// Expiries in a row back off 1s, 2s, 4s, 8s before codes 2 to 5.
+	wantSleeps(t, sleeps.Sleeps()[:4], time.Second, 2*time.Second, 4*time.Second, 8*time.Second)
+}
+
+func TestRunClientSupporterDropsBeforeHandshake(t *testing.T) {
+	sleeps := &sleepRecorder{}
+	r := newClientRig(t, relay.Options{}, sleeps)
+	ctx := clientCtx(t)
 	first := r.nextCode()
-	if second := r.nextCode(); second == first {
-		t.Fatalf("second code %q equals the first", second)
+	r.claim(ctx, first).Close()
+	r.nextNewCode(first)
+	wantSleeps(t, sleeps.Sleeps(), time.Second)
+}
+
+func TestRunClientSupporterDropsMidHandshake(t *testing.T) {
+	sleeps := &sleepRecorder{}
+	r := newClientRig(t, relay.Options{}, sleeps)
+	ctx := clientCtx(t)
+	code := r.nextCode()
+	for range 2 {
+		conn := r.claim(ctx, code)
+		if _, err := conn.ReadMessage(ctx); err != nil { // the helper's PAKE message
+			t.Fatal(err)
+		}
+		conn.Close()
+		code = r.nextNewCode(code)
+	}
+	// Each failure came after a supporter claimed the code, so the backoff
+	// started over at 1s instead of doubling.
+	wantSleeps(t, sleeps.Sleeps(), time.Second, time.Second)
+	select {
+	case err := <-r.done:
+		t.Fatalf("RunClient returned %v, want it to keep going", err)
+	default:
 	}
 }
 
+func TestRunClientGivesUpAfterDialFailures(t *testing.T) {
+	dead := httptest.NewServer(nil)
+	url := dead.URL
+	dead.Close() // nothing listens there now
+
+	sleeps := &sleepRecorder{}
+	codes := 0
+	d := Deps{Exec: &fakeExec{}, Classify: &fakeClassifier{}, UI: &fakeUI{}, Info: testInfo, After: sleeps.After}
+	err := RunClient(clientCtx(t), url, d, func(string) { codes++ })
+	if err == nil {
+		t.Fatal("RunClient succeeded without a relay")
+	}
+	if codes != 0 {
+		t.Fatalf("onCode called %d times", codes)
+	}
+	s := 30 * time.Second
+	wantSleeps(t, sleeps.Sleeps(), time.Second, 2*time.Second, 4*time.Second, 8*time.Second, 16*time.Second, s, s, s, s)
+}
+
 func TestRunClientServes(t *testing.T) {
-	r := newClientRig(t, relay.Options{})
+	r := newClientRig(t, relay.Options{}, nil)
 	ctx := clientCtx(t)
 	code := r.nextCode()
 	_, secret, err := proto.ParseCode(code)
