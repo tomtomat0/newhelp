@@ -31,8 +31,9 @@ $readCommands = @(
     'Get-SmbShare', 'Test-Connection', 'Test-NetConnection', 'Resolve-DnsName',
     # Users and security.
     'Get-LocalUser', 'Get-LocalGroup', 'Get-LocalGroupMember', 'Get-MpComputerStatus', 'Get-BitLockerVolume',
-    # PowerShell itself.
-    'Get-Command', 'Get-Help', 'Get-Member', 'Get-Alias',
+    # PowerShell itself. Not Get-Command: for a script path it runs the
+    # script's dynamicparam block.
+    'Get-Help', 'Get-Member', 'Get-Alias',
     # Pipeline, conversion and output.
     'Select-Object', 'Where-Object', 'ForEach-Object', 'Sort-Object', 'Group-Object', 'Measure-Object',
     'Measure-Command', 'Compare-Object', 'Format-Table', 'Format-List', 'Format-Wide', 'Format-Custom',
@@ -47,12 +48,13 @@ $ipconfigArgs = '/all', '-all', '/displaydns', '-displaydns', '/allcompartments'
 # window (Get-Help -Online, -ShowWindow); a second layer behind $readCommands.
 $deniedParamPattern = 'Path$|File|Folder|Destination|Log|Scratch|Output|Export|Reset|Repair|Install|Bootstrap|Force|^Online$|^ShowWindow$'
 # Parameters matching $deniedParamPattern that only choose what to read.
+# Never -Force: with it, reading the WSMan: drive starts the WinRM service.
 $allowedParams = @{
-    'Get-ChildItem'         = 'Path', 'LiteralPath', 'File', 'Force'
-    'Get-Item'              = 'Path', 'LiteralPath', 'Force'
+    'Get-ChildItem'         = 'Path', 'LiteralPath', 'File'
+    'Get-Item'              = 'Path', 'LiteralPath'
     'Get-ItemProperty'      = 'Path', 'LiteralPath'
     'Get-ItemPropertyValue' = 'Path', 'LiteralPath'
-    'Get-Content'           = 'Path', 'LiteralPath', 'Force'
+    'Get-Content'           = 'Path', 'LiteralPath'
     'Get-Acl'               = 'Path', 'LiteralPath'
     'Get-FileHash'          = 'Path', 'LiteralPath'
     'Test-Path'             = 'Path', 'LiteralPath'
@@ -64,12 +66,28 @@ $allowedParams = @{
     'Get-ScheduledTask'     = 'TaskPath'
     'Get-ScheduledTaskInfo' = 'TaskPath'
 }
-# WMI classes whose enumeration makes Windows Installer check and repair every
-# installed MSI package (KB974524).
-$deniedWmiPattern = 'Win32_(Product|Software)'
-# WMI cmdlets: their arguments must be plain constants, so the class or query
-# is visible to the $deniedWmiPattern check.
-$wmiCommands = 'Get-CimInstance', 'Get-WmiObject'
+# WMI cmdlets may only read these classes in root\cimv2, named literally, with
+# no query: enumerating some classes has side effects (Win32_Product, its
+# superclass CIM_Product and other Windows Installer classes make Windows
+# Installer check and repair every installed package, KB974524). None of these
+# classes, nor their subclasses, is served by the Windows Installer provider.
+$wmiClasses = @(
+    'Win32_OperatingSystem', 'Win32_ComputerSystem', 'Win32_BIOS', 'Win32_Processor', 'Win32_PhysicalMemory',
+    'Win32_TimeZone', 'Win32_LogicalDisk', 'Win32_DiskDrive', 'Win32_Volume', 'Win32_NetworkAdapter',
+    'Win32_NetworkAdapterConfiguration', 'Win32_SoundDevice', 'Win32_VideoController', 'Win32_PnPEntity',
+    'Win32_PnPSignedDriver', 'Win32_SystemDriver', 'Win32_Printer', 'Win32_Battery', 'Win32_DesktopMonitor',
+    'Win32_Service', 'Win32_Process', 'Win32_StartupCommand', 'Win32_QuickFixEngineering', 'Win32_UserAccount',
+    'Win32_Share'
+)
+$commonParams = 'ErrorAction', 'WarningAction', 'InformationAction', 'ErrorVariable', 'WarningVariable',
+    'InformationVariable', 'OutVariable', 'OutBuffer', 'PipelineVariable', 'Verbose', 'Debug'
+# The parameters each WMI cmdlet may be given, besides common parameters.
+$wmiParams = @{
+    'Get-CimInstance' = 'ClassName', 'Namespace', 'Filter', 'Property', 'KeyOnly', 'OperationTimeoutSec'
+    'Get-WmiObject'   = 'Class', 'Namespace', 'Filter', 'Property'
+    'Get-CimClass'    = 'ClassName', 'Namespace'
+}
+$wmiNamespaces = 'root\cimv2', 'root/cimv2'
 # Commands that run script blocks given as arguments: their arguments must be
 # written out in the script, so no script block can come from elsewhere.
 $scriptCommands = 'ForEach-Object', 'Where-Object', 'Sort-Object', 'Group-Object', 'Select-Object',
@@ -216,6 +234,29 @@ function Get-TargetProblem($Target) {
     return "assignment to $($Target.Extent.Text) is not read-only"
 }
 
+# Why the WMI cmdlet Command may change the computer, or $null: only a listed
+# class in root\cimv2, named literally.
+function Get-WmiProblem($Command, [string]$Name, [int]$Position, $Elements) {
+    if ($Position -gt 0) { return "piping into $Name is not read-only" }
+    foreach ($e in $Elements) {
+        if (-not (Test-Constant $e)) { return "$Name may only be given constant values, not $($e.Extent.Text)" }
+    }
+    $binding = $null
+    try { $binding = [System.Management.Automation.Language.StaticParameterBinder]::BindCommand($Command, $true) } catch { }
+    if (-not $binding -or $binding.BindingExceptions.Count -gt 0) { return "the arguments of $Name could not be checked" }
+    $classParam = $wmiParams[$Name][0]
+    $class = $null
+    foreach ($key in $binding.BoundParameters.Keys) {
+        if ($wmiParams[$Name] -notcontains $key -and $commonParams -notcontains $key) { return "$Name -$key is not read-only" }
+        $value = [string]$binding.BoundParameters[$key].ConstantValue
+        if ($key -eq 'Namespace' -and $wmiNamespaces -notcontains $value) { return "$Name -Namespace $value is not read-only" }
+        if ($key -eq $classParam) { $class = $value }
+    }
+    if (-not $class) { return "$Name without a class name is not read-only" }
+    if ($wmiClasses -notcontains $class) { return "$Name of WMI class $class is not read-only" }
+    return $null
+}
+
 # Why the command may change the computer, or $null.
 function Get-CommandProblem($Command) {
     $name = $Command.GetCommandName()
@@ -261,11 +302,13 @@ function Get-CommandProblem($Command) {
         if ($p -match $deniedParamPattern -and $allowed -notcontains $p) { return "$name -$p is not read-only" }
     }
 
-    if ($wmiCommands -contains $name) {
-        if ($position -gt 0) { return "piping into $name is not read-only" }
+    if ($wmiParams.ContainsKey($name)) { return Get-WmiProblem $Command $name $position $elements }
+
+    if ($name -eq 'Get-Help') {
+        # Not for script files, whose parameters may be computed by running code.
         foreach ($e in $elements) {
-            if (-not (Test-Constant $e)) {
-                return "$name may only be given constant values, not $($e.Extent.Text)"
+            if (-not (Test-Constant $e) -or $e.Extent.Text -match '[\\/]|\.ps') {
+                return "Get-Help may only be given command or topic names, not $($e.Extent.Text)"
             }
         }
     }
@@ -347,10 +390,6 @@ function Get-NodeProblem($Node) {
     if ($Node -is ($AstNs + 'StringConstantExpressionAst') -and $Node.Value -match 'PSDefaultParameterValues') {
         return 'using $PSDefaultParameterValues is not read-only'
     }
-    if (($Node -is ($AstNs + 'StringConstantExpressionAst') -or $Node -is ($AstNs + 'ExpandableStringExpressionAst')) -and
-        $Node.Value -match $deniedWmiPattern) {
-        return "querying $($Matches[0]) is not read-only (Windows Installer checks and repairs every installed package)"
-    }
 
     if ($Node -is ($AstNs + 'TypeConstraintAst')) {
         # catch [SomeException] only compares types.
@@ -393,9 +432,28 @@ function Get-ScriptProblem([string]$Text) {
     if ($req -and ($req.RequiredModules.Count -gt 0 -or $req.RequiredAssemblies.Count -gt 0 -or $req.RequiresPSSnapIns.Count -gt 0)) {
         return "#requires that loads modules, assemblies or snap-ins is not read-only"
     }
-    foreach ($node in $ast.FindAll({ $true }, $true)) {
+    $nodes = $ast.FindAll({ $true }, $true)
+    # Before any command is checked, so not even this script's static
+    # parameter binding sees a WSMan: path.
+    foreach ($node in $nodes) {
+        $p = Get-WSManProblem $node
+        if ($p) { return $p }
+    }
+    foreach ($node in $nodes) {
         $p = Get-NodeProblem $node
         if ($p) { return $p }
+    }
+    return $null
+}
+
+# The WSMan: drive starts the WinRM service when it is read with -Force, and
+# a path can reach a command in ways this script does not follow, so any
+# mention of it is not read-only.
+function Get-WSManProblem($Node) {
+    $isString = $Node -is ($AstNs + 'StringConstantExpressionAst') -or $Node -is ($AstNs + 'ExpandableStringExpressionAst')
+    if (($isString -and $Node.Value -match 'wsman:') -or
+        ($Node -is ($AstNs + 'VariableExpressionAst') -and $Node.VariablePath.DriveName -eq 'wsman')) {
+        return 'using the WSMan: drive is not read-only (it can start the WinRM service)'
     }
     return $null
 }
