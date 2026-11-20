@@ -285,3 +285,70 @@ func waitNoChannels(t *testing.T, s *Server) {
 		time.Sleep(10 * time.Millisecond)
 	}
 }
+
+// keepaliveOpts pings every 50 ms and gives up after 100 ms without a pong.
+var keepaliveOpts = Options{PingInterval: 50 * time.Millisecond, PingTimeout: 100 * time.Millisecond}
+
+// A peer only answers pings while it reads, so a peer that does not read
+// stands in for one whose network silently went away.
+func TestRelayKeepaliveDropsSilentPeer(t *testing.T) {
+	for _, silent := range []string{"helper", "supporter"} {
+		t.Run(silent+" silent", func(t *testing.T) {
+			tr := newTestRelay(t, keepaliveOpts)
+			ctx := testCtx(t)
+			helper, supporter := pair(t, ctx, tr)
+			live := supporter
+			if silent == "supporter" {
+				live = helper
+			}
+			start := time.Now()
+			if _, err := live.ReadMessage(ctx); err != io.EOF {
+				t.Fatalf("live side read err = %v, want io.EOF", err)
+			}
+			if d := time.Since(start); d > 2*time.Second {
+				t.Fatalf("channel ended after %v", d)
+			}
+			waitNoChannels(t, tr.srv)
+		})
+	}
+}
+
+func TestRelayKeepaliveDropsSilentUnpairedHelper(t *testing.T) {
+	tr := newTestRelay(t, keepaliveOpts)
+	dialHelper(t, testCtx(t), tr.url) // never waits for the supporter
+	waitNoChannels(t, tr.srv)
+}
+
+func TestRelayKeepaliveKeepsLivePeers(t *testing.T) {
+	tr := newTestRelay(t, keepaliveOpts)
+	ctx := testCtx(t)
+	helper, supporter := pair(t, ctx, tr)
+	got := make(chan []byte, 1)
+	go func() { // reading answers the relay's pings
+		b, err := supporter.ReadMessage(ctx)
+		if err != nil {
+			b = []byte("error: " + err.Error())
+		}
+		got <- b
+	}()
+	helperRead := make(chan error, 1)
+	go func() {
+		_, err := helper.ReadMessage(ctx)
+		helperRead <- err
+	}()
+	time.Sleep(time.Second) // 20 ping intervals
+	if n := tr.srv.channelCount(); n != 1 {
+		t.Fatalf("relay holds %d channels, want the live one", n)
+	}
+	if err := helper.WriteMessage(ctx, []byte("still here")); err != nil {
+		t.Fatal(err)
+	}
+	if b := <-got; string(b) != "still here" {
+		t.Fatalf("supporter got %q", b)
+	}
+	select {
+	case err := <-helperRead:
+		t.Fatalf("helper read ended: %v", err)
+	default:
+	}
+}

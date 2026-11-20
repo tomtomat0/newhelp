@@ -8,12 +8,14 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"math/big"
 	"net"
 	"net/http"
 	"net/url"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/coder/websocket"
@@ -47,6 +49,11 @@ type Options struct {
 	CodeTTL                    time.Duration    // how long an unclaimed channel lives; default 10m
 	SupporterAttemptsPerMinute int              // per client IP; default 20
 	Now                        func() time.Time // default time.Now
+	// The relay pings each connected helper and supporter every PingInterval
+	// (default 15s) and ends the channel if a ping is not answered within
+	// PingTimeout (default 10s), so a peer whose network silently went away
+	// does not keep the session open.
+	PingInterval, PingTimeout time.Duration
 }
 
 // Server is the relay's HTTP handler state.
@@ -69,9 +76,10 @@ type channel struct {
 	claimed   bool
 	supporter *websocket.Conn
 
-	ready   chan struct{} // closed once both sides have been told they are paired
-	done    chan struct{} // closed when the session ends
-	endOnce sync.Once
+	ready    chan struct{} // closed once both sides have been told they are paired
+	done     chan struct{} // closed when the session ends
+	endOnce  sync.Once
+	progress atomic.Int64 // when data last moved through, in Unix nanoseconds
 }
 
 // NewServer returns a relay that authenticates supporters against acc.
@@ -84,6 +92,12 @@ func NewServer(acc *Accounts, opts Options) *Server {
 	}
 	if opts.Now == nil {
 		opts.Now = time.Now
+	}
+	if opts.PingInterval <= 0 {
+		opts.PingInterval = 15 * time.Second
+	}
+	if opts.PingTimeout <= 0 {
+		opts.PingTimeout = 10 * time.Second
 	}
 	return &Server{
 		acc:      acc,
@@ -128,10 +142,11 @@ func (s *Server) handleHelper(w http.ResponseWriter, r *http.Request) {
 	if err := wsjson.Write(ctx, c, controlMsg{Type: "channel", Channel: ch.num}); err != nil {
 		return
 	}
+	go s.keepAlive(ch, c)
 	// Helper -> supporter. Reading from the start also notices a helper that
 	// leaves before anyone claims its channel.
 	for {
-		typ, b, err := c.Read(ctx)
+		typ, msg, err := c.Reader(ctx)
 		if err != nil {
 			return
 		}
@@ -151,7 +166,7 @@ func (s *Server) handleHelper(w http.ResponseWriter, r *http.Request) {
 		case <-ch.done:
 			return
 		}
-		if err := sup.Write(ctx, websocket.MessageBinary, b); err != nil {
+		if err := ch.forward(ctx, msg, sup); err != nil {
 			return
 		}
 	}
@@ -192,9 +207,10 @@ func (s *Server) handleSupporter(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	close(ch.ready)
+	go s.keepAlive(ch, c)
 	// Supporter -> helper.
 	for {
-		typ, b, err := c.Read(ctx)
+		typ, msg, err := c.Reader(ctx)
 		if err != nil {
 			return
 		}
@@ -202,7 +218,74 @@ func (s *Server) handleSupporter(w http.ResponseWriter, r *http.Request) {
 			c.Close(websocket.StatusUnsupportedData, "binary frames only")
 			return
 		}
-		if err := ch.helper.Write(ctx, websocket.MessageBinary, b); err != nil {
+		if err := ch.forward(ctx, msg, ch.helper); err != nil {
+			return
+		}
+	}
+}
+
+// forwardChunk is the most forward reads or writes at a time.
+const forwardChunk = 32 << 10
+
+// forward reads one binary message from msg and writes it to dst in frames of
+// at most forwardChunk bytes, so pings to dst can pass in between. Each chunk
+// read or written counts as progress, so a large message on a slow link is
+// not taken for a dead connection.
+func (ch *channel) forward(ctx context.Context, msg io.Reader, dst *websocket.Conn) error {
+	var b []byte
+	buf := make([]byte, forwardChunk)
+	for {
+		n, err := msg.Read(buf)
+		if n > 0 {
+			ch.progressed()
+			b = append(b, buf[:n]...)
+		}
+		if err == io.EOF {
+			break
+		}
+		if err != nil {
+			return err
+		}
+	}
+	w, err := dst.Writer(ctx, websocket.MessageBinary)
+	if err != nil {
+		return err
+	}
+	for len(b) > 0 {
+		n := min(len(b), forwardChunk)
+		if _, err := w.Write(b[:n]); err != nil {
+			return err
+		}
+		ch.progressed()
+		b = b[n:]
+	}
+	return w.Close()
+}
+
+// progressed records that data moved through ch just now.
+func (ch *channel) progressed() { ch.progress.Store(time.Now().UnixNano()) }
+
+// keepAlive pings c every PingInterval until ch ends. If a ping is not
+// answered within PingTimeout and no data moved through ch meanwhile, c is
+// dropped and ch ended. A peer answers pings only while it reads (helper and
+// supporter always have a read pending), and its pong may wait behind a large
+// message on a slow link, so data still arriving counts as alive too.
+func (s *Server) keepAlive(ch *channel, c *websocket.Conn) {
+	t := time.NewTicker(s.opts.PingInterval)
+	defer t.Stop()
+	for {
+		select {
+		case <-ch.done:
+			return
+		case <-t.C:
+		}
+		start := time.Now().UnixNano()
+		ctx, cancel := context.WithTimeout(context.Background(), s.opts.PingTimeout)
+		err := c.Ping(ctx)
+		cancel()
+		if err != nil && ch.progress.Load() < start {
+			c.CloseNow() // no close handshake with a peer that does not answer
+			s.end(ch)
 			return
 		}
 	}

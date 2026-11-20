@@ -104,6 +104,8 @@ type fakeApprover struct {
 	modeErr  error
 	approve  bool
 	approErr error
+	// onChoose and onApprove, if set, run when the human is asked.
+	onChoose, onApprove func()
 
 	mu    sync.Mutex
 	calls []approveCall
@@ -112,6 +114,9 @@ type fakeApprover struct {
 type approveCall struct{ sessionID, computer, script, reason string }
 
 func (a *fakeApprover) ChooseMode(context.Context) (proto.Mode, error) {
+	if a.onChoose != nil {
+		a.onChoose()
+	}
 	return a.mode, a.modeErr
 }
 
@@ -119,6 +124,9 @@ func (a *fakeApprover) Approve(_ context.Context, sessionID, computer, script, r
 	a.mu.Lock()
 	defer a.mu.Unlock()
 	a.calls = append(a.calls, approveCall{sessionID, computer, script, reason})
+	if a.onApprove != nil {
+		a.onApprove()
+	}
 	return a.approve, a.approErr
 }
 
@@ -137,6 +145,11 @@ type rig struct {
 
 func newRig(t *testing.T) *rig {
 	t.Helper()
+	return newRigWith(t, relay.Options{})
+}
+
+func newRigWith(t *testing.T, opts relay.Options) *rig {
+	t.Helper()
 	acc, err := relay.LoadAccounts(filepath.Join(t.TempDir(), "accounts.json"))
 	if err != nil {
 		t.Fatal(err)
@@ -145,7 +158,7 @@ func newRig(t *testing.T) *rig {
 	if err != nil {
 		t.Fatal(err)
 	}
-	ts := httptest.NewUnstartedServer(relay.NewServer(acc, relay.Options{}).Handler())
+	ts := httptest.NewUnstartedServer(relay.NewServer(acc, opts).Handler())
 	ts.Config.ErrorLog = log.New(io.Discard, "", 0)
 	ts.Start()
 	t.Cleanup(ts.Close)
@@ -910,5 +923,18 @@ func TestApprovalTextCombinedCaps(t *testing.T) {
 	want = "Only part of the script is shown (40 of 61 lines, the first 1500 of 1800 characters). Decline unless you have reviewed the full script."
 	if !strings.Contains(text, want) || strings.Count(text, "Decline unless") != 1 {
 		t.Errorf("approval text lacks the one combined warning %q:\n%s", want, text)
+	}
+}
+
+// TestConnectAnswersPingsDuringModeChoice: the relay's keepalive pings the
+// supporter while the human picks the mode, which can take a while.
+func TestConnectAnswersPingsDuringModeChoice(t *testing.T) {
+	r := newRigWith(t, relay.Options{PingInterval: 50 * time.Millisecond, PingTimeout: 100 * time.Millisecond})
+	exec := &fakeExec{stdout: "ok"}
+	h := r.helpee(exec, fakeClassifier{ok: true}, &fakeUI{allow: true})
+	a := &fakeApprover{mode: proto.ModeSupervised, onChoose: func() { time.Sleep(time.Second) }}
+	s := connect(t, r.client(a, nil), h)
+	if res, err := s.Run(ctx5(t), "Get-Date", 0); err != nil || res.Stdout != "ok" {
+		t.Fatalf("Run = %+v, %v", res, err)
 	}
 }

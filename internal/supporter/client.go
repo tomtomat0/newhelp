@@ -110,16 +110,21 @@ func (c *Client) Connect(ctx context.Context, code string) (*Session, error) {
 		return nil, fmt.Errorf("pairing: %w", err)
 	}
 
+	// The session's reader starts now: it answers the relay's keepalive pings
+	// while the supporter chooses the mode.
+	s := c.newSession(ch)
+	// The start message has no ID, so the hello/denied answer comes to "".
+	reply := s.wait("")
+
 	mode := proto.ModeSupervised
 	if c.Approver != nil {
 		if m, err := c.Approver.ChooseMode(ctx); err == nil && m == proto.ModeAuto {
 			mode = proto.ModeAuto
 		}
 	}
-
-	s := c.newSession(ch)
-	// The start message has no ID, so the hello/denied answer comes to "".
-	reply := s.wait("")
+	if s.ended() {
+		return nil, s.endedErr()
+	}
 	if err := s.send(proto.TStart, "", proto.Start{Mode: mode}); err != nil {
 		s.shutdown("connection lost")
 		return nil, s.endedErr()

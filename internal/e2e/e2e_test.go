@@ -14,6 +14,7 @@ import (
 	"path/filepath"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -106,14 +107,22 @@ func (p *tap) Bytes() []byte {
 }
 
 // rig is a relay with a supporter account, reachable at URL (through a tap).
+// Helpers connect to helperURL, which is URL unless a test changes it.
 type rig struct {
-	t     *testing.T
-	URL   string
-	token string
-	tap   *tap
+	t         *testing.T
+	URL       string
+	helperURL string
+	relayAddr string // the relay itself, without the tap
+	token     string
+	tap       *tap
 }
 
 func newRig(t *testing.T) *rig {
+	t.Helper()
+	return newRigWith(t, relay.Options{})
+}
+
+func newRigWith(t *testing.T, opts relay.Options) *rig {
 	t.Helper()
 	acc, err := relay.LoadAccounts(filepath.Join(t.TempDir(), "accounts.json"))
 	if err != nil {
@@ -123,12 +132,14 @@ func newRig(t *testing.T) *rig {
 	if err != nil {
 		t.Fatal(err)
 	}
-	ts := httptest.NewUnstartedServer(relay.NewServer(acc, relay.Options{}).Handler())
+	ts := httptest.NewUnstartedServer(relay.NewServer(acc, opts).Handler())
 	ts.Config.ErrorLog = log.New(io.Discard, "", 0)
 	ts.Start()
 	t.Cleanup(ts.Close)
-	p := newTap(t, ts.Listener.Addr().String())
-	return &rig{t: t, URL: "http://" + p.ln.Addr().String(), token: token, tap: p}
+	addr := ts.Listener.Addr().String()
+	p := newTap(t, addr)
+	u := "http://" + p.ln.Addr().String()
+	return &rig{t: t, URL: u, helperURL: u, relayAddr: addr, token: token, tap: p}
 }
 
 // helperRun is one helper.RunClient.
@@ -147,7 +158,7 @@ func (r *rig) startHelper(exec helper.Executor) *helperRun {
 		After: func(time.Duration) <-chan time.Time { return time.After(10 * time.Millisecond) },
 	}
 	go func() {
-		h.done <- helper.RunClient(ctx, r.URL, d, func(c string) { h.codes <- c })
+		h.done <- helper.RunClient(ctx, r.helperURL, d, func(c string) { h.codes <- c })
 	}()
 	r.t.Cleanup(func() {
 		cancel()
@@ -302,5 +313,189 @@ func TestE2ERelayCannotRead(t *testing.T) {
 		if bytes.Contains(seen, []byte(needle)) {
 			t.Errorf("the relay's connection carried %q in clear", needle)
 		}
+	}
+}
+
+// blackHole is a TCP proxy that, once cut, silently drops everything in both
+// directions without closing either side, like a network that went away.
+type blackHole struct {
+	ln  net.Listener
+	cut atomic.Bool
+
+	mu    sync.Mutex
+	conns []net.Conn
+}
+
+func newBlackHole(t *testing.T, target string) *blackHole {
+	t.Helper()
+	ln, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	b := &blackHole{ln: ln}
+	t.Cleanup(b.close)
+	go func() {
+		for {
+			in, err := ln.Accept()
+			if err != nil {
+				return
+			}
+			out, err := net.Dial("tcp", target)
+			if err != nil {
+				in.Close()
+				continue
+			}
+			b.mu.Lock()
+			b.conns = append(b.conns, in, out)
+			b.mu.Unlock()
+			go b.pipe(out, in)
+			go b.pipe(in, out)
+		}
+	}()
+	return b
+}
+
+// pipe copies from src to dst until cut; after that it reads and drops, and
+// does not pass on src closing.
+func (b *blackHole) pipe(dst, src net.Conn) {
+	buf := make([]byte, 32<<10)
+	for {
+		n, err := src.Read(buf)
+		if n > 0 && !b.cut.Load() {
+			if _, werr := dst.Write(buf[:n]); werr != nil {
+				return
+			}
+		}
+		if err != nil {
+			if !b.cut.Load() {
+				dst.Close()
+			}
+			return
+		}
+	}
+}
+
+// close drops the listener and every connection.
+func (b *blackHole) close() {
+	b.ln.Close()
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	for _, c := range b.conns {
+		c.Close()
+	}
+}
+
+// TestE2ESilentNetworkDrop: the helper's network goes away mid-command
+// without any connection being closed. The relay's keepalive notices and
+// ends the channel, so the supporter's Run ends instead of hanging.
+func TestE2ESilentNetworkDrop(t *testing.T) {
+	const interval, timeout = 200 * time.Millisecond, 300 * time.Millisecond
+	r := newRigWith(t, relay.Options{PingInterval: interval, PingTimeout: timeout})
+	bh := newBlackHole(t, r.relayAddr)
+	r.helperURL = "http://" + bh.ln.Addr().String()
+	exec := &echoExec{block: true, started: make(chan struct{}, 1)}
+	h := r.startHelper(exec)
+	m := r.manager()
+	id, _, err := m.Connect(ctx5(t), h.code(t))
+	if err != nil {
+		t.Fatalf("Connect: %v", err)
+	}
+	s, _ := m.Get(id)
+
+	errc := make(chan error, 1)
+	go func() {
+		_, err := s.Run(context.Background(), "Start-Sleep 600", 0)
+		errc <- err
+	}()
+	<-exec.started
+	bh.cut.Store(true)
+	limit := interval + timeout + 2*time.Second
+	select {
+	case err := <-errc:
+		if !errors.Is(err, supporter.ErrSessionEnded) {
+			t.Fatalf("Run error = %v, want ErrSessionEnded", err)
+		}
+	case <-time.After(limit):
+		t.Fatalf("Run did not return within %v of the network going away", limit)
+	}
+	bh.close() // let the stranded helper notice, so it stops at cleanup
+}
+
+// throttle is a TCP proxy that passes data from the client to target at
+// about rate bytes per second, like a slow upload.
+func newThrottle(t *testing.T, target string, rate int) net.Listener {
+	t.Helper()
+	ln, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { ln.Close() })
+	go func() {
+		for {
+			in, err := ln.Accept()
+			if err != nil {
+				return
+			}
+			out, err := net.Dial("tcp", target)
+			if err != nil {
+				in.Close()
+				continue
+			}
+			t.Cleanup(func() { in.Close(); out.Close() })
+			go func() {
+				const chunk = 4 << 10
+				buf := make([]byte, chunk)
+				for {
+					n, err := in.Read(buf)
+					if n > 0 {
+						if _, werr := out.Write(buf[:n]); werr != nil {
+							break
+						}
+						time.Sleep(time.Duration(n) * time.Second / time.Duration(rate))
+					}
+					if err != nil {
+						break
+					}
+				}
+				out.Close()
+			}()
+			go func() { io.Copy(in, out); in.Close() }()
+		}
+	}()
+	return ln
+}
+
+// bigExec returns n bytes of output.
+type bigExec struct{ n int }
+
+func (b bigExec) Run(context.Context, string, time.Duration) (helper.ExecResult, error) {
+	return helper.ExecResult{Stdout: strings.Repeat("a", b.n)}, nil
+}
+
+// TestE2ESlowUploadIsNotDead: a large result on a slow upload keeps the
+// helper from answering pings for longer than the ping timeout, but data is
+// arriving, so the relay must not end the channel.
+func TestE2ESlowUploadIsNotDead(t *testing.T) {
+	r := newRigWith(t, relay.Options{PingInterval: 100 * time.Millisecond, PingTimeout: 200 * time.Millisecond})
+	slow := newThrottle(t, r.relayAddr, 1<<20) // 1 MiB/s
+	r.helperURL = "http://" + slow.Addr().String()
+	h := r.startHelper(bigExec{n: 1 << 20})
+	m := r.manager()
+	id, _, err := m.Connect(ctx5(t), h.code(t))
+	if err != nil {
+		t.Fatalf("Connect: %v", err)
+	}
+	s, _ := m.Get(id)
+	ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
+	defer cancel()
+	res, err := s.Run(ctx, "Get-Big", 0)
+	if err != nil {
+		t.Fatalf("Run: %v", err)
+	}
+	if len(res.Stdout) != 1<<20 {
+		t.Fatalf("got %d bytes of output", len(res.Stdout))
+	}
+	if res, err := s.Run(ctx, "Get-Big", 0); err != nil || len(res.Stdout) != 1<<20 {
+		t.Fatalf("second Run: %d bytes, %v", len(res.Stdout), err)
 	}
 }
