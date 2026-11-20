@@ -1,0 +1,608 @@
+package helper
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+	"strings"
+	"sync"
+	"testing"
+	"time"
+
+	"github.com/tomtomat0/newhelp/internal/proto"
+	"github.com/tomtomat0/newhelp/internal/transport"
+)
+
+// pipeChan is a plaintext Chan over an in-memory MsgConn.
+type pipeChan struct{ c transport.MsgConn }
+
+func (p pipeChan) Send(ctx context.Context, b []byte) error { return p.c.WriteMessage(ctx, b) }
+func (p pipeChan) Recv(ctx context.Context) ([]byte, error) { return p.c.ReadMessage(ctx) }
+
+type execCall struct {
+	script  string
+	timeout time.Duration
+}
+
+// fakeExec records calls. If block is non-nil, Run waits for it (or ctx).
+type fakeExec struct {
+	mu        sync.Mutex
+	calls     []execCall
+	stdout    string
+	err       error
+	block     chan struct{}
+	started   chan struct{} // receives once per call, if non-nil
+	cancelled chan struct{} // closed when a blocked Run sees ctx done
+}
+
+func (f *fakeExec) Run(ctx context.Context, script string, timeout time.Duration) (ExecResult, error) {
+	f.mu.Lock()
+	f.calls = append(f.calls, execCall{script, timeout})
+	f.mu.Unlock()
+	if f.started != nil {
+		f.started <- struct{}{}
+	}
+	if f.block != nil {
+		select {
+		case <-f.block:
+		case <-ctx.Done():
+			close(f.cancelled)
+			return ExecResult{}, ctx.Err()
+		}
+	}
+	if f.err != nil {
+		return ExecResult{}, f.err
+	}
+	return ExecResult{Stdout: f.stdout, Stderr: "warn", ExitCode: 3, Duration: 42 * time.Millisecond}, nil
+}
+
+func (f *fakeExec) Calls() []execCall {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	return append([]execCall(nil), f.calls...)
+}
+
+type fakeClassifier struct {
+	mu     sync.Mutex
+	ok     bool
+	reason string
+	err    error
+	calls  int
+}
+
+func (f *fakeClassifier) ReadOnly(ctx context.Context, script string) (bool, string, error) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.calls++
+	return f.ok, f.reason, f.err
+}
+
+func (f *fakeClassifier) Calls() int {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	return f.calls
+}
+
+type activity struct {
+	kind   ActivityKind
+	detail string
+}
+
+type fakeUI struct {
+	allow bool
+
+	mu        sync.Mutex
+	askedBy   string
+	askedMode proto.Mode
+	acts      []activity
+	ended     []string
+}
+
+func (u *fakeUI) AskAllow(supporter string, mode proto.Mode) bool {
+	u.mu.Lock()
+	defer u.mu.Unlock()
+	u.askedBy, u.askedMode = supporter, mode
+	return u.allow
+}
+
+func (u *fakeUI) Activity(kind ActivityKind, detail string) {
+	u.mu.Lock()
+	defer u.mu.Unlock()
+	u.acts = append(u.acts, activity{kind, detail})
+}
+
+func (u *fakeUI) Ended(reason string) {
+	u.mu.Lock()
+	defer u.mu.Unlock()
+	u.ended = append(u.ended, reason)
+}
+
+func (u *fakeUI) Acts() []activity {
+	u.mu.Lock()
+	defer u.mu.Unlock()
+	return append([]activity(nil), u.acts...)
+}
+
+func (u *fakeUI) EndedReasons() []string {
+	u.mu.Lock()
+	defer u.mu.Unlock()
+	return append([]string(nil), u.ended...)
+}
+
+// fakeClock is a manual clock: After channels fire when Advance passes their deadline.
+type fakeClock struct {
+	mu      sync.Mutex
+	now     time.Time
+	waiters []clockWaiter
+}
+
+type clockWaiter struct {
+	at time.Time
+	ch chan time.Time
+}
+
+func newFakeClock() *fakeClock {
+	return &fakeClock{now: time.Date(2026, 11, 20, 9, 0, 0, 0, time.UTC)}
+}
+
+func (c *fakeClock) Now() time.Time {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	return c.now
+}
+
+func (c *fakeClock) After(d time.Duration) <-chan time.Time {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	ch := make(chan time.Time, 1)
+	at := c.now.Add(d)
+	if d <= 0 {
+		ch <- c.now
+	} else {
+		c.waiters = append(c.waiters, clockWaiter{at, ch})
+	}
+	return ch
+}
+
+func (c *fakeClock) Advance(d time.Duration) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	c.now = c.now.Add(d)
+	kept := c.waiters[:0]
+	for _, w := range c.waiters {
+		if !w.at.After(c.now) {
+			w.ch <- c.now
+		} else {
+			kept = append(kept, w)
+		}
+	}
+	c.waiters = kept
+}
+
+type harness struct {
+	t      *testing.T
+	peer   transport.MsgConn
+	cancel context.CancelFunc
+	done   chan error
+	ui     *fakeUI
+	exec   *fakeExec
+	cls    *fakeClassifier
+	clock  *fakeClock
+}
+
+var testInfo = proto.Hello{Computer: "PC-OMA", User: "oma", OSVersion: "Windows 11", Lang: "de"}
+
+// newHarness starts Serve with fakes; it does not send anything yet.
+func newHarness(t *testing.T, allow bool) *harness {
+	t.Helper()
+	a, b := transport.Pipe()
+	ctx, cancel := context.WithCancel(context.Background())
+	h := &harness{
+		t: t, peer: b, cancel: cancel, done: make(chan error, 1),
+		ui:    &fakeUI{allow: allow},
+		exec:  &fakeExec{stdout: "fake output"},
+		cls:   &fakeClassifier{ok: true},
+		clock: newFakeClock(),
+	}
+	t.Cleanup(func() {
+		cancel()
+		a.Close()
+		b.Close()
+		select {
+		case <-h.done:
+		case <-time.After(5 * time.Second):
+			t.Error("Serve did not return")
+		}
+	})
+	d := Deps{Exec: h.exec, Classify: h.cls, UI: h.ui, Info: testInfo, Now: h.clock.Now, After: h.clock.After}
+	go func() { h.done <- Serve(ctx, pipeChan{a}, "Tom", d) }()
+	return h
+}
+
+// started returns a harness whose session is running in mode (hello received).
+func started(t *testing.T, mode proto.Mode) *harness {
+	t.Helper()
+	h := newHarness(t, true)
+	h.send(proto.TStart, "", proto.Start{Mode: mode})
+	env := h.recv()
+	if env.Type != proto.THello {
+		t.Fatalf("got %q, want hello", env.Type)
+	}
+	var hello proto.Hello
+	mustBody(t, env, &hello)
+	want := testInfo
+	want.Mode = mode
+	if hello != want {
+		t.Fatalf("hello = %+v, want %+v", hello, want)
+	}
+	return h
+}
+
+func (h *harness) send(typ, id string, body any) {
+	h.t.Helper()
+	b, err := proto.Encode(typ, id, body)
+	if err != nil {
+		h.t.Fatal(err)
+	}
+	h.sendRaw(b)
+}
+
+func (h *harness) sendRaw(b []byte) {
+	h.t.Helper()
+	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
+	defer cancel()
+	if err := h.peer.WriteMessage(ctx, b); err != nil {
+		h.t.Fatalf("send: %v", err)
+	}
+}
+
+func (h *harness) recv() proto.Envelope {
+	h.t.Helper()
+	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
+	defer cancel()
+	b, err := h.peer.ReadMessage(ctx)
+	if err != nil {
+		h.t.Fatalf("recv: %v", err)
+	}
+	env, err := proto.Decode(b)
+	if err != nil {
+		h.t.Fatalf("decode %q: %v", b, err)
+	}
+	return env
+}
+
+// recvType receives one message and checks its type and ID.
+func (h *harness) recvType(typ, id string, body any) {
+	h.t.Helper()
+	env := h.recv()
+	if env.Type != typ || env.ID != id {
+		h.t.Fatalf("got %s/%q body %s, want %s/%q", env.Type, env.ID, env.Body, typ, id)
+	}
+	if body != nil {
+		mustBody(h.t, env, body)
+	}
+}
+
+func (h *harness) wait() error {
+	h.t.Helper()
+	select {
+	case err := <-h.done:
+		h.done <- err // let Cleanup see it too
+		return err
+	case <-time.After(2 * time.Second):
+		h.t.Fatal("Serve did not return")
+		return nil
+	}
+}
+
+func (h *harness) run(id, script string, timeoutSec int, approved string) {
+	h.t.Helper()
+	h.send(proto.TRun, id, proto.Run{Script: script, TimeoutSec: timeoutSec, ApprovedSHA256: approved})
+}
+
+func mustBody(t *testing.T, env proto.Envelope, v any) {
+	t.Helper()
+	if err := json.Unmarshal(env.Body, v); err != nil {
+		t.Fatalf("body %s: %v", env.Body, err)
+	}
+}
+
+func TestServeDenied(t *testing.T) {
+	h := newHarness(t, false)
+	h.send(proto.TStart, "", proto.Start{Mode: proto.ModeSupervised})
+	h.recvType(proto.TDenied, "", nil)
+	if err := h.wait(); !errors.Is(err, ErrDenied) {
+		t.Fatalf("Serve = %v, want ErrDenied", err)
+	}
+	if h.ui.askedBy != "Tom" || h.ui.askedMode != proto.ModeSupervised {
+		t.Fatalf("AskAllow(%q, %q)", h.ui.askedBy, h.ui.askedMode)
+	}
+	if len(h.exec.Calls()) != 0 {
+		t.Fatal("executor called")
+	}
+}
+
+func TestServeFirstMessageMustBeStart(t *testing.T) {
+	h := newHarness(t, true)
+	h.run("1", "Get-Date", 0, "")
+	h.recvType(proto.TError, "1", nil)
+	if err := h.wait(); err == nil {
+		t.Fatal("Serve = nil, want error")
+	}
+	if h.ui.askedBy != "" || len(h.exec.Calls()) != 0 {
+		t.Fatal("session went ahead without start")
+	}
+}
+
+func TestServeSupervisedReadOnlyRuns(t *testing.T) {
+	h := started(t, proto.ModeSupervised)
+	h.run("r1", "Get-Process\nGet-Service", 0, "")
+	var res proto.Result
+	h.recvType(proto.TResult, "r1", &res)
+	want := proto.Result{Stdout: "fake output", Stderr: "warn", ExitCode: 3, DurationMs: 42}
+	if res != want {
+		t.Fatalf("result = %+v, want %+v", res, want)
+	}
+	if h.cls.Calls() != 1 {
+		t.Fatalf("classifier calls = %d", h.cls.Calls())
+	}
+	calls := h.exec.Calls()
+	if len(calls) != 1 || calls[0].script != "Get-Process\nGet-Service" || calls[0].timeout != DefaultTimeout {
+		t.Fatalf("exec calls = %+v", calls)
+	}
+	acts := h.ui.Acts()
+	if len(acts) != 2 || acts[0].kind != ActConnected || acts[1] != (activity{ActRanReadOnly, "Get-Process"}) {
+		t.Fatalf("activity = %+v", acts)
+	}
+}
+
+func TestServeSupervisedChangeNeedsApproval(t *testing.T) {
+	h := started(t, proto.ModeSupervised)
+	h.cls.mu.Lock()
+	h.cls.ok, h.cls.reason = false, "Stop-Service changes the system"
+	h.cls.mu.Unlock()
+	h.run("c1", "Stop-Service Spooler", 0, "")
+	var ar proto.ApprovalRequired
+	h.recvType(proto.TApprovalRequired, "c1", &ar)
+	if ar.Reason != "Stop-Service changes the system" {
+		t.Fatalf("reason = %q", ar.Reason)
+	}
+	if len(h.exec.Calls()) != 0 {
+		t.Fatal("executor called for unapproved change")
+	}
+	acts := h.ui.Acts()
+	if last := acts[len(acts)-1]; last != (activity{ActApprovalAsked, "Stop-Service Spooler"}) {
+		t.Fatalf("activity = %+v", acts)
+	}
+}
+
+func TestServeClassifierErrorNeedsApproval(t *testing.T) {
+	h := started(t, proto.ModeSupervised)
+	h.cls.mu.Lock()
+	h.cls.ok, h.cls.err = true, errors.New("parser crashed")
+	h.cls.mu.Unlock()
+	h.run("c1", "Get-Date", 0, "")
+	var ar proto.ApprovalRequired
+	h.recvType(proto.TApprovalRequired, "c1", &ar)
+	if ar.Reason == "" {
+		t.Fatal("empty reason")
+	}
+	if len(h.exec.Calls()) != 0 {
+		t.Fatal("executor called after classifier error")
+	}
+}
+
+func TestServeApprovedHashRuns(t *testing.T) {
+	h := started(t, proto.ModeSupervised)
+	h.cls.mu.Lock()
+	h.cls.ok = false
+	h.cls.mu.Unlock()
+	script := "Restart-Service Spooler"
+	h.run("a1", script, 0, proto.ScriptHash(script))
+	h.recvType(proto.TResult, "a1", nil)
+	if calls := h.exec.Calls(); len(calls) != 1 || calls[0].script != script {
+		t.Fatalf("exec calls = %+v", calls)
+	}
+	acts := h.ui.Acts()
+	if last := acts[len(acts)-1]; last != (activity{ActRanChange, script}) {
+		t.Fatalf("activity = %+v", acts)
+	}
+}
+
+func TestServeWrongHashNeedsApproval(t *testing.T) {
+	h := started(t, proto.ModeSupervised)
+	h.cls.mu.Lock()
+	h.cls.ok = false
+	h.cls.mu.Unlock()
+	h.run("a1", "Remove-Item C:\\ -Recurse", 0, proto.ScriptHash("Restart-Service Spooler"))
+	h.recvType(proto.TApprovalRequired, "a1", nil)
+	if len(h.exec.Calls()) != 0 {
+		t.Fatal("executor called with mismatched approval")
+	}
+}
+
+func TestServeAutoRunsWithoutClassifier(t *testing.T) {
+	h := started(t, proto.ModeAuto)
+	h.cls.mu.Lock()
+	h.cls.ok = false
+	h.cls.mu.Unlock()
+	h.run("x1", "Restart-Service Spooler", 0, "")
+	h.recvType(proto.TResult, "x1", nil)
+	if h.cls.Calls() != 0 {
+		t.Fatal("classifier called in auto mode")
+	}
+	if len(h.exec.Calls()) != 1 {
+		t.Fatal("executor not called")
+	}
+}
+
+func TestServeClampsTimeout(t *testing.T) {
+	h := started(t, proto.ModeAuto)
+	h.run("t1", "Get-Date", 99999, "")
+	h.recvType(proto.TResult, "t1", nil)
+	h.run("t2", "Get-Date", 5, "")
+	h.recvType(proto.TResult, "t2", nil)
+	calls := h.exec.Calls()
+	if len(calls) != 2 || calls[0].timeout != time.Hour || calls[1].timeout != 5*time.Second {
+		t.Fatalf("exec calls = %+v", calls)
+	}
+}
+
+func TestServeExecutorErrorContinues(t *testing.T) {
+	h := started(t, proto.ModeAuto)
+	h.exec.mu.Lock()
+	h.exec.err = errors.New("powershell not found")
+	h.exec.mu.Unlock()
+	var e proto.Error
+	h.run("e1", "Get-Date", 0, "")
+	h.recvType(proto.TError, "e1", &e)
+	if !strings.Contains(e.Message, "powershell not found") {
+		t.Fatalf("error = %q", e.Message)
+	}
+	h.exec.mu.Lock()
+	h.exec.err = nil
+	h.exec.mu.Unlock()
+	h.run("e2", "Get-Date", 0, "")
+	h.recvType(proto.TResult, "e2", nil)
+}
+
+func TestServeUnknownAndMalformedContinue(t *testing.T) {
+	h := started(t, proto.ModeAuto)
+	h.send("dance", "u1", nil)
+	var e proto.Error
+	h.recvType(proto.TError, "u1", &e)
+	if e.Message != "unknown message type" {
+		t.Fatalf("error = %q", e.Message)
+	}
+	h.sendRaw([]byte("{not json"))
+	h.recvType(proto.TError, "", &e)
+	if e.Message != "unknown message type" {
+		t.Fatalf("error = %q", e.Message)
+	}
+	h.run("ok", "Get-Date", 0, "")
+	h.recvType(proto.TResult, "ok", nil)
+}
+
+func TestServeBusy(t *testing.T) {
+	h := started(t, proto.ModeAuto)
+	h.exec.block = make(chan struct{})
+	h.exec.started = make(chan struct{}, 2)
+	h.exec.cancelled = make(chan struct{})
+	h.run("b1", "Start-Sleep 60", 0, "")
+	<-h.exec.started
+	h.run("b2", "Get-Date", 0, "")
+	var e proto.Error
+	h.recvType(proto.TError, "b2", &e)
+	if e.Message != "busy" {
+		t.Fatalf("error = %q", e.Message)
+	}
+	close(h.exec.block)
+	h.recvType(proto.TResult, "b1", nil)
+	if n := len(h.exec.Calls()); n != 1 {
+		t.Fatalf("exec calls = %d", n)
+	}
+}
+
+func TestServeEnd(t *testing.T) {
+	h := started(t, proto.ModeSupervised)
+	h.send(proto.TEnd, "", proto.End{Reason: "done"})
+	if err := h.wait(); err != nil {
+		t.Fatalf("Serve = %v", err)
+	}
+	if ended := h.ui.EndedReasons(); len(ended) != 1 {
+		t.Fatalf("Ended calls = %v", ended)
+	}
+}
+
+func TestServeEndCancelsRunningCommand(t *testing.T) {
+	h := started(t, proto.ModeAuto)
+	h.exec.block = make(chan struct{})
+	h.exec.started = make(chan struct{}, 1)
+	h.exec.cancelled = make(chan struct{})
+	h.run("b1", "Start-Sleep 60", 0, "")
+	<-h.exec.started
+	h.send(proto.TEnd, "", proto.End{})
+	if err := h.wait(); err != nil {
+		t.Fatalf("Serve = %v", err)
+	}
+	select {
+	case <-h.exec.cancelled:
+	default:
+		t.Fatal("running command was not cancelled before Serve returned")
+	}
+}
+
+func TestServeContextCancel(t *testing.T) {
+	h := started(t, proto.ModeSupervised)
+	h.cancel()
+	var end proto.End
+	h.recvType(proto.TEnd, "", &end)
+	if end.Reason != "helper closed" {
+		t.Fatalf("reason = %q", end.Reason)
+	}
+	h.wait()
+	if ended := h.ui.EndedReasons(); len(ended) != 1 {
+		t.Fatalf("Ended calls = %v", ended)
+	}
+}
+
+func TestServeIdleTimeout(t *testing.T) {
+	h := started(t, proto.ModeSupervised)
+	h.clock.Advance(IdleTimeout)
+	var end proto.End
+	h.recvType(proto.TEnd, "", &end)
+	if end.Reason != "idle" {
+		t.Fatalf("reason = %q", end.Reason)
+	}
+	if err := h.wait(); err != nil {
+		t.Fatalf("Serve = %v", err)
+	}
+	if ended := h.ui.EndedReasons(); len(ended) != 1 || ended[0] != "idle" {
+		t.Fatalf("Ended calls = %v", ended)
+	}
+}
+
+func TestServeRunResetsIdle(t *testing.T) {
+	h := started(t, proto.ModeAuto)
+	h.clock.Advance(IdleTimeout - time.Minute)
+	h.run("r1", "Get-Date", 0, "")
+	h.recvType(proto.TResult, "r1", nil)
+	h.clock.Advance(2 * time.Minute) // 31 min since start, 2 since the run
+	h.run("r2", "Get-Date", 0, "")
+	h.recvType(proto.TResult, "r2", nil) // still alive: no end arrived first
+}
+
+func TestServeMaxSession(t *testing.T) {
+	h := started(t, proto.ModeAuto)
+	// Stay active every 20 minutes until past the session limit.
+	for i := 0; i < int(MaxSession/(20*time.Minute))-1; i++ {
+		h.clock.Advance(20 * time.Minute)
+		h.run("k", "Get-Date", 0, "")
+		h.recvType(proto.TResult, "k", nil)
+	}
+	h.clock.Advance(20*time.Minute + time.Second)
+	var end proto.End
+	h.recvType(proto.TEnd, "", &end)
+	if end.Reason != "time limit" {
+		t.Fatalf("reason = %q", end.Reason)
+	}
+	if err := h.wait(); err != nil {
+		t.Fatalf("Serve = %v", err)
+	}
+	if ended := h.ui.EndedReasons(); len(ended) != 1 || ended[0] != "time limit" {
+		t.Fatalf("Ended calls = %v", ended)
+	}
+}
+
+func TestFirstLine(t *testing.T) {
+	long := strings.Repeat("ä", 70)
+	for in, want := range map[string]string{
+		"Get-Date":               "Get-Date",
+		"\r\n  Get-Process\r\nx": "Get-Process",
+		long + "\nmore":          strings.Repeat("ä", 60),
+	} {
+		if got := firstLine(in); got != want {
+			t.Errorf("firstLine(%q) = %q, want %q", in, got, want)
+		}
+	}
+}
