@@ -8,15 +8,24 @@ import (
 	"sync"
 	"testing"
 	"time"
+	"unicode/utf8"
 
 	"github.com/tomtomat0/newhelp/internal/proto"
+	"github.com/tomtomat0/newhelp/internal/secure"
 	"github.com/tomtomat0/newhelp/internal/transport"
 )
 
-// pipeChan is a plaintext Chan over an in-memory MsgConn.
+// pipeChan is a plaintext Chan over an in-memory MsgConn. Like a
+// *secure.Channel, it refuses messages over secure.MaxPlaintext.
 type pipeChan struct{ c transport.MsgConn }
 
-func (p pipeChan) Send(ctx context.Context, b []byte) error { return p.c.WriteMessage(ctx, b) }
+func (p pipeChan) Send(ctx context.Context, b []byte) error {
+	if len(b) > secure.MaxPlaintext {
+		return secure.ErrTooLarge
+	}
+	return p.c.WriteMessage(ctx, b)
+}
+
 func (p pipeChan) Recv(ctx context.Context) ([]byte, error) { return p.c.ReadMessage(ctx) }
 
 type execCall struct {
@@ -635,5 +644,111 @@ func TestServeInvalidModeRejected(t *testing.T) {
 	}
 	if h.ui.askedBy != "" {
 		t.Fatal("helpee was asked to allow an invalid mode")
+	}
+}
+
+// TestServeLargeOutputIsCutToFit sends output whose JSON encoding is far
+// larger than the output itself (each '<' or NUL becomes a 6-byte escape):
+// the result must be cut to fit the channel, and the session must go on.
+func TestServeLargeOutputIsCutToFit(t *testing.T) {
+	for name, out := range map[string]string{
+		"angle brackets": strings.Repeat("<", 1<<20),
+		"NUL bytes":      strings.Repeat("\x00", 1<<20),
+		"umlauts":        strings.Repeat("\x01ä", 1<<19),
+	} {
+		t.Run(name, func(t *testing.T) {
+			h := started(t, proto.ModeAuto)
+			h.exec.mu.Lock()
+			h.exec.stdout = out
+			h.exec.mu.Unlock()
+			h.run("big", "Get-Big", 0, "")
+			env := h.recv()
+			if env.Type != proto.TResult || env.ID != "big" {
+				t.Fatalf("got %s/%q, want result/big", env.Type, env.ID)
+			}
+			var res proto.Result
+			mustBody(t, env, &res)
+			if !res.Truncated {
+				t.Error("Truncated = false for a cut result")
+			}
+			if len(res.Stdout) == 0 || !strings.HasPrefix(out, res.Stdout) || !utf8.ValidString(res.Stdout) {
+				t.Errorf("stdout (%d bytes) is not a non-empty, whole-character prefix of the output", len(res.Stdout))
+			}
+			if res.ExitCode != 3 || res.Stderr != "warn" {
+				t.Errorf("result = exit %d, stderr %q", res.ExitCode, res.Stderr)
+			}
+
+			h.exec.mu.Lock()
+			h.exec.stdout = "small"
+			h.exec.mu.Unlock()
+			h.run("next", "Get-Date", 0, "")
+			var next proto.Result
+			h.recvType(proto.TResult, "next", &next)
+			if next.Stdout != "small" || next.Truncated {
+				t.Fatalf("next result = %+v", next)
+			}
+			select {
+			case err := <-h.done:
+				t.Fatalf("Serve returned %v", err)
+			default:
+			}
+		})
+	}
+}
+
+// TestServeReplyTooLargeKeepsSession: a reply that cannot be sent even with
+// no output (here because of a huge message ID) is answered with an error,
+// without the ID if that is too large too, and the session goes on.
+func TestServeReplyTooLargeKeepsSession(t *testing.T) {
+	h := started(t, proto.ModeAuto)
+	hugeID := strings.Repeat("i", secure.MaxPlaintext-40)
+	h.run(hugeID, "Get-Date", 0, "")
+	var e proto.Error
+	h.recvType(proto.TError, "", &e)
+	if e.Message != "result too large" {
+		t.Fatalf("error = %q", e.Message)
+	}
+	h.run("ok", "Get-Date", 0, "")
+	h.recvType(proto.TResult, "ok", nil)
+}
+
+func TestFitResult(t *testing.T) {
+	big := strings.Repeat("<", 1<<20)
+	for _, tc := range []struct {
+		name           string
+		stdout, stderr string
+	}{
+		{"big stdout, small stderr", big, "warn"},
+		{"small stdout, big stderr", "out", big},
+		{"both big", big, big},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			r := fitResult("r1", proto.Result{Stdout: tc.stdout, Stderr: tc.stderr, ExitCode: 1})
+			b, err := proto.Encode(proto.TResult, "r1", r)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if len(b) > maxReply || len(b) < maxReply-64 {
+				t.Errorf("encoded result is %d bytes, want just under %d", len(b), maxReply)
+			}
+			if !r.Truncated || r.ExitCode != 1 {
+				t.Errorf("Truncated = %v, ExitCode = %d", r.Truncated, r.ExitCode)
+			}
+			if !strings.HasPrefix(tc.stdout, r.Stdout) || !strings.HasPrefix(tc.stderr, r.Stderr) {
+				t.Error("output is not a prefix of the original")
+			}
+			for _, short := range []string{"warn", "out"} {
+				if (tc.stdout == short && r.Stdout != short) || (tc.stderr == short && r.Stderr != short) {
+					t.Errorf("short stream %q was cut", short)
+				}
+			}
+			if tc.stdout == big && tc.stderr == big && (len(r.Stdout) < 300000 || len(r.Stderr) < 300000) {
+				t.Errorf("streams not shared: %d and %d bytes", len(r.Stdout), len(r.Stderr))
+			}
+		})
+	}
+	small := proto.Result{Stdout: "ok", Stderr: "", ExitCode: 0}
+	if got := fitResult("r1", small); got != small {
+		t.Errorf("fitResult changed a small result: %+v", got)
 	}
 }

@@ -10,8 +10,10 @@ import (
 	"fmt"
 	"strings"
 	"time"
+	"unicode/utf8"
 
 	"github.com/tomtomat0/newhelp/internal/proto"
+	"github.com/tomtomat0/newhelp/internal/secure"
 )
 
 const (
@@ -27,6 +29,10 @@ const (
 
 // sendTimeout bounds every message the helper sends.
 const sendTimeout = 30 * time.Second
+
+// maxReply is the largest encoded reply the helper sends: the channel's limit
+// less some headroom.
+const maxReply = secure.MaxPlaintext - 4096
 
 // ErrDenied is returned by Serve when the helpee does not allow the session.
 var ErrDenied = errors.New("helper: session denied by the helpee")
@@ -185,6 +191,21 @@ func (s *session) send(typ, id string, body any) error {
 	return nil
 }
 
+// reply answers the message with ID id. A reply too large for the channel is
+// not a broken connection: it is replaced by an error saying so (without the
+// ID if even that is too large), and the session goes on.
+func (s *session) reply(typ, id string, body any) error {
+	err := s.send(typ, id, body)
+	if !errors.Is(err, secure.ErrTooLarge) {
+		return err
+	}
+	tooLarge := proto.Error{Message: "result too large"}
+	if err = s.send(proto.TError, id, tooLarge); errors.Is(err, secure.ErrTooLarge) {
+		err = s.send(proto.TError, "", tooLarge)
+	}
+	return err
+}
+
 // awaitStart waits for the first message, which must be a valid start.
 func (s *session) awaitStart(ctx context.Context, msgs <-chan inbound) (proto.Mode, error) {
 	var in inbound
@@ -266,7 +287,7 @@ func (s *session) loop(ctx context.Context, msgs <-chan inbound, mode proto.Mode
 			busy = false
 			cancelWork()
 			idleEnd = s.d.Now().Add(IdleTimeout)
-			if err := s.send(o.typ, o.id, o.body); err != nil {
+			if err := s.reply(o.typ, o.id, o.body); err != nil {
 				return s.lost(finish, err)
 			}
 
@@ -294,9 +315,9 @@ func (s *session) loop(ctx context.Context, msgs <-chan inbound, mode proto.Mode
 				var r proto.Run
 				switch {
 				case busy:
-					reply = s.send(proto.TError, env.ID, proto.Error{Message: "busy"})
+					reply = s.reply(proto.TError, env.ID, proto.Error{Message: "busy"})
 				case json.Unmarshal(env.Body, &r) != nil:
-					reply = s.send(proto.TError, env.ID, proto.Error{Message: "invalid run"})
+					reply = s.reply(proto.TError, env.ID, proto.Error{Message: "invalid run"})
 				default:
 					workCtx, cancel := context.WithCancel(ctx)
 					cancelWork = cancel
@@ -304,7 +325,7 @@ func (s *session) loop(ctx context.Context, msgs <-chan inbound, mode proto.Mode
 					go func(id string) { workDone <- s.handleRun(workCtx, mode, id, r) }(env.ID)
 				}
 			default:
-				reply = s.send(proto.TError, env.ID, proto.Error{Message: "unknown message type"})
+				reply = s.reply(proto.TError, env.ID, proto.Error{Message: "unknown message type"})
 			}
 			if reply != nil {
 				return s.lost(finish, reply)
@@ -352,14 +373,87 @@ func (s *session) handleRun(ctx context.Context, mode proto.Mode, id string, r p
 	if err != nil {
 		return outcome{proto.TError, id, proto.Error{Message: err.Error()}}
 	}
-	return outcome{proto.TResult, id, proto.Result{
+	return outcome{proto.TResult, id, fitResult(id, proto.Result{
 		Stdout:     res.Stdout,
 		Stderr:     res.Stderr,
 		ExitCode:   res.ExitCode,
 		Truncated:  res.Truncated,
 		TimedOut:   res.TimedOut,
 		DurationMs: res.Duration.Milliseconds(),
-	}}
+	})}
+}
+
+// fitResult cuts r's stdout and stderr (on whole UTF-8 characters, keeping
+// the start of each) until the encoded result message for id is at most
+// maxReply bytes, and sets Truncated if it cut anything. JSON escapes can make
+// output up to six times larger than its bytes (a NUL or a "<" becomes a
+// six-byte escape), so the raw cap on output is not enough. A stream short
+// enough to fit in half the room is kept whole. If the result cannot fit even
+// with no output, it is returned with empty output.
+func fitResult(id string, r proto.Result) proto.Result {
+	empty := r
+	empty.Stdout, empty.Stderr, empty.Truncated = "", "", true // the most it can take
+	b, err := proto.Encode(proto.TResult, id, empty)
+	if err != nil {
+		return r
+	}
+	room := maxReply - len(b)
+	out, errOut := encodedLen(r.Stdout), encodedLen(r.Stderr)
+	if out+errOut <= room {
+		return r
+	}
+	r.Truncated = true
+	if room <= 0 {
+		r.Stdout, r.Stderr = "", ""
+		return r
+	}
+	outRoom, errRoom := room/2, room-room/2
+	switch {
+	case errOut <= errRoom:
+		outRoom, errRoom = room-errOut, errOut
+	case out <= outRoom:
+		outRoom, errRoom = out, room-out
+	}
+	r.Stdout = cutEncoded(r.Stdout, outRoom)
+	r.Stderr = cutEncoded(r.Stderr, errRoom)
+	return r
+}
+
+// encodedLen is the length of s as a JSON string in a message, quotes included.
+func encodedLen(s string) int {
+	b, err := json.Marshal(s)
+	if err != nil {
+		return 6*len(s) + 2
+	}
+	return len(b)
+}
+
+// cutEncoded cuts s, keeping its start, until encodedLen(s) <= room. Escapes
+// are not spread evenly, so this may take a few rounds.
+func cutEncoded(s string, room int) string {
+	for {
+		n := encodedLen(s)
+		if n <= room || s == "" {
+			return s
+		}
+		s = shrink(s, room, n)
+	}
+}
+
+// shrink cuts s to about want/have of its length, back to a UTF-8 character
+// boundary, and always by at least one byte if s is not empty.
+func shrink(s string, want, have int) string {
+	n := int(int64(len(s)) * int64(want) / int64(have))
+	if n >= len(s) {
+		n = len(s) - 1
+	}
+	if n <= 0 {
+		return ""
+	}
+	for i := 0; i < utf8.UTFMax-1 && n > 0 && !utf8.RuneStart(s[n]); i++ {
+		n--
+	}
+	return s[:n]
 }
 
 // firstLine returns the script's first non-blank line, trimmed and cut to 60
