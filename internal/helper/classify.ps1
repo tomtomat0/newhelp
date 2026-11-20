@@ -30,7 +30,8 @@ $readCommands = @(
     'Get-NetNeighbor', 'Get-NetTCPConnection', 'Get-NetUDPEndpoint', 'Get-DnsClientServerAddress',
     'Get-SmbShare', 'Test-Connection', 'Test-NetConnection', 'Resolve-DnsName',
     # Users and security.
-    'Get-LocalUser', 'Get-LocalGroup', 'Get-LocalGroupMember', 'Get-MpComputerStatus', 'Get-BitLockerVolume',
+    # Not Get-BitLockerVolume: it shows recovery passwords.
+    'Get-LocalUser', 'Get-LocalGroup', 'Get-LocalGroupMember', 'Get-MpComputerStatus',
     # PowerShell itself. Not Get-Command: for a script path it runs the
     # script's dynamicparam block.
     'Get-Help', 'Get-Member', 'Get-Alias',
@@ -42,11 +43,15 @@ $readCommands = @(
 )
 $readPrograms = 'whoami', 'hostname', 'ipconfig', 'systeminfo', 'ping', 'nslookup', 'tracert',
     'driverquery', 'tasklist'
+# These programs query another computer, with the helpee's credentials, when
+# given /s (or -s).
+$remotePrograms = 'systeminfo', 'tasklist', 'driverquery'
 # ipconfig also releases and renews leases and flushes the DNS cache.
 $ipconfigArgs = '/all', '-all', '/displaydns', '-displaydns', '/allcompartments', '-allcompartments', '/?', '-?'
-# Parameters that may write, export, reset, repair or install, or open a
-# window (Get-Help -Online, -ShowWindow); a second layer behind $readCommands.
-$deniedParamPattern = 'Path$|File|Folder|Destination|Log|Scratch|Output|Export|Reset|Repair|Install|Bootstrap|Force|^Online$|^ShowWindow$'
+# Parameters that may write, export, reset, repair or install, open a window
+# (Get-Help -Online, -ShowWindow), or reach another computer with the
+# helpee's credentials; a second layer behind $readCommands.
+$deniedParamPattern = 'Path$|File|Folder|Destination|Log|Scratch|Output|Export|Reset|Repair|Install|Bootstrap|Force|^Online$|^ShowWindow$|^ComputerName$|^CimSession$|^Session$'
 # Parameters matching $deniedParamPattern that only choose what to read.
 # Never -Force: with it, reading the WSMan: drive starts the WinRM service.
 $allowedParams = @{
@@ -65,6 +70,9 @@ $allowedParams = @{
     'Get-EventLog'          = 'LogName'
     'Get-ScheduledTask'     = 'TaskPath'
     'Get-ScheduledTaskInfo' = 'TaskPath'
+    # The host to test, not one to run on.
+    'Test-Connection'       = 'ComputerName'
+    'Test-NetConnection'    = 'ComputerName'
 }
 # WMI cmdlets may only read these classes in root\cimv2, named literally, with
 # no query: enumerating some classes has side effects (Win32_Product, its
@@ -320,6 +328,14 @@ function Get-CommandProblem($Command) {
                 if (-not $text.StartsWith('-')) { $hostGiven = $true }
             }
             if (-not $hostGiven) { return 'interactive nslookup (no host name) is not read-only' }
+        }
+        if ($remotePrograms -contains $program) {
+            foreach ($e in $elements) {
+                if ($e -is ($AstNs + 'StringConstantExpressionAst')) { $text = $e.Value }
+                elseif ($e -is ($AstNs + 'CommandParameterAst')) { $text = $e.Extent.Text }
+                else { return "$program may only be given values written out in the script, not $($e.Extent.Text)" }
+                if ($text -match '^[/-]s($|:)') { return "$program $text (another computer) is not read-only" }
+            }
         }
         return $null
     }

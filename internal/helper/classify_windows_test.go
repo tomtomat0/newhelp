@@ -63,6 +63,11 @@ func TestClassifierReadOnly(t *testing.T) {
 		`Get-CimInstance Win32_Service -Filter "Name LIKE 'Audio%' AND State = 'Running'"`,
 		`Get-Help Get-Date -Examples`,
 		`Get-Help about_Execution_Policies`,
+		// ComputerName is the host to test here, not one to run on.
+		`Test-Connection 127.0.0.1 -Count 1`,
+		`Test-NetConnection -ComputerName example.com -Port 443`,
+		`systeminfo /fo csv`,
+		`driverquery /v`,
 	} {
 		t.Run(script, func(t *testing.T) {
 			t.Parallel()
@@ -202,6 +207,25 @@ func TestClassifierNotReadOnly(t *testing.T) {
 		{`using namespace System.IO`, "using"},
 		{"#requires -Modules Foo\nGet-Date", "requires"},
 		{`class X { }`, "class"},
+		// Reaching other computers with the helpee's credentials.
+		{`Get-Service -ComputerName x`, "ComputerName"},
+		{`Get-Service -Cn x`, "ComputerName"},
+		{`Get-Service -Comp x`, "ComputerName"},
+		{`Get-HotFix -ComputerName x`, "ComputerName"},
+		{`Get-Counter -ComputerName x`, "ComputerName"},
+		{`Get-Process -ComputerName x`, "ComputerName"},
+		{`Get-WinEvent -LogName System -ComputerName x`, "ComputerName"},
+		{`Get-NetAdapter -CimSession x`, "CimSession"},
+		{`Get-NetIPAddress -Cim x`, "CimSession"},
+		{`systeminfo /s x`, "systeminfo"},
+		{`systeminfo.exe /S x /U y`, "systeminfo"},
+		{`tasklist /S x`, "tasklist"},
+		{`tasklist -s x`, "tasklist"},
+		{`tasklist '/s' x`, "tasklist"},
+		{`driverquery /s x`, "driverquery"},
+		{`$a = '/s'; tasklist $a x`, "tasklist"},
+		// Shows BitLocker recovery passwords.
+		{`Get-BitLockerVolume`, "Get-BitLockerVolume"},
 	} {
 		t.Run(tc.script, func(t *testing.T) {
 			t.Parallel()
