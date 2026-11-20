@@ -21,21 +21,97 @@ func TestConsoleAskAllow(t *testing.T) {
 	}{
 		{"de", "J\r\n", true},
 		{"de", "j\n", true},
+		{"de", "ja\n", true},
+		{"de", " JA \r\n", true},
+		{"de", "Ja\n", true},
 		{"de", "y\n", true},
 		{"de", " Y \n", true},
+		{"de", "yes\n", true},
+		{"de", "YES\n", true},
 		{"de", "n\n", false},
-		{"de", "ja\n", false},
+		{"de", "N\r\n", false},
+		{"de", "nein\n", false},
+		{"de", "Nein\n", false},
+		{"de", "no\n", false},
 		{"de", "", false}, // EOF
 		{"en", "y\n", true},
 		{"en", "Y\r\n", true},
-		{"en", "j\n", false},
+		{"en", "yes\n", true},
+		{"en", " Yes \n", true},
 		{"en", "n\n", false},
+		{"en", "no\n", false},
+		{"en", "NO\n", false},
+		{"en", "", false}, // EOF
+		// German answers mean nothing in English: asked again, then EOF.
+		{"en", "j\n", false},
+		{"en", "ja\n", false},
+		{"en", "j\ny\n", true},
+		{"en", "nein\nyes\n", true},
 	}
 	for _, tt := range tests {
 		ui, _ := newTestConsole(tt.lang, tt.input)
 		if got := ui.AskAllow("Tom", proto.ModeSupervised); got != tt.want {
 			t.Errorf("%s %q: AskAllow = %v, want %v", tt.lang, tt.input, got, tt.want)
 		}
+	}
+}
+
+func TestConsoleAskAllowAsksAgain(t *testing.T) {
+	ui, out := newTestConsole("de", "\nvielleicht\n  \nja\n")
+	if !ui.AskAllow("Tom", proto.ModeSupervised) {
+		t.Fatal("AskAllow = false, want true after the answer ja")
+	}
+	if n := strings.Count(out.String(), "Erlauben? [J/N]"); n != 4 {
+		t.Fatalf("question asked %d times, want 4 (three unclear answers): %q", n, out)
+	}
+
+	ui, out = newTestConsole("en", "maybe\nn\n")
+	if ui.AskAllow("Tom", proto.ModeSupervised) {
+		t.Fatal("AskAllow = true, want false after the answer n")
+	}
+	if n := strings.Count(out.String(), "Allow? [Y/N]"); n != 2 {
+		t.Fatalf("question asked %d times, want 2: %q", n, out)
+	}
+}
+
+// staleInput is a console input whose buffer holds stale keystrokes until it
+// is flushed.
+type staleInput struct {
+	stale, fresh *strings.Reader
+	flushed      bool
+}
+
+func (s *staleInput) Read(p []byte) (int, error) {
+	if s.flushed {
+		return s.fresh.Read(p)
+	}
+	return s.stale.Read(p)
+}
+
+func (s *staleInput) flush() { s.flushed = true }
+
+func TestConsoleAskAllowIgnoresStaleInput(t *testing.T) {
+	// Enter pressed while the code was shown, then "y" typed at the prompt.
+	in := &staleInput{stale: strings.NewReader("\n\nn\n"), fresh: strings.NewReader("y\n")}
+	var out bytes.Buffer
+	ui := newConsoleUI("en", in, &out)
+	ui.flushInput = in.flush
+	if !ui.AskAllow("Tom", proto.ModeSupervised) {
+		t.Fatal("AskAllow used input typed before the question")
+	}
+	if !in.flushed {
+		t.Fatal("input not flushed before asking")
+	}
+}
+
+func TestConsoleWaitEnterIgnoresStaleInput(t *testing.T) {
+	in := &staleInput{stale: strings.NewReader("\n"), fresh: strings.NewReader("")}
+	var out bytes.Buffer
+	ui := newConsoleUI("en", in, &out)
+	ui.flushInput = in.flush
+	ui.WaitEnter()
+	if !in.flushed {
+		t.Fatal("input not flushed before waiting for Enter")
 	}
 }
 

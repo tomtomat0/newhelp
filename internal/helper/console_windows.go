@@ -21,19 +21,33 @@ import (
 // or English. It implements UI.
 type ConsoleUI struct {
 	lang  string
-	in    *bufio.Reader
+	in    io.Reader
 	out   io.Writer
 	codes int  // codes shown so far
 	ended bool // Ended has been called
+	// flushInput discards keys typed before a question, so an Enter pressed
+	// while the code was shown can't answer it; nil does nothing.
+	flushInput func()
 }
 
 // NewConsoleUI returns a ConsoleUI on stdin and stdout in lang ("de" or "en").
 func NewConsoleUI(lang string) *ConsoleUI {
-	return newConsoleUI(lang, os.Stdin, os.Stdout)
+	u := newConsoleUI(lang, os.Stdin, os.Stdout)
+	u.flushInput = func() { windows.FlushConsoleInputBuffer(windows.Handle(os.Stdin.Fd())) }
+	return u
 }
 
 func newConsoleUI(lang string, in io.Reader, out io.Writer) *ConsoleUI {
-	return &ConsoleUI{lang: lang, in: bufio.NewReader(in), out: out}
+	return &ConsoleUI{lang: lang, in: in, out: out}
+}
+
+// freshInput discards what was typed so far and returns a new reader for
+// what is typed next.
+func (u *ConsoleUI) freshInput() *bufio.Reader {
+	if u.flushInput != nil {
+		u.flushInput()
+	}
+	return bufio.NewReader(u.in)
 }
 
 func (u *ConsoleUI) text(key string, args ...any) string {
@@ -61,22 +75,42 @@ func (u *ConsoleUI) ShowCode(code string) {
 }
 
 // AskAllow asks the helpee whether supporter may connect and waits for a
-// line on stdin. J (German only) or Y means yes; anything else, including
-// end of input, means no.
+// line on stdin, ignoring anything typed before the question. Answers are
+// trimmed and case-insensitive: y or yes allows and n or no denies, and in
+// German also j or ja and nein. Any other answer, including an empty line,
+// asks again; end of input denies.
 func (u *ConsoleUI) AskAllow(supporter string, mode proto.Mode) bool {
 	modeKey := "mode_supervised"
 	if mode == proto.ModeAuto {
 		modeKey = "mode_auto"
 	}
-	fmt.Fprintf(u.out, "\n%s ", u.text("allow_q", printable(supporter), u.text(modeKey)))
-	line, _ := u.in.ReadString('\n')
-	switch strings.TrimSpace(line) {
-	case "Y", "y":
-		return true
-	case "J", "j":
-		return u.lang == "de"
+	in := u.freshInput()
+	for {
+		fmt.Fprintf(u.out, "\n%s ", u.text("allow_q", printable(supporter), u.text(modeKey)))
+		line, err := in.ReadString('\n')
+		if allow, ok := u.answer(line); ok {
+			return allow
+		}
+		if err != nil {
+			return false
+		}
 	}
-	return false
+}
+
+// answer interprets an answer to the Allow question; ok is false if it is
+// neither yes nor no.
+func (u *ConsoleUI) answer(line string) (allow, ok bool) {
+	switch strings.ToLower(strings.TrimSpace(line)) {
+	case "y", "yes":
+		return true, true
+	case "n", "no":
+		return false, true
+	case "j", "ja":
+		return true, u.lang == "de"
+	case "nein":
+		return false, u.lang == "de"
+	}
+	return false, false
 }
 
 // Activity logs what happened, with the time. The session ending is shown by
@@ -107,11 +141,12 @@ func (u *ConsoleUI) Ended(reason string) {
 // HasEnded reports whether Ended has been called.
 func (u *ConsoleUI) HasEnded() bool { return u.ended }
 
-// WaitEnter asks the helpee to press Enter and waits for it, so the last
-// message stays readable before the window closes.
+// WaitEnter asks the helpee to press Enter and waits for it (ignoring keys
+// pressed before), so the last message stays readable before the window
+// closes.
 func (u *ConsoleUI) WaitEnter() {
 	fmt.Fprintf(u.out, "\n%s\n", u.text("press_enter"))
-	u.in.ReadString('\n')
+	u.freshInput().ReadString('\n')
 }
 
 // printable drops control characters (escape sequences, carriage returns)
