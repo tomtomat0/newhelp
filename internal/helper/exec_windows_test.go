@@ -3,6 +3,7 @@ package helper
 import (
 	"context"
 	"errors"
+	"fmt"
 	"os"
 	"path/filepath"
 	"regexp"
@@ -146,29 +147,69 @@ func TestExecutorTruncatesOnRuneBoundary(t *testing.T) {
 	}
 }
 
+// padding is a comment line that makes a script longer than any command line.
+var padding = "# " + strings.Repeat("a", 12000) + "\n"
+
 func TestExecutorLongScript(t *testing.T) {
 	t.Parallel()
-	before := tempScripts(t)
-	script := "# " + strings.Repeat("a", 12000) + "\nWrite-Output ok"
-	if res := runPS(t, 1<<20, script, 30*time.Second); res.Stdout != "ok\r\n" {
-		t.Fatalf("stdout = %q, stderr = %q", res.Stdout, res.Stderr)
+	// While it runs, the script looks for a temporary copy of itself.
+	script := padding + "$n = @(Get-ChildItem $env:TEMP -Filter 'remotehelp-*.ps1').Count\n" +
+		"Write-Output \"ok temp=$n path=$PSCommandPath\""
+	if len(script) < 12000 {
+		t.Fatal("script too short")
 	}
-	for f := range tempScripts(t) {
-		if !before[f] {
-			t.Fatalf("temporary script %s was not deleted", f)
+	before, err := filepath.Glob(filepath.Join(os.TempDir(), "remotehelp-*.ps1"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	res := runPS(t, 1<<20, script, 30*time.Second)
+	if want := fmt.Sprintf("ok temp=%d path=\r\n", len(before)); res.Stdout != want || res.ExitCode != 0 {
+		t.Fatalf("stdout = %q, stderr = %q, exit %d", res.Stdout, res.Stderr, res.ExitCode)
+	}
+}
+
+// TestExecutorShortAndLongScriptsRunAlike runs each script as written and
+// with a long comment in front: both must behave the same.
+func TestExecutorShortAndLongScriptsRunAlike(t *testing.T) {
+	t.Parallel()
+	umlauts := strings.Repeat("Größe ä ö ü ß € ", 400) // about 9 KB of UTF-8
+	for _, tc := range []struct{ name, script, want string }{
+		{"param block", "param([string]$Name = 'Welt')\nWrite-Output \"Hallo $Name\"", "Hallo Welt\r\n"},
+		{"script path", "Write-Output \"[$PSCommandPath][$PSScriptRoot]\"", "[][]\r\n"},
+		{"stdin at end", "$in = [Console]::In.ReadToEnd(); Write-Output \"stdin=$($in.Length)\"", "stdin=0\r\n"},
+		{"non-ASCII text", "Write-Output '" + umlauts + "'", umlauts + "\r\n"},
+		{"script scope", "$x = 5; function f { $x }; Write-Output (f)", "5\r\n"},
+	} {
+		for _, long := range []bool{false, true} {
+			name, script := tc.name, tc.script
+			if long {
+				name += "/long"
+				if strings.HasPrefix(script, "param") {
+					script = strings.Replace(script, "\n", "\n"+padding, 1) // comments may follow param
+				} else {
+					script = padding + script
+				}
+			}
+			t.Run(name, func(t *testing.T) {
+				t.Parallel()
+				res := runPS(t, 1<<20, script, 30*time.Second)
+				if res.Stdout != tc.want || res.ExitCode != 0 || res.Stderr != "" {
+					t.Fatalf("stdout = %q, stderr = %q, exit %d; want stdout %q", res.Stdout, res.Stderr, res.ExitCode, tc.want)
+				}
+			})
 		}
 	}
 }
 
-func tempScripts(t *testing.T) map[string]bool {
-	t.Helper()
-	files, err := filepath.Glob(filepath.Join(os.TempDir(), "remotehelp-*.ps1"))
-	if err != nil {
-		t.Fatal(err)
+func TestExecutorScriptErrors(t *testing.T) {
+	t.Parallel()
+	// A parse error is reported on stderr with a non-zero exit code.
+	res := runPS(t, 1<<20, "Write-Output (", 30*time.Second)
+	if res.ExitCode == 0 || res.Stderr == "" || res.Stdout != "" {
+		t.Fatalf("parse error: %+v", res)
 	}
-	m := map[string]bool{}
-	for _, f := range files {
-		m[f] = true
+	res = runPS(t, 1<<20, padding+"exit 7", 30*time.Second)
+	if res.ExitCode != 7 {
+		t.Fatalf("long script exit code = %d, want 7", res.ExitCode)
 	}
-	return m
 }

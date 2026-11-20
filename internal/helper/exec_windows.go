@@ -23,11 +23,14 @@ import (
 // read as part of their input.
 const scriptPrefix = "$ProgressPreference='SilentlyContinue';[Console]::OutputEncoding=[Text.Encoding]::UTF8;$OutputEncoding=New-Object Text.UTF8Encoding $false;"
 
-// maxCommandLen is the longest -Command argument used; longer scripts go
-// through a temporary file so the command line stays around 8 KB.
-const maxCommandLen = 8000
-
-const utf8BOM = "\xef\xbb\xbf"
+// runCommand is the -Command every script runs with, whatever its length:
+// after scriptPrefix it reads the script from stdin as base64 of its UTF-8
+// bytes (so no quoting or code page can change it) and dot-sources it like a
+// script file. The script never touches the disk, where an unelevated process
+// could swap it before the elevated PowerShell reads it. Stdin is at its end
+// afterwards, so a script that reads stdin sees end of input.
+const runCommand = scriptPrefix +
+	".([ScriptBlock]::Create([Text.Encoding]::UTF8.GetString([Convert]::FromBase64String([Console]::In.ReadToEnd()))))"
 
 // psArgs are the arguments every PowerShell run starts with.
 var psArgs = []string{"-NoProfile", "-NonInteractive", "-ExecutionPolicy", "Bypass"}
@@ -49,43 +52,20 @@ func NewPowerShellExecutor(maxOutput int) Executor {
 // started are ended and the result has TimedOut set. When ctx ends first,
 // they are ended too and Run returns ctx's error.
 func (e *psExecutor) Run(ctx context.Context, script string, timeout time.Duration) (ExecResult, error) {
-	args := append([]string(nil), psArgs...)
-	if c := psCommand(script); len(c) <= maxCommandLen {
-		args = append(args, "-Command", c)
-	} else {
-		path, err := writeTempScript(scriptPrefix + script)
-		if err != nil {
-			return ExecResult{}, err
-		}
-		defer os.Remove(path)
-		args = append(args, "-File", path)
-	}
-	return runPowerShell(ctx, args, nil, timeout, e.maxOutput)
+	args := append(append([]string(nil), psArgs...), "-Command", runCommand)
+	stdin := []byte(base64.StdEncoding.EncodeToString([]byte(script)))
+	return runPowerShell(ctx, args, stdin, timeout, e.maxOutput)
 }
 
 // psCommand returns a -Command argument that runs script after scriptPrefix.
 // The script travels as base64 of UTF-8, so no quoting can change it, and is
 // dot-sourced like a script file. Not -EncodedCommand: with it, Windows
 // PowerShell writes errors to stderr as CLIXML whatever -OutputFormat says.
+// It is for short scripts of the helper's own; scripts to run go through
+// stdin (runCommand).
 func psCommand(script string) string {
 	return scriptPrefix + ".([ScriptBlock]::Create([Text.Encoding]::UTF8.GetString([Convert]::FromBase64String('" +
 		base64.StdEncoding.EncodeToString([]byte(script)) + "'))))"
-}
-
-// writeTempScript writes s to a new .ps1 file as UTF-8 with a byte order mark,
-// so Windows PowerShell does not read it in the ANSI code page.
-func writeTempScript(s string) (string, error) {
-	f, err := os.CreateTemp("", "remotehelp-*.ps1")
-	if err != nil {
-		return "", fmt.Errorf("helper: temporary script: %w", err)
-	}
-	_, werr := f.WriteString(utf8BOM + s)
-	cerr := f.Close()
-	if err := errors.Join(werr, cerr); err != nil {
-		os.Remove(f.Name())
-		return "", fmt.Errorf("helper: temporary script: %w", err)
-	}
-	return f.Name(), nil
 }
 
 // powerShellPath is Windows PowerShell's full path, so PATH cannot replace it.
