@@ -76,8 +76,9 @@ func (f fakeClassifier) ReadOnly(context.Context, string) (bool, string, error) 
 // fakeUI is the helpee. If hold is set, AskAllow waits until it is closed or
 // ctx ends.
 type fakeUI struct {
-	allow bool
-	hold  chan struct{}
+	allow    bool
+	hold     chan struct{}
+	screenOn bool // screen view is on; AskScreenView answers it too
 
 	mu    sync.Mutex
 	ended []string
@@ -95,8 +96,8 @@ func (u *fakeUI) AskAllow(ctx context.Context, _ string, _ proto.Mode) bool {
 }
 func (u *fakeUI) Activity(helper.ActivityKind, string)       {}
 func (u *fakeUI) Ended(reason string)                        { u.mu.Lock(); u.ended = append(u.ended, reason); u.mu.Unlock() }
-func (u *fakeUI) ScreenViewOn() bool                         { return false }
-func (u *fakeUI) AskScreenView(context.Context, string) bool { return false }
+func (u *fakeUI) ScreenViewOn() bool                         { return u.screenOn }
+func (u *fakeUI) AskScreenView(context.Context, string) bool { return u.screenOn }
 func (u *fakeUI) Endeds() []string {
 	u.mu.Lock()
 	defer u.mu.Unlock()
@@ -115,10 +116,8 @@ type fakeApprover struct {
 	onChoose, onApprove func()
 
 	mu    sync.Mutex
-	calls []approveCall
+	calls []Approval
 }
-
-type approveCall struct{ sessionID, computer, script, reason string }
 
 func (a *fakeApprover) ChooseMode(context.Context) (proto.Mode, error) {
 	if a.onChoose != nil {
@@ -127,20 +126,20 @@ func (a *fakeApprover) ChooseMode(context.Context) (proto.Mode, error) {
 	return a.mode, a.modeErr
 }
 
-func (a *fakeApprover) Approve(_ context.Context, sessionID, computer, script, reason string) (bool, error) {
+func (a *fakeApprover) Approve(_ context.Context, ap Approval) (bool, error) {
 	a.mu.Lock()
 	defer a.mu.Unlock()
-	a.calls = append(a.calls, approveCall{sessionID, computer, script, reason})
+	a.calls = append(a.calls, ap)
 	if a.onApprove != nil {
 		a.onApprove()
 	}
 	return a.approve, a.approErr
 }
 
-func (a *fakeApprover) Calls() []approveCall {
+func (a *fakeApprover) Calls() []Approval {
 	a.mu.Lock()
 	defer a.mu.Unlock()
-	return append([]approveCall(nil), a.calls...)
+	return append([]Approval(nil), a.calls...)
 }
 
 // rig is an in-process relay plus a supporter account on it.
@@ -191,10 +190,18 @@ func (r *rig) helpee(exec *fakeExec, cls fakeClassifier, ui *fakeUI) *helpee {
 // helpeeUI is helpee with any helpee UI; the result's ui field is nil.
 func (r *rig) helpeeUI(exec *fakeExec, cls fakeClassifier, ui helper.UI) *helpee {
 	r.t.Helper()
+	return r.helpeeDeps(helper.Deps{Exec: exec, Classify: cls, UI: ui})
+}
+
+// helpeeDeps is helpee with any helper dependencies; Info is set to
+// testInfo, and the result's ui field is nil.
+func (r *rig) helpeeDeps(d helper.Deps) *helpee {
+	r.t.Helper()
 	ctx, cancel := context.WithCancel(context.Background())
+	exec, _ := d.Exec.(*fakeExec)
 	h := &helpee{exec: exec, done: make(chan error, 1), stop: cancel}
 	codes := make(chan string, 10)
-	d := helper.Deps{Exec: exec, Classify: cls, UI: ui, Info: testInfo}
+	d.Info = testInfo
 	go func() {
 		h.done <- helper.RunClient(ctx, r.ts.URL, d, func(c string) {
 			select {
@@ -281,7 +288,7 @@ func TestRunReadOnly(t *testing.T) {
 	a := &fakeApprover{mode: proto.ModeSupervised}
 	s := connect(t, r.client(a, nil), h)
 
-	res, err := s.Run(ctx5(t), "Get-Date", 10*time.Second)
+	res, err := s.Run(ctx5(t), "Get-Date", 10*time.Second, "")
 	if err != nil {
 		t.Fatalf("Run: %v", err)
 	}
@@ -301,7 +308,7 @@ func TestRunApprovalFlow(t *testing.T) {
 	s := connect(t, r.client(a, nil), h)
 	script := "Restart-Service Spooler\n# ünïcode"
 
-	res, err := s.Run(ctx5(t), script, 0)
+	res, err := s.Run(ctx5(t), script, 0, "")
 	if err != nil {
 		t.Fatalf("Run: %v", err)
 	}
@@ -312,7 +319,8 @@ func TestRunApprovalFlow(t *testing.T) {
 	if len(calls) != 1 {
 		t.Fatalf("Approve called %d times, want 1", len(calls))
 	}
-	if c := calls[0]; c.script != script || c.computer != "OMA-PC" || c.reason != "it restarts a service" {
+	if c := calls[0]; c.Body != script || c.Computer != "OMA-PC" || c.Reason != "it restarts a service" ||
+		c.Action != "run a PowerShell script" || c.SessionID != s.id {
 		t.Fatalf("Approve(%+v)", c)
 	}
 	if got := exec.Scripts(); len(got) != 1 || got[0] != script {
@@ -327,7 +335,7 @@ func TestRunApprovalDeclined(t *testing.T) {
 	a := &fakeApprover{mode: proto.ModeSupervised, approve: false}
 	s := connect(t, r.client(a, nil), h)
 
-	if _, err := s.Run(ctx5(t), "Remove-Item C:\\x", 0); !errors.Is(err, ErrApprovalDeclined) {
+	if _, err := s.Run(ctx5(t), "Remove-Item C:\\x", 0, ""); !errors.Is(err, ErrApprovalDeclined) {
 		t.Fatalf("Run error = %v, want ErrApprovalDeclined", err)
 	}
 	if got := exec.Scripts(); len(got) != 0 {
@@ -344,7 +352,7 @@ func TestAutoModeSkipsApprover(t *testing.T) {
 	if s.Hello().Mode != proto.ModeAuto {
 		t.Fatalf("mode = %q, want auto", s.Hello().Mode)
 	}
-	if _, err := s.Run(ctx5(t), "Restart-Service Spooler", 0); err != nil {
+	if _, err := s.Run(ctx5(t), "Restart-Service Spooler", 0, ""); err != nil {
 		t.Fatalf("Run: %v", err)
 	}
 	if n := len(a.Calls()); n != 0 {
@@ -361,7 +369,7 @@ func TestApproverErrorsFailClosed(t *testing.T) {
 	if s.Hello().Mode != proto.ModeSupervised {
 		t.Fatalf("mode = %q after ChooseMode failed, want supervised", s.Hello().Mode)
 	}
-	if _, err := s.Run(ctx5(t), "Restart-Service Spooler", 0); !errors.Is(err, ErrApprovalDeclined) {
+	if _, err := s.Run(ctx5(t), "Restart-Service Spooler", 0, ""); !errors.Is(err, ErrApprovalDeclined) {
 		t.Fatalf("Run error = %v, want ErrApprovalDeclined", err)
 	}
 	if got := exec.Scripts(); len(got) != 0 {
@@ -373,7 +381,7 @@ func TestRunHelperError(t *testing.T) {
 	r := newRig(t)
 	h := r.helpee(&fakeExec{err: errors.New("powershell missing")}, fakeClassifier{ok: true}, &fakeUI{allow: true})
 	s := connect(t, r.client(&fakeApprover{mode: proto.ModeSupervised}, nil), h)
-	_, err := s.Run(ctx5(t), "Get-Date", 0)
+	_, err := s.Run(ctx5(t), "Get-Date", 0, "")
 	if err == nil || !strings.Contains(err.Error(), "powershell missing") || errors.Is(err, ErrSessionEnded) {
 		t.Fatalf("Run error = %v, want the helper's message", err)
 	}
@@ -388,7 +396,7 @@ func TestRunSerialises(t *testing.T) {
 	errs := make(chan error, 3)
 	for range 3 {
 		go func() {
-			_, err := s.Run(ctx5(t), "Get-Date", 0)
+			_, err := s.Run(ctx5(t), "Get-Date", 0, "")
 			errs <- err
 		}()
 	}
@@ -434,10 +442,10 @@ func TestRunCancelledDoesNotMakeNextRunBusy(t *testing.T) {
 
 	ctx, cancel := context.WithTimeout(context.Background(), 50*time.Millisecond)
 	defer cancel()
-	if _, err := s.Run(ctx, "Get-Date", 0); !errors.Is(err, context.DeadlineExceeded) {
+	if _, err := s.Run(ctx, "Get-Date", 0, ""); !errors.Is(err, context.DeadlineExceeded) {
 		t.Fatalf("first Run error = %v, want DeadlineExceeded", err)
 	}
-	if _, err := s.Run(ctx5(t), "Get-Date", 0); err != nil {
+	if _, err := s.Run(ctx5(t), "Get-Date", 0, ""); err != nil {
 		t.Fatalf("second Run: %v", err)
 	}
 }
@@ -498,7 +506,7 @@ func TestRunSessionEndedWhenConnectionDrops(t *testing.T) {
 
 	errc := make(chan error, 1)
 	go func() {
-		_, err := s.Run(context.Background(), "Start-Sleep 600", 0)
+		_, err := s.Run(context.Background(), "Start-Sleep 600", 0, "")
 		errc <- err
 	}()
 	<-exec.started
@@ -526,7 +534,7 @@ func TestRunSessionEndedByHelper(t *testing.T) {
 
 	errc := make(chan error, 1)
 	go func() {
-		_, err := s.Run(context.Background(), "Start-Sleep 600", 0)
+		_, err := s.Run(context.Background(), "Start-Sleep 600", 0, "")
 		errc <- err
 	}()
 	<-exec.started
@@ -539,7 +547,7 @@ func TestRunSessionEndedByHelper(t *testing.T) {
 	case <-time.After(5 * time.Second):
 		t.Fatal("Run did not return within 5 s of the helper ending")
 	}
-	if _, err := s.Run(ctx5(t), "Get-Date", 0); !errors.Is(err, ErrSessionEnded) {
+	if _, err := s.Run(ctx5(t), "Get-Date", 0, ""); !errors.Is(err, ErrSessionEnded) {
 		t.Fatalf("Run after end: %v, want ErrSessionEnded", err)
 	}
 }
@@ -568,7 +576,7 @@ func TestSessionEnd(t *testing.T) {
 	default:
 		t.Fatal("reader still running after End")
 	}
-	if _, err := s.Run(ctx5(t), "Get-Date", 0); !errors.Is(err, ErrSessionEnded) {
+	if _, err := s.Run(ctx5(t), "Get-Date", 0, ""); !errors.Is(err, ErrSessionEnded) {
 		t.Fatalf("Run after End: %v, want ErrSessionEnded", err)
 	}
 }
@@ -650,7 +658,10 @@ type auditLine struct {
 	Session  string `json:"session"`
 	Computer string `json:"computer"`
 	Mode     string `json:"mode"`
+	Op       string `json:"op"`
 	Script   string `json:"script"`
+	Path     string `json:"path"`
+	Bytes    *int64 `json:"bytes"`
 	Approval string `json:"approval"`
 	ExitCode *int   `json:"exit_code"`
 	TimedOut bool   `json:"timed_out"`
@@ -691,7 +702,7 @@ func TestAuditLogsApproval(t *testing.T) {
 		t.Fatal(err)
 	}
 	script := "Restart-Service \"Spooler\"\r\n"
-	if _, err := s.Run(ctx5(t), script, 0); err != nil {
+	if _, err := s.Run(ctx5(t), script, 0, ""); err != nil {
 		t.Fatal(err)
 	}
 	lines := readAudit(t, &buf)
@@ -699,7 +710,7 @@ func TestAuditLogsApproval(t *testing.T) {
 		t.Fatalf("audit has %d lines, want 1:\n%s", len(lines), buf.String())
 	}
 	l := lines[0]
-	if l.Session != "s1" || l.Computer != "OMA-PC" || l.Mode != "supervised" || l.Script != script ||
+	if l.Session != "s1" || l.Computer != "OMA-PC" || l.Mode != "supervised" || l.Op != "run" || l.Script != script ||
 		l.Approval != "given" || l.ExitCode == nil || *l.ExitCode != 3 || l.TimedOut || l.Error != "" {
 		t.Fatalf("audit line = %+v", l)
 	}
@@ -710,11 +721,11 @@ func TestAuditLogsDeclinedAndReadOnly(t *testing.T) {
 	h := r.helpee(&fakeExec{stdout: "ok"}, fakeClassifier{ok: false}, &fakeUI{allow: true})
 	var buf bytes.Buffer
 	s := connect(t, r.client(&fakeApprover{mode: proto.ModeSupervised, approve: false}, &buf), h)
-	s.Run(ctx5(t), "Remove-Item x", 0)
+	s.Run(ctx5(t), "Remove-Item x", 0, "")
 
 	h2 := r.helpee(&fakeExec{stdout: "ok"}, fakeClassifier{ok: true}, &fakeUI{allow: true})
 	s2 := connect(t, r.client(&fakeApprover{mode: proto.ModeSupervised}, &buf), h2)
-	s2.Run(ctx5(t), "Get-Date", 0)
+	s2.Run(ctx5(t), "Get-Date", 0, "")
 
 	lines := readAudit(t, &buf)
 	if len(lines) != 2 {
@@ -729,7 +740,7 @@ func TestAuditLogsDeclinedAndReadOnly(t *testing.T) {
 }
 
 func TestApprovalText(t *testing.T) {
-	short := approvalText("s1", "OMA-PC", "Restart-Service Spooler", "it restarts a service")
+	short := approvalText(runApproval("Restart-Service Spooler", "it restarts a service"))
 	for _, want := range []string{"OMA-PC", "s1", "it restarts a service", "Restart-Service Spooler"} {
 		if !strings.Contains(short, want) {
 			t.Errorf("approval text lacks %q:\n%s", want, short)
@@ -741,7 +752,7 @@ func TestApprovalText(t *testing.T) {
 
 	line := strings.Repeat("ä", 49) + "\n"
 	long := strings.Repeat(line, 30) + "TAIL" // 30 lines of 50 characters, then TAIL
-	text := approvalText("s1", "OMA-PC", long, "r")
+	text := approvalText(runApproval(long, "r"))
 	if !strings.Contains(text, strings.Repeat(line, 30)+"… (truncated)") || strings.Contains(text, "TAIL") {
 		t.Errorf("long script not cut at 1500 characters:\n%s", text)
 	}
@@ -749,12 +760,12 @@ func TestApprovalText(t *testing.T) {
 
 func TestApprovalTextTruncationWarning(t *testing.T) {
 	long := strings.Repeat(strings.Repeat("x", 99)+"\n", 15) + "TAIL"
-	text := approvalText("s1", "OMA-PC", long, "r")
+	text := approvalText(runApproval(long, "r"))
 	want := "Only the first 1500 of 1504 characters are shown. Decline unless you have reviewed the full script."
 	if !strings.Contains(text, want) {
 		t.Errorf("long script approval lacks %q:\n%s", want, text)
 	}
-	if short := approvalText("s1", "OMA-PC", "Get-Date", "r"); strings.Contains(short, "Only the first") {
+	if short := approvalText(runApproval("Get-Date", "r")); strings.Contains(short, "Only the first") {
 		t.Errorf("short script has a truncation warning:\n%s", short)
 	}
 }
@@ -770,36 +781,39 @@ func TestApprovalTextShowsControlCharacters(t *testing.T) {
 		{"line separator", "a\u2028b", `a\u2028b`, "\u2028"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			text := approvalText("s1", "OMA-PC", tc.script, "r")
+			text := approvalText(runApproval(tc.script, "r"))
 			if !strings.Contains(text, tc.want) || strings.Contains(text, tc.unwanted) {
 				t.Errorf("approval text for %q:\n%s\nwant it to contain %q and no raw %q", tc.script, text, tc.want, tc.unwanted)
 			}
 		})
 	}
 
-	// Reason and computer name come from the helper side and are escaped too.
-	text := approvalText("s1", "PC\rEVIL", "Get-Date", "reads\x1b[2K only")
-	if !strings.Contains(text, `PC\rEVIL`) || !strings.Contains(text, `reads\x1b[2K only`) || strings.ContainsAny(text, "\r\x1b") {
-		t.Errorf("computer or reason not escaped:\n%s", text)
+	// Reason and computer name come from the helper side, the note from the
+	// agent; they are escaped too.
+	text := approvalText(Approval{SessionID: "s1", Computer: "PC\rEVIL", Action: ActionRun, Body: "Get-Date",
+		Reason: "reads\x1b[2K only", Note: "note\u202e\x1b"})
+	if !strings.Contains(text, `PC\rEVIL`) || !strings.Contains(text, `reads\x1b[2K only`) || !strings.Contains(text, `note\u202e\x1b`) ||
+		strings.ContainsAny(text, "\r\x1b\u202e") {
+		t.Errorf("computer, reason or note not escaped:\n%s", text)
 	}
 
 	// CRLF line endings are ordinary newlines; tabs stay.
-	text = approvalText("s1", "OMA-PC", "Get-Date\r\n\tGet-Service", "r")
+	text = approvalText(runApproval("Get-Date\r\n\tGet-Service", "r"))
 	if !strings.Contains(text, "Get-Date\n\tGet-Service") {
 		t.Errorf("CRLF or tab mangled:\n%s", text)
 	}
 }
 
 func TestApprovalTextCollapsesBlankLines(t *testing.T) {
-	text := approvalText("s1", "OMA-PC", "Get-Date"+strings.Repeat("\n", 51)+"Remove-Item x", "r")
+	text := approvalText(runApproval("Get-Date"+strings.Repeat("\n", 51)+"Remove-Item x", "r"))
 	if !strings.Contains(text, "Get-Date\n[50 blank lines]\nRemove-Item x") {
 		t.Errorf("blank lines not collapsed:\n%s", text)
 	}
-	text = approvalText("s1", "OMA-PC", "a\n  \n\t\n \nb", "r") // whitespace-only lines count as blank
+	text = approvalText(runApproval("a\n  \n\t\n \nb", "r")) // whitespace-only lines count as blank
 	if !strings.Contains(text, "a\n[3 blank lines]\nb") {
 		t.Errorf("whitespace-only lines not collapsed:\n%s", text)
 	}
-	text = approvalText("s1", "OMA-PC", "a\n\n\nb", "r") // two blank lines are kept
+	text = approvalText(runApproval("a\n\n\nb", "r")) // two blank lines are kept
 	if !strings.Contains(text, "a\n\n\nb") {
 		t.Errorf("two blank lines changed:\n%s", text)
 	}
@@ -813,7 +827,7 @@ func TestNilApproverIsSupervisedAndDeclines(t *testing.T) {
 	if s.Hello().Mode != proto.ModeSupervised {
 		t.Fatalf("mode = %q with no Approver, want supervised", s.Hello().Mode)
 	}
-	if _, err := s.Run(ctx5(t), "Restart-Service Spooler", 0); !errors.Is(err, ErrApprovalDeclined) {
+	if _, err := s.Run(ctx5(t), "Restart-Service Spooler", 0, ""); !errors.Is(err, ErrApprovalDeclined) {
 		t.Fatalf("Run error = %v, want ErrApprovalDeclined", err)
 	}
 	if got := exec.Scripts(); len(got) != 0 {
@@ -888,7 +902,7 @@ func numberedLines(n int) []string {
 }
 
 func TestApprovalTextLineCap(t *testing.T) {
-	text := approvalText("s1", "OMA-PC", strings.Join(numberedLines(70), "\n"), "r")
+	text := approvalText(runApproval(strings.Join(numberedLines(70), "\n"), "r"))
 	want := "Only part of the script is shown (40 of 70 lines). Decline unless you have reviewed the full script."
 	if !strings.Contains(text, want) {
 		t.Errorf("approval text lacks %q:\n%s", want, text)
@@ -899,14 +913,14 @@ func TestApprovalTextLineCap(t *testing.T) {
 	if !strings.Contains(text, "… (truncated)") {
 		t.Errorf("cut script not marked:\n%s", text)
 	}
-	if short := approvalText("s1", "OMA-PC", strings.Join(numberedLines(40), "\n"), "r"); strings.Contains(short, "Only part") || strings.Contains(short, "truncated") {
+	if short := approvalText(runApproval(strings.Join(numberedLines(40), "\n"), "r")); strings.Contains(short, "Only part") || strings.Contains(short, "truncated") {
 		t.Errorf("40-line script has a warning:\n%s", short)
 	}
 }
 
 func TestApprovalTextLongLine(t *testing.T) {
 	line := "Remove-Item " + strings.Repeat("a", 288) // 300 characters
-	text := approvalText("s1", "OMA-PC", "Get-Date\n"+line+"\nGet-Service", "r")
+	text := approvalText(runApproval("Get-Date\n"+line+"\nGet-Service", "r"))
 	if want := "Remove-Item " + strings.Repeat("a", 88) + "…[+200 chars]\nGet-Service"; !strings.Contains(text, want) {
 		t.Errorf("long line not cut at 100 characters with a marker:\n%s", text)
 	}
@@ -917,7 +931,7 @@ func TestApprovalTextLongLine(t *testing.T) {
 	if !strings.Contains(text, want) {
 		t.Errorf("approval text lacks %q:\n%s", want, text)
 	}
-	exact := approvalText("s1", "OMA-PC", strings.Repeat("b", 100), "r")
+	exact := approvalText(runApproval(strings.Repeat("b", 100), "r"))
 	if strings.Contains(exact, "Only part") || strings.Contains(exact, "chars]") {
 		t.Errorf("a 100-character line was cut:\n%s", exact)
 	}
@@ -926,7 +940,7 @@ func TestApprovalTextLongLine(t *testing.T) {
 func TestApprovalTextCombinedCaps(t *testing.T) {
 	lines := numberedLines(50)
 	lines[2] = "Remove-Item " + strings.Repeat("c", 288)
-	text := approvalText("s1", "OMA-PC", strings.Join(lines, "\n"), "r")
+	text := approvalText(runApproval(strings.Join(lines, "\n"), "r"))
 	want := "Only part of the script is shown (40 of 50 lines, long lines cut). Decline unless you have reviewed the full script."
 	if !strings.Contains(text, want) || strings.Count(text, "Decline unless") != 1 {
 		t.Errorf("approval text lacks the one combined warning %q:\n%s", want, text)
@@ -934,7 +948,7 @@ func TestApprovalTextCombinedCaps(t *testing.T) {
 
 	// Over 1500 characters and over 40 lines: one warning names both.
 	long := strings.Repeat(strings.Repeat("d", 29)+"\n", 60) // 1800 characters, 61 lines
-	text = approvalText("s1", "OMA-PC", long, "r")
+	text = approvalText(runApproval(long, "r"))
 	want = "Only part of the script is shown (40 of 61 lines, the first 1500 of 1800 characters). Decline unless you have reviewed the full script."
 	if !strings.Contains(text, want) || strings.Count(text, "Decline unless") != 1 {
 		t.Errorf("approval text lacks the one combined warning %q:\n%s", want, text)
@@ -949,7 +963,7 @@ func TestConnectAnswersPingsDuringModeChoice(t *testing.T) {
 	h := r.helpee(exec, fakeClassifier{ok: true}, &fakeUI{allow: true})
 	a := &fakeApprover{mode: proto.ModeSupervised, onChoose: func() { time.Sleep(time.Second) }}
 	s := connect(t, r.client(a, nil), h)
-	if res, err := s.Run(ctx5(t), "Get-Date", 0); err != nil || res.Stdout != "ok" {
+	if res, err := s.Run(ctx5(t), "Get-Date", 0, ""); err != nil || res.Stdout != "ok" {
 		t.Fatalf("Run = %+v, %v", res, err)
 	}
 }
@@ -965,14 +979,14 @@ func TestRunApprovedAfterCancelDoesNotRun(t *testing.T) {
 	a := &fakeApprover{mode: proto.ModeSupervised, approve: true, onApprove: cancel}
 	s := connect(t, r.client(a, nil), h)
 
-	if _, err := s.Run(ctx, "Restart-Service Spooler", 0); !errors.Is(err, context.Canceled) {
+	if _, err := s.Run(ctx, "Restart-Service Spooler", 0, ""); !errors.Is(err, context.Canceled) {
 		t.Fatalf("Run error = %v, want context.Canceled", err)
 	}
 	a.onApprove = nil
 	a.approve = false
 	// The next run is answered (declined) rather than finding the session
 	// busy, and the cancelled one never reached the executor.
-	if _, err := s.Run(ctx5(t), "Get-Date", 0); !errors.Is(err, ErrApprovalDeclined) {
+	if _, err := s.Run(ctx5(t), "Get-Date", 0, ""); !errors.Is(err, ErrApprovalDeclined) {
 		t.Fatalf("next Run error = %v, want ErrApprovalDeclined", err)
 	}
 	if got := exec.Scripts(); len(got) != 0 {
@@ -1038,5 +1052,286 @@ func TestSessionEndedErrorCarriesReason(t *testing.T) {
 	var e *SessionEndedError
 	if !errors.As(err, &e) || e.Reason != "idle" {
 		t.Fatalf("reason not found in %v", err)
+	}
+}
+
+// runApproval is an approval for script on OMA-PC in session s1.
+func runApproval(script, reason string) Approval {
+	return Approval{SessionID: "s1", Computer: "OMA-PC", Action: ActionRun, Body: script, Reason: reason}
+}
+
+func TestApprovalTextHeader(t *testing.T) {
+	text := approvalText(Approval{SessionID: "s2", Computer: "OMA-PC", Action: ActionWrite,
+		Body: "Path: C:\\x.txt\nSize: 2 bytes\n\nhi", Reason: "writes a file", Note: "Drucker  \n reparieren"})
+	for _, want := range []string{"write a file on OMA-PC (session s2)", "Reason: writes a file",
+		"Agent's note: Drucker reparieren", "Path: C:\\x.txt\nSize: 2 bytes\n\nhi"} {
+		if !strings.Contains(text, want) {
+			t.Errorf("approval text lacks %q:\n%s", want, text)
+		}
+	}
+	if text := approvalText(runApproval("Get-Date", "r")); strings.Contains(text, "note") || !strings.Contains(text, "run a PowerShell script on OMA-PC") {
+		t.Errorf("approval text without a note:\n%s", text)
+	}
+	long := approvalText(Approval{SessionID: "s1", Computer: "OMA-PC", Action: ActionRun, Body: "x", Reason: "r", Note: strings.Repeat("n", 1000)})
+	if strings.Contains(long, strings.Repeat("n", 201)) {
+		t.Errorf("a long note is not cut:\n%s", long)
+	}
+	file := approvalText(Approval{SessionID: "s1", Computer: "OMA-PC", Action: ActionWrite, Body: strings.Repeat("y\n", 60), Reason: "writes a file"})
+	if !strings.Contains(file, "Only part of the file is shown") || !strings.Contains(file, "reviewed the full file.") {
+		t.Errorf("a cut file preview does not say so:\n%s", file)
+	}
+}
+
+// fileHelpee is a helpee whose screen view is on if screenOn, with a fake
+// screen capture and system information.
+func fileHelpee(r *rig, screenOn bool) *helpee {
+	r.t.Helper()
+	return r.helpeeDeps(helper.Deps{
+		Exec: &fakeExec{stdout: "ok"}, Classify: fakeClassifier{ok: true}, UI: &fakeUI{allow: true, screenOn: screenOn},
+		Capture: func(context.Context) (proto.Image, error) {
+			return proto.Image{MIME: "image/jpeg", Data: []byte{0xff, 0xd8, 0xff, 0xd9}, Width: 640, Height: 480}, nil
+		},
+		SystemInfo: func(context.Context) (json.RawMessage, error) { return json.RawMessage(`{"os":"Windows 11"}`), nil },
+	})
+}
+
+func TestWriteFileApprovalFlow(t *testing.T) {
+	r := newRig(t)
+	h := fileHelpee(r, false)
+	a := &fakeApprover{mode: proto.ModeSupervised, approve: true}
+	s := connect(t, r.client(a, nil), h)
+	path := filepath.Join(t.TempDir(), "hosts.txt")
+
+	w, err := s.WriteFile(ctx5(t), path, []byte("127.0.0.1 ü"), "Hosts-Datei")
+	if err != nil {
+		t.Fatalf("WriteFile: %v", err)
+	}
+	if w.Bytes != 12 {
+		t.Fatalf("Written = %+v", w)
+	}
+	if b, err := os.ReadFile(path); err != nil || string(b) != "127.0.0.1 ü" {
+		t.Fatalf("file = %q, %v", b, err)
+	}
+	calls := a.Calls()
+	if len(calls) != 1 {
+		t.Fatalf("Approve called %d times, want 1", len(calls))
+	}
+	c := calls[0]
+	if c.Action != "write a file" || c.Reason != "writes a file" || c.Note != "Hosts-Datei" || c.Computer != "OMA-PC" || c.SessionID != s.id {
+		t.Fatalf("Approve(%+v)", c)
+	}
+	if want := "Path: " + path + "\nSize: 12 bytes\n\n127.0.0.1 ü"; c.Body != want {
+		t.Fatalf("approval body = %q, want %q", c.Body, want)
+	}
+
+	// Binary content is not shown.
+	a.mu.Lock()
+	a.approve = false
+	a.mu.Unlock()
+	if _, err := s.WriteFile(ctx5(t), path, []byte{0xff, 0xfe, 0x00}, ""); !errors.Is(err, ErrApprovalDeclined) {
+		t.Fatalf("binary WriteFile error = %v, want ErrApprovalDeclined", err)
+	}
+	if c := a.Calls()[1]; c.Body != "Path: "+path+"\nSize: 3 bytes\n\n(binary data, not shown)" {
+		t.Fatalf("binary approval body = %q", c.Body)
+	}
+}
+
+func TestWriteFileDeclined(t *testing.T) {
+	r := newRig(t)
+	h := fileHelpee(r, false)
+	s := connect(t, r.client(&fakeApprover{mode: proto.ModeSupervised, approve: false}, nil), h)
+	path := filepath.Join(t.TempDir(), "x.txt")
+	if _, err := s.WriteFile(ctx5(t), path, []byte("x"), ""); !errors.Is(err, ErrApprovalDeclined) {
+		t.Fatalf("WriteFile error = %v, want ErrApprovalDeclined", err)
+	}
+	if _, err := os.Stat(path); !errors.Is(err, os.ErrNotExist) {
+		t.Fatalf("file written after decline: %v", err)
+	}
+}
+
+func TestWriteFileAutoMode(t *testing.T) {
+	r := newRig(t)
+	h := fileHelpee(r, false)
+	a := &fakeApprover{mode: proto.ModeAuto}
+	s := connect(t, r.client(a, nil), h)
+	path := filepath.Join(t.TempDir(), "x.txt")
+	if _, err := s.WriteFile(ctx5(t), path, []byte("x"), ""); err != nil {
+		t.Fatalf("WriteFile: %v", err)
+	}
+	if n := len(a.Calls()); n != 0 {
+		t.Fatalf("Approve called %d times in auto mode", n)
+	}
+}
+
+func TestScreenshotOffError(t *testing.T) {
+	r := newRig(t)
+	h := fileHelpee(r, false)
+	s := connect(t, r.client(&fakeApprover{mode: proto.ModeSupervised}, nil), h)
+	if _, err := s.Screenshot(ctx5(t), ""); !errors.Is(err, ErrScreenViewOff) {
+		t.Fatalf("Screenshot error = %v, want ErrScreenViewOff", err)
+	}
+	if on, err := s.AskScreenView(ctx5(t), "Bitte"); err != nil || on {
+		t.Fatalf("AskScreenView = %v, %v; want false", on, err)
+	}
+}
+
+func TestScreenshotAndScreenView(t *testing.T) {
+	r := newRig(t)
+	h := fileHelpee(r, true)
+	s := connect(t, r.client(&fakeApprover{mode: proto.ModeSupervised}, nil), h)
+	if on, err := s.AskScreenView(ctx5(t), ""); err != nil || !on {
+		t.Fatalf("AskScreenView = %v, %v; want true", on, err)
+	}
+	img, err := s.Screenshot(ctx5(t), "Bildschirm")
+	if err != nil {
+		t.Fatalf("Screenshot: %v", err)
+	}
+	if img.MIME != "image/jpeg" || img.Width != 640 || img.Height != 480 || !bytes.Equal(img.Data, []byte{0xff, 0xd8, 0xff, 0xd9}) {
+		t.Fatalf("image = %+v", img)
+	}
+}
+
+func TestReadFileRoundTrip(t *testing.T) {
+	r := newRig(t)
+	h := fileHelpee(r, false)
+	s := connect(t, r.client(&fakeApprover{mode: proto.ModeSupervised}, nil), h)
+	dir := t.TempDir()
+	path := filepath.Join(dir, "log.txt")
+	if err := os.WriteFile(path, []byte("0123456789"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	fd, err := s.ReadFile(ctx5(t), path, 2, 3, "Log lesen")
+	if err != nil {
+		t.Fatalf("ReadFile: %v", err)
+	}
+	if string(fd.Data) != "234" || fd.Size != 10 || fd.Offset != 2 || fd.EOF {
+		t.Fatalf("FileData = %+v", fd)
+	}
+	fd, err = s.ReadFile(ctx5(t), path, 5, 0, "")
+	if err != nil || string(fd.Data) != "56789" || !fd.EOF {
+		t.Fatalf("FileData = %+v, %v", fd, err)
+	}
+	if _, err := s.ReadFile(ctx5(t), filepath.Join(dir, "missing.txt"), 0, 0, ""); err == nil || errors.Is(err, ErrSessionEnded) {
+		t.Fatalf("ReadFile of a missing file: %v, want the helper's error", err)
+	}
+
+	dl, err := s.ListDir(ctx5(t), dir, "")
+	if err != nil {
+		t.Fatalf("ListDir: %v", err)
+	}
+	if len(dl.Entries) != 1 || dl.Entries[0].Name != "log.txt" || dl.Entries[0].Size != 10 || dl.Truncated {
+		t.Fatalf("DirList = %+v", dl)
+	}
+
+	info, err := s.SystemInfo(ctx5(t), "")
+	if err != nil || string(info) != `{"os":"Windows 11"}` {
+		t.Fatalf("SystemInfo = %s, %v", info, err)
+	}
+}
+
+// TestRequestTooLargeKeepsSession: a request too large for one message is an
+// error for that request only.
+func TestRequestTooLargeKeepsSession(t *testing.T) {
+	r := newRig(t)
+	h := fileHelpee(r, false)
+	s := connect(t, r.client(&fakeApprover{mode: proto.ModeAuto}, nil), h)
+	path := filepath.Join(t.TempDir(), "big.bin")
+	_, err := s.WriteFile(ctx5(t), path, make([]byte, 5<<20), "")
+	if err == nil || errors.Is(err, ErrSessionEnded) || !strings.Contains(err.Error(), "too large") {
+		t.Fatalf("WriteFile of 5 MiB: %v, want a too-large error", err)
+	}
+	if _, err := s.ListDir(ctx5(t), filepath.Dir(path), ""); err != nil {
+		t.Fatalf("ListDir after a too-large request: %v", err)
+	}
+}
+
+func TestAuditLogsOps(t *testing.T) {
+	r := newRig(t)
+	h := fileHelpee(r, false)
+	var buf bytes.Buffer
+	s := connect(t, r.client(&fakeApprover{mode: proto.ModeSupervised, approve: true}, &buf), h)
+	dir := t.TempDir()
+	path := filepath.Join(dir, "a.txt")
+
+	if _, err := s.WriteFile(ctx5(t), path, []byte("hello"), ""); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := s.ReadFile(ctx5(t), path, 0, 0, ""); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := s.ListDir(ctx5(t), dir, ""); err != nil {
+		t.Fatal(err)
+	}
+	s.Screenshot(ctx5(t), "")
+	if _, err := s.SystemInfo(ctx5(t), ""); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := s.AskScreenView(ctx5(t), ""); err != nil {
+		t.Fatal(err)
+	}
+
+	lines := readAudit(t, &buf)
+	if len(lines) != 6 {
+		t.Fatalf("audit has %d lines, want 6:\n%s", len(lines), buf.String())
+	}
+	for i, tc := range []struct {
+		op, path string
+		bytes    int64 // -1: none
+		approval string
+		failed   bool
+	}{
+		{"write_file", path, 5, "given", false},
+		{"read_file", path, 5, "not_needed", false},
+		{"list_dir", dir, -1, "not_needed", false},
+		{"screenshot", "", -1, "not_needed", true},
+		{"system_info", "", 19, "not_needed", false},
+		{"ask_screen_view", "", -1, "not_needed", false},
+	} {
+		l := lines[i]
+		okBytes := (tc.bytes < 0 && l.Bytes == nil) || (l.Bytes != nil && *l.Bytes == tc.bytes)
+		if l.Op != tc.op || l.Path != tc.path || !okBytes || l.Approval != tc.approval || (l.Error != "") != tc.failed ||
+			l.Session != s.id || l.Computer != "OMA-PC" || l.Mode != "supervised" || l.Script != "" || l.ExitCode != nil {
+			t.Errorf("audit line %d = %+v (bytes %v), want %+v", i, l, l.Bytes, tc)
+		}
+	}
+	if l := lines[3]; l.Error != "screen view is off" {
+		t.Errorf("screenshot error = %q", l.Error)
+	}
+}
+
+func TestManagerUnknownSession(t *testing.T) {
+	m := NewManager(&Client{})
+	if _, err := m.Get("s9"); !errors.Is(err, ErrUnknownSession) {
+		t.Fatalf("Get(s9) = %v, want ErrUnknownSession", err)
+	}
+	if err := m.End(context.Background(), "s9"); !errors.Is(err, ErrUnknownSession) {
+		t.Fatalf("End(s9) = %v, want ErrUnknownSession", err)
+	}
+}
+
+func TestManagerEndEndedSession(t *testing.T) {
+	r := newRig(t)
+	h := r.helpee(&fakeExec{}, fakeClassifier{ok: true}, &fakeUI{allow: true})
+	m := NewManager(r.client(&fakeApprover{mode: proto.ModeSupervised}, nil))
+	id, _, err := m.Connect(ctx5(t), h.code)
+	if err != nil {
+		t.Fatal(err)
+	}
+	s, err := m.Get(id)
+	if err != nil {
+		t.Fatal(err)
+	}
+	h.stop()
+	select {
+	case <-s.done:
+	case <-time.After(5 * time.Second):
+		t.Fatal("session did not end")
+	}
+	var ended *SessionEndedError
+	if err := m.End(ctx5(t), id); !errors.As(err, &ended) || ended.Reason != "helper closed" {
+		t.Fatalf("End of an ended session = %v, want SessionEndedError(helper closed)", err)
+	}
+	if err := m.End(ctx5(t), id); !errors.Is(err, ErrUnknownSession) {
+		t.Fatalf("second End = %v, want ErrUnknownSession", err)
 	}
 }

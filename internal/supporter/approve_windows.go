@@ -27,10 +27,10 @@ func (DialogApprover) ChooseMode(ctx context.Context) (proto.Mode, error) {
 	return proto.ModeAuto, nil
 }
 
-// Approve shows the computer, the reason and the script, with No as the
-// default button.
-func (DialogApprover) Approve(ctx context.Context, sessionID, computer, script, reason string) (bool, error) {
-	return messageBox(ctx, approvalText(sessionID, computer, script, reason), windows.MB_DEFBUTTON2)
+// Approve shows the computer, the action, the reason, the agent's note and
+// the script or file, with No as the default button.
+func (DialogApprover) Approve(ctx context.Context, a Approval) (bool, error) {
+	return messageBox(ctx, approvalText(a), windows.MB_DEFBUTTON2)
 }
 
 func messageBox(ctx context.Context, text string, defButton uint32) (bool, error) {

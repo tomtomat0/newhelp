@@ -52,14 +52,14 @@ func (m *Manager) Connect(ctx context.Context, code string) (string, proto.Hello
 	return id, s.Hello(), nil
 }
 
-// Get returns the session with ID id. A session that has ended is forgotten
-// and reported with ErrSessionEnded.
+// Get returns the session with ID id, or ErrUnknownSession. A session that
+// has ended is forgotten and reported with ErrSessionEnded.
 func (m *Manager) Get(id string) (*Session, error) {
 	m.mu.Lock()
 	defer m.mu.Unlock()
 	ms := m.sessions[id]
 	if ms == nil {
-		return nil, fmt.Errorf("no session %q", id)
+		return nil, fmt.Errorf("%w %q", ErrUnknownSession, id)
 	}
 	if ms.s.ended() {
 		delete(m.sessions, id)
@@ -91,14 +91,20 @@ func (m *Manager) List() []SessionInfo {
 	return list
 }
 
-// End ends the session with ID id and forgets it.
+// End ends the session with ID id and forgets it. It returns
+// ErrUnknownSession if there is no such session, and ErrSessionEnded (with
+// the reason) if the session had already ended.
 func (m *Manager) End(ctx context.Context, id string) error {
 	m.mu.Lock()
 	ms := m.sessions[id]
 	delete(m.sessions, id)
 	m.mu.Unlock()
 	if ms == nil {
-		return fmt.Errorf("no session %q", id)
+		return fmt.Errorf("%w %q", ErrUnknownSession, id)
+	}
+	if ms.s.ended() {
+		ms.s.End(ctx) // waits for the reader to stop
+		return fmt.Errorf("session %s: %w", id, ms.s.endedErr())
 	}
 	return ms.s.End(ctx)
 }

@@ -19,7 +19,7 @@ type fakeSession struct {
 	started chan struct{}
 }
 
-func (f *fakeSession) Run(ctx context.Context, script string, _ time.Duration) (proto.Result, error) {
+func (f *fakeSession) Run(ctx context.Context, script string, _ time.Duration, _ string) (proto.Result, error) {
 	f.mu.Lock()
 	f.scripts = append(f.scripts, script)
 	f.mu.Unlock()

@@ -2,12 +2,16 @@ package mcpserver
 
 import (
 	"context"
+	"encoding/base64"
 	"encoding/json"
+	"errors"
 	"io"
 	"log"
 	"net/http/httptest"
+	"os"
 	"path/filepath"
 	"slices"
+	"strings"
 	"sync"
 	"testing"
 	"time"
@@ -32,33 +36,60 @@ func (f fakeClassifier) ReadOnly(context.Context, string) (bool, string, error) 
 	return f.ok, "it changes something", nil
 }
 
-type fakeUI struct{}
+// fakeUI is the helpee: screen view is on if screenOn.
+type fakeUI struct{ screenOn bool }
 
 func (fakeUI) AskAllow(context.Context, string, proto.Mode) bool { return true }
 func (fakeUI) Activity(helper.ActivityKind, string)              {}
 func (fakeUI) Ended(string)                                      {}
-func (fakeUI) ScreenViewOn() bool                                { return false }
-func (fakeUI) AskScreenView(context.Context, string) bool        { return false }
+func (u fakeUI) ScreenViewOn() bool                              { return u.screenOn }
+func (u fakeUI) AskScreenView(context.Context, string) bool      { return u.screenOn }
 
 type fakeApprover struct {
 	approve bool
 	mu      sync.Mutex
-	calls   int
+	calls   []supporter.Approval
 }
 
 func (a *fakeApprover) ChooseMode(context.Context) (proto.Mode, error) {
 	return proto.ModeSupervised, nil
 }
-func (a *fakeApprover) Approve(context.Context, string, string, string, string) (bool, error) {
+func (a *fakeApprover) Approve(_ context.Context, ap supporter.Approval) (bool, error) {
 	a.mu.Lock()
 	defer a.mu.Unlock()
-	a.calls++
+	a.calls = append(a.calls, ap)
 	return a.approve, nil
+}
+
+// config sets up the helper and the supporter for a test.
+type config struct {
+	readOnly bool // the classifier calls every script read-only
+	approve  bool // the supporter approves every change
+	screenOn bool // the helpee's screen view is on
+	// sysInfo is what system_info returns; nil means {"os":"Windows 11"}.
+	sysInfo json.RawMessage
+}
+
+// rig is an MCP client session on a supporter connected to a relay with one
+// helper on it.
+type rig struct {
+	cs       *mcp.ClientSession
+	code     string
+	m        *supporter.Manager
+	approver *fakeApprover
+	// stopHelper closes the helper, as the helpee closing RemoteHelp does.
+	stopHelper func()
 }
 
 // setup starts a relay and a helper and returns an MCP client session plus
 // the helper's code.
 func setup(t *testing.T, readOnly bool, approve bool) (*mcp.ClientSession, string) {
+	t.Helper()
+	r := setupWith(t, config{readOnly: readOnly, approve: approve})
+	return r.cs, r.code
+}
+
+func setupWith(t *testing.T, cfg config) *rig {
 	t.Helper()
 	acc, err := relay.LoadAccounts(filepath.Join(t.TempDir(), "accounts.json"))
 	if err != nil {
@@ -76,8 +107,17 @@ func setup(t *testing.T, readOnly bool, approve bool) (*mcp.ClientSession, strin
 	hctx, hcancel := context.WithCancel(context.Background())
 	codes := make(chan string, 1)
 	done := make(chan error, 1)
-	d := helper.Deps{Exec: fakeExec{}, Classify: fakeClassifier{ok: readOnly}, UI: fakeUI{},
-		Info: proto.Hello{Computer: "OMA-PC", User: "oma", OSVersion: "Windows 11", Lang: "de"}}
+	info := cfg.sysInfo
+	if info == nil {
+		info = json.RawMessage(`{"os":"Windows 11"}`)
+	}
+	d := helper.Deps{Exec: fakeExec{}, Classify: fakeClassifier{ok: cfg.readOnly}, UI: fakeUI{screenOn: cfg.screenOn},
+		Info: proto.Hello{Computer: "OMA-PC", User: "oma", OSVersion: "Windows 11", Lang: "de"},
+		Capture: func(context.Context) (proto.Image, error) {
+			return proto.Image{MIME: "image/jpeg", Data: []byte{0xff, 0xd8, 0xff, 0xd9}, Width: 1568, Height: 882}, nil
+		},
+		SystemInfo: func(context.Context) (json.RawMessage, error) { return info, nil },
+	}
 	go func() {
 		done <- helper.RunClient(hctx, ts.URL, d, func(c string) {
 			select {
@@ -101,7 +141,8 @@ func setup(t *testing.T, readOnly bool, approve bool) (*mcp.ClientSession, strin
 		t.Fatal("no code")
 	}
 
-	m := supporter.NewManager(&supporter.Client{RelayURL: ts.URL, Token: token, Approver: &fakeApprover{approve: approve}})
+	a := &fakeApprover{approve: cfg.approve}
+	m := supporter.NewManager(&supporter.Client{RelayURL: ts.URL, Token: token, Approver: a})
 	srv := New(m)
 	ct, st := mcp.NewInMemoryTransports()
 	ctx, cancel := context.WithCancel(context.Background())
@@ -121,7 +162,18 @@ func setup(t *testing.T, readOnly bool, approve bool) (*mcp.ClientSession, strin
 			m.End(context.Background(), s.ID)
 		}
 	})
-	return cs, code
+	return &rig{cs: cs, code: code, m: m, approver: a, stopHelper: hcancel}
+}
+
+// connected is setupWith plus a connect, which must give session s1.
+func connected(t *testing.T, cfg config) *rig {
+	t.Helper()
+	r := setupWith(t, cfg)
+	res := call(t, r.cs, "connect", map[string]any{"code": r.code})
+	if res.IsError {
+		t.Fatalf("connect: %s", text(res))
+	}
+	return r
 }
 
 func call(t *testing.T, cs *mcp.ClientSession, name string, args any) *mcp.CallToolResult {
@@ -167,7 +219,8 @@ func TestToolsListed(t *testing.T) {
 		names = append(names, tl.Name)
 	}
 	slices.Sort(names)
-	want := []string{"connect", "end_session", "list_sessions", "run_powershell"}
+	want := []string{"connect", "end_session", "list_dir", "list_sessions", "read_file", "request_screen_view",
+		"run_powershell", "screenshot", "system_info", "write_file"}
 	if !slices.Equal(names, want) {
 		t.Fatalf("tools = %v, want %v", names, want)
 	}
@@ -188,6 +241,9 @@ func TestRunPowershellTool(t *testing.T) {
 	if raw["session"] != "s1" || raw["computer"] != "OMA-PC" || raw["os_version"] != "Windows 11" || raw["mode"] != "supervised" || raw["lang"] != "de" || raw["user"] != "oma" {
 		t.Fatalf("connect result = %v", raw)
 	}
+	if !strings.Contains(text(res), "Helpee language: de. Write notes in German.") {
+		t.Fatalf("connect text = %q", text(res))
+	}
 
 	res = call(t, cs, "list_sessions", map[string]any{})
 	if res.IsError {
@@ -201,7 +257,7 @@ func TestRunPowershellTool(t *testing.T) {
 		t.Fatalf("list = %+v", list)
 	}
 
-	res = call(t, cs, "run_powershell", map[string]any{"session": "s1", "script": "Get-Date", "timeout_sec": 30})
+	res = call(t, cs, "run_powershell", map[string]any{"session": "s1", "script": "Get-Date", "timeout_sec": 30, "note": "Datum"})
 	if res.IsError {
 		t.Fatalf("run: %s", text(res))
 	}
@@ -241,6 +297,12 @@ func TestUnknownSession(t *testing.T) {
 	}{
 		{"run_powershell", map[string]any{"session": "s9", "script": "Get-Date"}},
 		{"end_session", map[string]any{"session": "s9"}},
+		{"read_file", map[string]any{"session": "s9", "path": `C:\x`}},
+		{"list_dir", map[string]any{"session": "s9", "path": `C:\`}},
+		{"write_file", map[string]any{"session": "s9", "path": `C:\x`, "content": "x"}},
+		{"screenshot", map[string]any{"session": "s9"}},
+		{"system_info", map[string]any{"session": "s9"}},
+		{"request_screen_view", map[string]any{"session": "s9"}},
 	} {
 		res := call(t, cs, tc.tool, tc.args)
 		if !res.IsError || text(res) != "Unknown session s9." {
@@ -253,6 +315,292 @@ func TestTimeoutClamp(t *testing.T) {
 	for in, want := range map[int]time.Duration{0: 120 * time.Second, -5: 120 * time.Second, 10: 10 * time.Second, 99999: 3600 * time.Second} {
 		if got := clampTimeout(in); got != want {
 			t.Errorf("clampTimeout(%d) = %v, want %v", in, got, want)
+		}
+	}
+}
+
+// contents returns res's content blocks as text and images.
+func contents(res *mcp.CallToolResult) (texts []string, images []*mcp.ImageContent) {
+	for _, c := range res.Content {
+		switch c := c.(type) {
+		case *mcp.TextContent:
+			texts = append(texts, c.Text)
+		case *mcp.ImageContent:
+			images = append(images, c)
+		}
+	}
+	return texts, images
+}
+
+func TestReadFileToolEncodings(t *testing.T) {
+	r := connected(t, config{readOnly: true})
+	dir := t.TempDir()
+	utf16le := []byte{0xff, 0xfe, 'H', 0, 0xe4, 0, '!', 0}                         // "Hä!"
+	utf16be := []byte{0xfe, 0xff, 0, 'H', 0, 0xe4, 0, '!', 0xd8, 0x3d, 0xde, 0x00} // "Hä!😀"
+	for _, tc := range []struct {
+		name     string
+		data     []byte
+		encoding string
+		content  string
+	}{
+		{"utf-8", []byte("Grüße\r\nZeile 2"), "utf-8", "Grüße\r\nZeile 2"},
+		{"utf-8 bom", []byte("\xef\xbb\xbfmit BOM"), "utf-8", "mit BOM"},
+		{"utf-16le bom", utf16le, "utf-16", "Hä!"},
+		{"utf-16be bom", utf16be, "utf-16", "Hä!\U0001F600"},
+		{"binary", []byte{0x00, 0x01, 0xff, 0x80}, "base64", base64.StdEncoding.EncodeToString([]byte{0x00, 0x01, 0xff, 0x80})},
+		{"nul bytes", []byte("MZ\x00\x00"), "base64", base64.StdEncoding.EncodeToString([]byte("MZ\x00\x00"))},
+		{"odd utf-16", []byte{0xff, 0xfe, 'H', 0, 'i'}, "base64", base64.StdEncoding.EncodeToString([]byte{0xff, 0xfe, 'H', 0, 'i'})},
+		{"empty", []byte{}, "utf-8", ""},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			path := filepath.Join(dir, tc.name+".txt")
+			if err := os.WriteFile(path, tc.data, 0o644); err != nil {
+				t.Fatal(err)
+			}
+			res := call(t, r.cs, "read_file", map[string]any{"session": "s1", "path": path, "note": "Logdatei lesen"})
+			if res.IsError {
+				t.Fatalf("read_file: %s", text(res))
+			}
+			var out struct {
+				Path     string `json:"path"`
+				Size     int64  `json:"size"`
+				Offset   int64  `json:"offset"`
+				Bytes    int    `json:"bytes"`
+				EOF      bool   `json:"eof"`
+				Encoding string `json:"encoding"`
+				Content  string `json:"content"`
+			}
+			structured(t, res, &out)
+			if out.Path != path || out.Size != int64(len(tc.data)) || out.Offset != 0 || out.Bytes != len(tc.data) || !out.EOF ||
+				out.Encoding != tc.encoding || out.Content != tc.content {
+				t.Fatalf("read_file = %+v, want encoding %q content %q", out, tc.encoding, tc.content)
+			}
+			if texts, _ := contents(res); len(texts) == 0 || texts[0] != tc.content {
+				t.Fatalf("text content = %q, want the content first", texts)
+			}
+		})
+	}
+}
+
+func TestReadFileToolChunks(t *testing.T) {
+	r := connected(t, config{readOnly: true})
+	path := filepath.Join(t.TempDir(), "big.txt")
+	if err := os.WriteFile(path, []byte("0123456789"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	res := call(t, r.cs, "read_file", map[string]any{"session": "s1", "path": path, "offset": 2, "max_bytes": 3})
+	if res.IsError {
+		t.Fatalf("read_file: %s", text(res))
+	}
+	var out map[string]any
+	structured(t, res, &out)
+	if out["content"] != "234" || out["offset"] != float64(2) || out["bytes"] != float64(3) || out["eof"] != false || out["size"] != float64(10) {
+		t.Fatalf("read_file = %v", out)
+	}
+	if texts, _ := contents(res); len(texts) != 2 || !strings.Contains(texts[1], "offset 5") {
+		t.Fatalf("text content = %q, want a second block naming the next offset", texts)
+	}
+	res = call(t, r.cs, "read_file", map[string]any{"session": "s1", "path": filepath.Join(filepath.Dir(path), "missing.txt")})
+	if !res.IsError {
+		t.Fatalf("read_file of a missing file: %s", text(res))
+	}
+}
+
+func TestListDirTool(t *testing.T) {
+	r := connected(t, config{readOnly: true})
+	dir := t.TempDir()
+	if err := os.WriteFile(filepath.Join(dir, "a.txt"), []byte("hello"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Mkdir(filepath.Join(dir, "sub"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	res := call(t, r.cs, "list_dir", map[string]any{"session": "s1", "path": dir})
+	if res.IsError {
+		t.Fatalf("list_dir: %s", text(res))
+	}
+	var out struct {
+		Path    string `json:"path"`
+		Entries []struct {
+			Name     string    `json:"name"`
+			Dir      bool      `json:"dir"`
+			Size     int64     `json:"size"`
+			Modified time.Time `json:"modified"`
+		} `json:"entries"`
+		Truncated bool `json:"truncated"`
+	}
+	structured(t, res, &out)
+	if out.Path != dir || len(out.Entries) != 2 || out.Truncated {
+		t.Fatalf("list_dir = %+v", out)
+	}
+	lines := strings.Split(text(res), "\n")
+	if len(lines) != 2 || !strings.HasPrefix(lines[0], "D  0  ") || !strings.HasSuffix(lines[0], "  sub") ||
+		!strings.HasPrefix(lines[1], "F  5  ") || !strings.HasSuffix(lines[1], "  a.txt") {
+		t.Fatalf("list_dir text:\n%s", text(res))
+	}
+	if _, err := time.Parse(time.RFC3339, strings.Fields(lines[1])[2]); err != nil {
+		t.Fatalf("modified not RFC 3339 in %q: %v", lines[1], err)
+	}
+
+	res = call(t, r.cs, "list_dir", map[string]any{"session": "s1", "path": t.TempDir()})
+	if res.IsError || text(res) != "(empty)" {
+		t.Fatalf("list_dir of an empty folder = %v %q", res.IsError, text(res))
+	}
+}
+
+func TestWriteFileToolBase64(t *testing.T) {
+	r := connected(t, config{approve: true})
+	dir := t.TempDir()
+	path := filepath.Join(dir, "bin.dat")
+	data := []byte{0x00, 0xff, 0x10, 0x80}
+	res := call(t, r.cs, "write_file", map[string]any{"session": "s1", "path": path,
+		"content": base64.StdEncoding.EncodeToString(data), "encoding": "base64", "note": "Datei schreiben"})
+	if res.IsError {
+		t.Fatalf("write_file: %s", text(res))
+	}
+	if got := text(res); got != "Wrote 4 bytes to "+path+"." {
+		t.Fatalf("write_file text = %q", got)
+	}
+	var out map[string]any
+	structured(t, res, &out)
+	if out["path"] != path || out["bytes"] != float64(4) {
+		t.Fatalf("write_file = %v", out)
+	}
+	if b, err := os.ReadFile(path); err != nil || string(b) != string(data) {
+		t.Fatalf("file = %v, %v", b, err)
+	}
+	r.approver.mu.Lock()
+	calls := r.approver.calls
+	r.approver.mu.Unlock()
+	if len(calls) != 1 || calls[0].Action != "write a file" || calls[0].Note != "Datei schreiben" ||
+		!strings.Contains(calls[0].Body, "(binary data, not shown)") {
+		t.Fatalf("approvals = %+v", calls)
+	}
+
+	// UTF-8 is the default encoding.
+	text8 := filepath.Join(dir, "a.txt")
+	if res := call(t, r.cs, "write_file", map[string]any{"session": "s1", "path": text8, "content": "Grüße"}); res.IsError {
+		t.Fatalf("write_file utf-8: %s", text(res))
+	}
+	if b, err := os.ReadFile(text8); err != nil || string(b) != "Grüße" {
+		t.Fatalf("file = %q, %v", b, err)
+	}
+
+	for _, args := range []map[string]any{
+		{"session": "s1", "path": path, "content": "not base64!", "encoding": "base64"},
+		{"session": "s1", "path": path, "content": "x", "encoding": "latin1"},
+	} {
+		if res := call(t, r.cs, "write_file", args); !res.IsError {
+			t.Errorf("write_file %v succeeded: %s", args, text(res))
+		}
+	}
+}
+
+func TestWriteFileToolDeclined(t *testing.T) {
+	r := connected(t, config{approve: false})
+	path := filepath.Join(t.TempDir(), "a.txt")
+	res := call(t, r.cs, "write_file", map[string]any{"session": "s1", "path": path, "content": "x"})
+	if !res.IsError || text(res) != "The supporter declined this change." {
+		t.Fatalf("declined write = %v %q", res.IsError, text(res))
+	}
+	if _, err := os.Stat(path); !os.IsNotExist(err) {
+		t.Fatalf("file written after decline: %v", err)
+	}
+}
+
+func TestScreenshotToolImage(t *testing.T) {
+	r := connected(t, config{screenOn: true})
+	res := call(t, r.cs, "screenshot", map[string]any{"session": "s1", "note": "Bildschirm ansehen"})
+	if res.IsError {
+		t.Fatalf("screenshot: %s", text(res))
+	}
+	texts, images := contents(res)
+	if len(images) != 1 || images[0].MIMEType != "image/jpeg" || string(images[0].Data) != "\xff\xd8\xff\xd9" {
+		t.Fatalf("images = %+v", images)
+	}
+	if len(texts) != 1 || texts[0] != "1568×882 screenshot" {
+		t.Fatalf("texts = %q", texts)
+	}
+	if res.StructuredContent != nil {
+		t.Fatalf("structured content = %v, want none", res.StructuredContent)
+	}
+}
+
+func TestScreenshotToolOff(t *testing.T) {
+	r := connected(t, config{screenOn: false})
+	res := call(t, r.cs, "screenshot", map[string]any{"session": "s1"})
+	if !res.IsError || text(res) != "Screen view is off. Ask the helpee with request_screen_view." {
+		t.Fatalf("screenshot with screen view off = %v %q", res.IsError, text(res))
+	}
+}
+
+func TestRequestScreenViewTool(t *testing.T) {
+	for _, on := range []bool{true, false} {
+		r := connected(t, config{screenOn: on})
+		res := call(t, r.cs, "request_screen_view", map[string]any{"session": "s1", "note": "Bitte Bildschirm zeigen"})
+		if res.IsError {
+			t.Fatalf("request_screen_view: %s", text(res))
+		}
+		var out map[string]any
+		structured(t, res, &out)
+		if out["screen_view"] != on {
+			t.Fatalf("request_screen_view = %v, want screen_view %v", out, on)
+		}
+		if want := map[bool]string{true: "on", false: "not"}[on]; !strings.Contains(text(res), want) {
+			t.Fatalf("request_screen_view text = %q", text(res))
+		}
+	}
+}
+
+func TestSystemInfoTool(t *testing.T) {
+	r := connected(t, config{sysInfo: json.RawMessage(`{"os":{"caption":"Windows 11 Pro"},"disks":[{"name":"C:"}]}`)})
+	res := call(t, r.cs, "system_info", map[string]any{"session": "s1"})
+	if res.IsError {
+		t.Fatalf("system_info: %s", text(res))
+	}
+	var out struct {
+		OS struct {
+			Caption string `json:"caption"`
+		} `json:"os"`
+		Disks []map[string]any `json:"disks"`
+	}
+	structured(t, res, &out)
+	if out.OS.Caption != "Windows 11 Pro" || len(out.Disks) != 1 {
+		t.Fatalf("system_info = %+v", out)
+	}
+	if got := text(res); !json.Valid([]byte(got)) || !strings.Contains(got, "Windows 11 Pro") {
+		t.Fatalf("system_info text = %q", got)
+	}
+}
+
+func TestEndSessionEnded(t *testing.T) {
+	r := connected(t, config{readOnly: true})
+	s, err := r.m.Get("s1")
+	if err != nil {
+		t.Fatal(err)
+	}
+	r.stopHelper() // the helpee closes RemoteHelp
+	deadline := time.Now().Add(5 * time.Second)
+	for {
+		_, err := s.Run(context.Background(), "Get-Date", time.Second, "")
+		if errors.Is(err, supporter.ErrSessionEnded) {
+			break
+		}
+		if time.Now().After(deadline) {
+			t.Fatalf("session not ended: %v", err)
+		}
+		time.Sleep(20 * time.Millisecond)
+	}
+	res := call(t, r.cs, "end_session", map[string]any{"session": "s1"})
+	if !res.IsError || text(res) != "Session ended (the helpee closed RemoteHelp)." {
+		t.Fatalf("end_session of an ended session = %v %q", res.IsError, text(res))
+	}
+}
+
+func TestConnectLanguageText(t *testing.T) {
+	for lang, want := range map[string]string{"de": "Write notes in German.", "de-AT": "Write notes in German.", "en": "Write notes in English.", "fr": "Write notes in English.", "": "Write notes in English."} {
+		if got := langText(lang); !strings.HasSuffix(got, want) || !strings.Contains(got, "Helpee language: ") {
+			t.Errorf("langText(%q) = %q, want it to end %q", lang, got, want)
 		}
 	}
 }

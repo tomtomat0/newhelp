@@ -28,9 +28,10 @@ func (DialogApprover) ChooseMode(ctx context.Context) (proto.Mode, error) {
 	return proto.ModeAuto, nil
 }
 
-// Approve shows the computer, the reason and the script; the default is No.
-func (DialogApprover) Approve(ctx context.Context, sessionID, computer, script, reason string) (bool, error) {
-	return askTTY(ctx, "RemoteHelp: "+approvalText(sessionID, computer, script, reason)+" [y/N] ", false)
+// Approve shows the computer, the action, the reason, the agent's note and
+// the script or file; the default is No.
+func (DialogApprover) Approve(ctx context.Context, a Approval) (bool, error) {
+	return askTTY(ctx, "RemoteHelp: "+approvalText(a)+" [y/N] ", false)
 }
 
 func askTTY(ctx context.Context, prompt string, def bool) (bool, error) {

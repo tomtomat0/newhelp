@@ -25,14 +25,14 @@ func TestE2ETimeoutThenNextCommand(t *testing.T) {
 	// Real PowerShell can take a few seconds to start on a busy PC.
 	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
 	defer cancel()
-	res, err := s.Run(ctx, "Start-Sleep 30", time.Second)
+	res, err := s.Run(ctx, "Start-Sleep 30", time.Second, "")
 	if err != nil {
 		t.Fatalf("Run (timeout): %v", err)
 	}
 	if !res.TimedOut {
 		t.Fatalf("result = %+v, want timed_out", res)
 	}
-	res, err = s.Run(ctx, "Write-Output ok", 20*time.Second)
+	res, err = s.Run(ctx, "Write-Output ok", 20*time.Second, "")
 	if err != nil {
 		t.Fatalf("Run (next): %v", err)
 	}

@@ -15,7 +15,7 @@ import (
 
 // session is what the shell needs of a supporter.Session.
 type session interface {
-	Run(ctx context.Context, script string, timeout time.Duration) (proto.Result, error)
+	Run(ctx context.Context, script string, timeout time.Duration, note string) (proto.Result, error)
 	End(ctx context.Context) error
 }
 
@@ -97,7 +97,7 @@ func runScript(out io.Writer, s session, script []string, interrupts <-chan stru
 	}
 	done := make(chan outcome, 1)
 	go func() {
-		res, err := s.Run(ctx, strings.Join(script, "\n"), 120*time.Second)
+		res, err := s.Run(ctx, strings.Join(script, "\n"), 120*time.Second, "")
 		done <- outcome{res, err}
 	}()
 

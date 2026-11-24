@@ -3,11 +3,16 @@
 package mcpserver
 
 import (
+	"bytes"
 	"context"
+	"encoding/base64"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"strings"
 	"time"
+	"unicode/utf16"
+	"unicode/utf8"
 
 	"github.com/modelcontextprotocol/go-sdk/mcp"
 
@@ -64,6 +69,7 @@ type runIn struct {
 	Session    string `json:"session" jsonschema:"session ID from connect, such as s1"`
 	Script     string `json:"script" jsonschema:"the PowerShell script"`
 	TimeoutSec int    `json:"timeout_sec,omitempty" jsonschema:"timeout in seconds (default 120, at most 3600)"`
+	Note       string `json:"note,omitempty" jsonschema:"optional; a few plain words in the helpee's language (see connect's lang) shown in the helpee's activity list"`
 }
 
 type runOut struct {
@@ -73,6 +79,66 @@ type runOut struct {
 	Truncated  bool   `json:"truncated"`
 	TimedOut   bool   `json:"timed_out"`
 	DurationMs int64  `json:"duration_ms"`
+}
+
+type readFileIn struct {
+	Session  string `json:"session" jsonschema:"session ID from connect, such as s1"`
+	Path     string `json:"path" jsonschema:"absolute local path of the file, such as C:\\Windows\\win.ini"`
+	Offset   int64  `json:"offset,omitempty" jsonschema:"byte offset to start reading at (default 0)"`
+	MaxBytes int    `json:"max_bytes,omitempty" jsonschema:"most bytes to return (default and at most 1048576)"`
+	Note     string `json:"note,omitempty" jsonschema:"optional; a few plain words in the helpee's language (see connect's lang) shown in the helpee's activity list"`
+}
+
+type readFileOut struct {
+	Path     string `json:"path"`
+	Size     int64  `json:"size"`
+	Offset   int64  `json:"offset"`
+	Bytes    int    `json:"bytes"`
+	EOF      bool   `json:"eof"`
+	Encoding string `json:"encoding"`
+	Content  string `json:"content"`
+}
+
+type listDirIn struct {
+	Session string `json:"session" jsonschema:"session ID from connect, such as s1"`
+	Path    string `json:"path" jsonschema:"absolute local path of the folder, such as C:\\Users"`
+	Note    string `json:"note,omitempty" jsonschema:"optional; a few plain words in the helpee's language (see connect's lang) shown in the helpee's activity list"`
+}
+
+type entryOut struct {
+	Name     string    `json:"name"`
+	Dir      bool      `json:"dir"`
+	Size     int64     `json:"size"`
+	Modified time.Time `json:"modified"`
+}
+
+type listDirOut struct {
+	Path      string     `json:"path"`
+	Entries   []entryOut `json:"entries"`
+	Truncated bool       `json:"truncated"`
+}
+
+type writeFileIn struct {
+	Session  string `json:"session" jsonschema:"session ID from connect, such as s1"`
+	Path     string `json:"path" jsonschema:"absolute local path of the file, such as C:\\Users\\Public\\notes.txt"`
+	Content  string `json:"content" jsonschema:"the new content of the file"`
+	Encoding string `json:"encoding,omitempty" jsonschema:"how content is given: utf-8 (default; written as UTF-8 without a BOM) or base64 (for any bytes)"`
+	Note     string `json:"note,omitempty" jsonschema:"optional; a few plain words in the helpee's language (see connect's lang) shown in the helpee's activity list"`
+}
+
+type writeFileOut struct {
+	Path  string `json:"path"`
+	Bytes int64  `json:"bytes"`
+}
+
+// sessionIn is the input of tools that take only a session and a note.
+type sessionIn struct {
+	Session string `json:"session" jsonschema:"session ID from connect, such as s1"`
+	Note    string `json:"note,omitempty" jsonschema:"optional; a few plain words in the helpee's language (see connect's lang) shown in the helpee's activity list"`
+}
+
+type screenViewOut struct {
+	ScreenView bool `json:"screen_view"`
 }
 
 type endIn struct {
@@ -87,6 +153,11 @@ func toolErr[Out any](msg string) (*mcp.CallToolResult, Out, error) {
 	return &mcp.CallToolResult{IsError: true, Content: []mcp.Content{&mcp.TextContent{Text: msg}}}, zero, nil
 }
 
+// textResult is a result with text as its only content.
+func textResult(text string) *mcp.CallToolResult {
+	return &mcp.CallToolResult{Content: []mcp.Content{&mcp.TextContent{Text: text}}}
+}
+
 // endReasons are the end reasons the agent is told about. Others, such as a
 // reason made up by the helper side, are left out.
 var endReasons = map[string]string{
@@ -97,7 +168,7 @@ var endReasons = map[string]string{
 	"ended by supporter": "ended by the supporter",
 }
 
-// sessionErr maps a Manager error to the text the agent sees.
+// sessionErr maps a Manager or Session error to the text the agent sees.
 func sessionErr(err error) string {
 	var ended *supporter.SessionEndedError
 	switch {
@@ -107,6 +178,8 @@ func sessionErr(err error) string {
 		return "Session ended."
 	case errors.Is(err, supporter.ErrApprovalDeclined):
 		return "The supporter declined this change."
+	case errors.Is(err, supporter.ErrScreenViewOff):
+		return "Screen view is off. Ask the helpee with request_screen_view."
 	}
 	return err.Error()
 }
@@ -130,12 +203,78 @@ func connectErr(err error) string {
 	return sessionErr(err)
 }
 
-// isUnknown reports whether err comes from Manager not knowing the session.
-func isUnknown(err error) bool {
-	return err != nil && !errors.Is(err, supporter.ErrSessionEnded) && strings.HasPrefix(err.Error(), "no session ")
+func unknown(id string) string { return fmt.Sprintf("Unknown session %s.", id) }
+
+// getSession returns m's session id, or nil and the text the agent sees.
+func getSession(m *supporter.Manager, id string) (*supporter.Session, string) {
+	s, err := m.Get(id)
+	switch {
+	case errors.Is(err, supporter.ErrUnknownSession):
+		return nil, unknown(id)
+	case err != nil:
+		return nil, sessionErr(err)
+	}
+	return s, ""
 }
 
-func unknown(id string) string { return fmt.Sprintf("Unknown session %s.", id) }
+// langText tells the agent the helpee's language and which language to
+// write notes in.
+func langText(lang string) string {
+	shown, notes := lang, "English"
+	if shown == "" {
+		shown = "unknown"
+	}
+	if l := strings.ToLower(lang); l == "de" || strings.HasPrefix(l, "de-") {
+		notes = "German"
+	}
+	return fmt.Sprintf("Helpee language: %s. Write notes in %s.", shown, notes)
+}
+
+// fileContent returns how a read_file chunk is given to the agent: UTF-8
+// text (a leading BOM removed), UTF-16 text decoded from a chunk that starts
+// with a UTF-16 BOM, or base64 for anything else. Text is only returned if it
+// gives back exactly the bytes read (apart from the BOM), so a chunk that
+// cuts a character in two, or holds NUL bytes, is base64.
+func fileContent(data []byte) (encoding, content string) {
+	if len(data) >= 2 && (data[0] == 0xff && data[1] == 0xfe || data[0] == 0xfe && data[1] == 0xff) {
+		if s, ok := decodeUTF16(data[2:], data[0] == 0xfe); ok {
+			return "utf-16", s
+		}
+	} else if utf8.Valid(data) && bytes.IndexByte(data, 0) < 0 {
+		return "utf-8", string(bytes.TrimPrefix(data, []byte{0xef, 0xbb, 0xbf}))
+	}
+	return "base64", base64.StdEncoding.EncodeToString(data)
+}
+
+// decodeUTF16 decodes b as UTF-16 (big-endian if be). It fails on an odd
+// length, an unpaired surrogate or U+0000.
+func decodeUTF16(b []byte, be bool) (string, bool) {
+	if len(b)%2 != 0 {
+		return "", false
+	}
+	units := make([]uint16, len(b)/2)
+	for i := range units {
+		if be {
+			units[i] = uint16(b[2*i])<<8 | uint16(b[2*i+1])
+		} else {
+			units[i] = uint16(b[2*i+1])<<8 | uint16(b[2*i])
+		}
+	}
+	for i := 0; i < len(units); i++ {
+		switch u := units[i]; {
+		case u == 0:
+			return "", false
+		case 0xd800 <= u && u < 0xdc00:
+			if i+1 >= len(units) || units[i+1] < 0xdc00 || units[i+1] >= 0xe000 {
+				return "", false
+			}
+			i++
+		case 0xdc00 <= u && u < 0xe000:
+			return "", false
+		}
+	}
+	return string(utf16.Decode(units)), true
+}
 
 // New returns the MCP server for m's sessions.
 func New(m *supporter.Manager) *mcp.Server {
@@ -143,15 +282,14 @@ func New(m *supporter.Manager) *mcp.Server {
 
 	mcp.AddTool(s, &mcp.Tool{
 		Name:        "connect",
-		Description: "Connect to a helpee's PC using the 8-digit code they read to you. The helpee must allow it in the helper window; the human supporter chooses Supervised or Auto mode.",
+		Description: "Connect to a helpee's PC using the 8-digit code they read to you. The helpee must allow it in the helper window; the human supporter chooses Supervised or Auto mode. The result gives the helpee's language (lang) to write notes in.",
 	}, func(ctx context.Context, _ *mcp.CallToolRequest, in connectIn) (*mcp.CallToolResult, connectOut, error) {
 		id, h, err := m.Connect(ctx, in.Code)
 		if err != nil {
 			return toolErr[connectOut](connectErr(err))
 		}
 		out := connectOut{Session: id, Computer: h.Computer, User: h.User, OSVersion: h.OSVersion, Lang: h.Lang, Mode: string(h.Mode)}
-		return &mcp.CallToolResult{Content: []mcp.Content{&mcp.TextContent{
-			Text: fmt.Sprintf("Connected as %s to %s (user %s) in %s mode.", id, h.Computer, h.User, h.Mode)}}}, out, nil
+		return textResult(fmt.Sprintf("Connected as %s to %s (user %s) in %s mode. %s", id, h.Computer, h.User, h.Mode, langText(h.Lang))), out, nil
 	})
 
 	mcp.AddTool(s, &mcp.Tool{
@@ -162,28 +300,177 @@ func New(m *supporter.Manager) *mcp.Server {
 		for _, i := range m.List() {
 			out.Sessions = append(out.Sessions, sessionOut{ID: i.ID, Computer: i.Computer, User: i.User, Mode: i.Mode, Started: i.Started})
 		}
-		return &mcp.CallToolResult{Content: []mcp.Content{&mcp.TextContent{Text: fmt.Sprintf("%d open session(s).", len(out.Sessions))}}}, out, nil
+		return textResult(fmt.Sprintf("%d open session(s).", len(out.Sessions))), out, nil
 	})
 
 	mcp.AddTool(s, &mcp.Tool{
 		Name:        "run_powershell",
 		Description: "Run a Windows PowerShell 5.1 script as administrator on the helpee's PC. In Supervised mode, scripts that may change the PC wait for the human supporter's approval. Output is UTF-8; each stream is capped at 1 MiB, and both are cut further (truncated is set) if the result would not fit in one message.",
 	}, func(ctx context.Context, _ *mcp.CallToolRequest, in runIn) (*mcp.CallToolResult, runOut, error) {
-		sess, err := m.Get(in.Session)
-		if err != nil {
-			if isUnknown(err) {
-				return toolErr[runOut](unknown(in.Session))
-			}
-			return toolErr[runOut](sessionErr(err))
+		sess, msg := getSession(m, in.Session)
+		if sess == nil {
+			return toolErr[runOut](msg)
 		}
 		// No server-side deadline: an approval dialog can wait for the human.
-		res, err := sess.Run(ctx, in.Script, clampTimeout(in.TimeoutSec))
+		res, err := sess.Run(ctx, in.Script, clampTimeout(in.TimeoutSec), in.Note)
 		if err != nil {
 			return toolErr[runOut](sessionErr(err))
 		}
 		out := runOut{Stdout: res.Stdout, Stderr: res.Stderr, ExitCode: res.ExitCode, Truncated: res.Truncated, TimedOut: res.TimedOut, DurationMs: res.DurationMs}
-		return &mcp.CallToolResult{Content: []mcp.Content{&mcp.TextContent{
-			Text: fmt.Sprintf("Exit code %d (%d ms).\n--- stdout ---\n%s\n--- stderr ---\n%s", res.ExitCode, res.DurationMs, res.Stdout, res.Stderr)}}}, out, nil
+		return textResult(fmt.Sprintf("Exit code %d (%d ms).\n--- stdout ---\n%s\n--- stderr ---\n%s", res.ExitCode, res.DurationMs, res.Stdout, res.Stderr)), out, nil
+	})
+
+	mcp.AddTool(s, &mcp.Tool{
+		Name: "read_file",
+		Description: "Read a file on the helpee's PC; no approval needed. Returns up to max_bytes (default and at most 1 MiB) starting at offset. " +
+			"encoding says how content is given: utf-8 (the chunk is UTF-8 text; a leading BOM is removed), utf-16 (the chunk starts with a UTF-16 BOM; decoded to text), " +
+			"or base64 (anything else, such as binary data or a chunk that cuts a character in two). " +
+			"bytes is the number of file bytes returned: while eof is false, use offset+bytes as the next offset to continue. " +
+			"Paths must be absolute local paths such as C:\\Windows\\win.ini; UNC, device paths and alternate data streams are refused (use run_powershell for those).",
+	}, func(ctx context.Context, _ *mcp.CallToolRequest, in readFileIn) (*mcp.CallToolResult, readFileOut, error) {
+		sess, msg := getSession(m, in.Session)
+		if sess == nil {
+			return toolErr[readFileOut](msg)
+		}
+		fd, err := sess.ReadFile(ctx, in.Path, in.Offset, in.MaxBytes, in.Note)
+		if err != nil {
+			return toolErr[readFileOut](sessionErr(err))
+		}
+		enc, content := fileContent(fd.Data)
+		out := readFileOut{Path: fd.Path, Size: fd.Size, Offset: fd.Offset, Bytes: len(fd.Data), EOF: fd.EOF, Encoding: enc, Content: content}
+		status := fmt.Sprintf("Bytes %d to %d of %d (%s); end of file.", fd.Offset, fd.Offset+int64(len(fd.Data)), fd.Size, enc)
+		if !fd.EOF {
+			status = fmt.Sprintf("Bytes %d to %d of %d (%s); more follows: next offset %d.", fd.Offset, fd.Offset+int64(len(fd.Data)), fd.Size, enc, fd.Offset+int64(len(fd.Data)))
+		}
+		return &mcp.CallToolResult{Content: []mcp.Content{&mcp.TextContent{Text: content}, &mcp.TextContent{Text: status}}}, out, nil
+	})
+
+	mcp.AddTool(s, &mcp.Tool{
+		Name: "list_dir",
+		Description: "List a folder on the helpee's PC; no approval needed. One line per entry: D (folder) or F (file), size in bytes, last modified time (RFC 3339), name. " +
+			"Folders come first. At most 2000 entries; truncated is set if there are more.",
+	}, func(ctx context.Context, _ *mcp.CallToolRequest, in listDirIn) (*mcp.CallToolResult, listDirOut, error) {
+		sess, msg := getSession(m, in.Session)
+		if sess == nil {
+			return toolErr[listDirOut](msg)
+		}
+		dl, err := sess.ListDir(ctx, in.Path, in.Note)
+		if err != nil {
+			return toolErr[listDirOut](sessionErr(err))
+		}
+		out := listDirOut{Path: dl.Path, Entries: make([]entryOut, 0, len(dl.Entries)), Truncated: dl.Truncated}
+		var lines []string
+		for _, e := range dl.Entries {
+			out.Entries = append(out.Entries, entryOut{Name: e.Name, Dir: e.Dir, Size: e.Size, Modified: e.Modified})
+			kind := "F"
+			if e.Dir {
+				kind = "D"
+			}
+			lines = append(lines, fmt.Sprintf("%s  %d  %s  %s", kind, e.Size, e.Modified.Format(time.RFC3339), e.Name))
+		}
+		if len(lines) == 0 {
+			lines = append(lines, "(empty)")
+		}
+		if dl.Truncated {
+			lines = append(lines, "(truncated)")
+		}
+		return textResult(strings.Join(lines, "\n")), out, nil
+	})
+
+	mcp.AddTool(s, &mcp.Tool{
+		Name: "write_file",
+		Description: "Create or replace a file on the helpee's PC with content: utf-8 text (default) or base64 for any bytes, at most 2 MiB. " +
+			"The parent folder must exist; the file is replaced in one step. In Supervised mode every write waits for the human supporter's approval. " +
+			"Paths must be absolute local paths such as C:\\Users\\Public\\notes.txt.",
+	}, func(ctx context.Context, _ *mcp.CallToolRequest, in writeFileIn) (*mcp.CallToolResult, writeFileOut, error) {
+		var data []byte
+		switch strings.ToLower(in.Encoding) {
+		case "", "utf-8", "utf8":
+			data = []byte(in.Content)
+		case "base64":
+			b, err := base64.StdEncoding.DecodeString(in.Content)
+			if err != nil {
+				return toolErr[writeFileOut]("content is not valid base64: " + err.Error())
+			}
+			data = b
+		default:
+			return toolErr[writeFileOut](fmt.Sprintf("Unknown encoding %q: use utf-8 or base64.", in.Encoding))
+		}
+		sess, msg := getSession(m, in.Session)
+		if sess == nil {
+			return toolErr[writeFileOut](msg)
+		}
+		// No server-side deadline: an approval dialog can wait for the human.
+		w, err := sess.WriteFile(ctx, in.Path, data, in.Note)
+		if err != nil {
+			return toolErr[writeFileOut](sessionErr(err))
+		}
+		return textResult(fmt.Sprintf("Wrote %d bytes to %s.", w.Bytes, w.Path)), writeFileOut{Path: w.Path, Bytes: w.Bytes}, nil
+	})
+
+	mcp.AddTool(s, &mcp.Tool{
+		Name: "screenshot",
+		Description: "Take a screenshot of the helpee's whole screen (all monitors, scaled so the longer side is at most 1568 px, JPEG); no approval needed. " +
+			"It works only while the helpee has screen view on, which is off by default: if it is off, ask with request_screen_view.",
+	}, func(ctx context.Context, _ *mcp.CallToolRequest, in sessionIn) (*mcp.CallToolResult, any, error) {
+		sess, msg := getSession(m, in.Session)
+		if sess == nil {
+			return toolErr[any](msg)
+		}
+		img, err := sess.Screenshot(ctx, in.Note)
+		if err != nil {
+			return toolErr[any](sessionErr(err))
+		}
+		return &mcp.CallToolResult{Content: []mcp.Content{
+			&mcp.ImageContent{Data: img.Data, MIMEType: img.MIME},
+			&mcp.TextContent{Text: fmt.Sprintf("%d×%d screenshot", img.Width, img.Height)},
+		}}, nil, nil
+	})
+
+	mcp.AddTool(s, &mcp.Tool{
+		Name: "system_info",
+		Description: "Get an overview of the helpee's PC as one JSON object: Windows version, hardware, memory, disks, network, devices with problems, Defender and more; no approval needed. " +
+			"It takes a few seconds; a section that could not be read is null and named under errors.",
+	}, func(ctx context.Context, _ *mcp.CallToolRequest, in sessionIn) (*mcp.CallToolResult, map[string]any, error) {
+		// An error result still carries an object: a nil map would be null,
+		// which the output schema refuses.
+		fail := func(msg string) (*mcp.CallToolResult, map[string]any, error) {
+			res, _, _ := toolErr[any](msg)
+			return res, map[string]any{}, nil
+		}
+		sess, msg := getSession(m, in.Session)
+		if sess == nil {
+			return fail(msg)
+		}
+		info, err := sess.SystemInfo(ctx, in.Note)
+		if err != nil {
+			return fail(sessionErr(err))
+		}
+		var out map[string]any
+		if err := json.Unmarshal(info, &out); err != nil || out == nil {
+			return fail("The helper sent system information that is not a JSON object.")
+		}
+		return textResult(string(info)), out, nil
+	})
+
+	mcp.AddTool(s, &mcp.Tool{
+		Name: "request_screen_view",
+		Description: "Ask the helpee to switch screen view on, so that screenshot works. The helpee sees the request with your note and answers Allow or Deny; " +
+			"this waits for the answer. screen_view says whether screen view is now on. The helpee can switch it off again at any time.",
+	}, func(ctx context.Context, _ *mcp.CallToolRequest, in sessionIn) (*mcp.CallToolResult, screenViewOut, error) {
+		sess, msg := getSession(m, in.Session)
+		if sess == nil {
+			return toolErr[screenViewOut](msg)
+		}
+		on, err := sess.AskScreenView(ctx, in.Note)
+		if err != nil {
+			return toolErr[screenViewOut](sessionErr(err))
+		}
+		text := "The helpee did not allow screen view."
+		if on {
+			text = "Screen view is on: you can take screenshots."
+		}
+		return textResult(text), screenViewOut{ScreenView: on}, nil
 	})
 
 	mcp.AddTool(s, &mcp.Tool{
@@ -191,12 +478,12 @@ func New(m *supporter.Manager) *mcp.Server {
 		Description: "End a session and disconnect from the helpee's PC.",
 	}, func(ctx context.Context, _ *mcp.CallToolRequest, in endIn) (*mcp.CallToolResult, endOut, error) {
 		if err := m.End(ctx, in.Session); err != nil {
-			if isUnknown(err) {
+			if errors.Is(err, supporter.ErrUnknownSession) {
 				return toolErr[endOut](unknown(in.Session))
 			}
-			return toolErr[endOut](err.Error())
+			return toolErr[endOut](sessionErr(err))
 		}
-		return &mcp.CallToolResult{Content: []mcp.Content{&mcp.TextContent{Text: "Session " + in.Session + " ended."}}}, endOut{}, nil
+		return textResult("Session " + in.Session + " ended."), endOut{}, nil
 	})
 
 	return s

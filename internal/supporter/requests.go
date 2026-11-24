@@ -1,0 +1,247 @@
+package supporter
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"strconv"
+	"time"
+
+	"github.com/tomtomat0/newhelp/internal/proto"
+	"github.com/tomtomat0/newhelp/internal/secure"
+)
+
+// Ops in the audit log.
+const (
+	opRun           = "run"
+	opReadFile      = "read_file"
+	opListDir       = "list_dir"
+	opWriteFile     = "write_file"
+	opScreenshot    = "screenshot"
+	opSystemInfo    = "system_info"
+	opAskScreenView = "ask_screen_view"
+)
+
+// Run runs script on the helpee's PC. If the helper asks for approval, the
+// supporter is asked once; ErrApprovalDeclined if they decline. note says in
+// plain words what the script is for; the helpee's activity list shows it.
+// Requests on one session are serialised. Every request returns
+// ErrSessionEnded if the session ends first, and an error carrying the
+// helper's message if the helper reports one.
+func (s *Session) Run(ctx context.Context, script string, timeout time.Duration, note string) (proto.Result, error) {
+	run := proto.Run{Script: script, TimeoutSec: timeoutSec(timeout), Note: note}
+	rec := auditRecord{Op: opRun, Script: script}
+	res, err := exchange[proto.Result](ctx, s, request{
+		typ: proto.TRun, body: run, reply: proto.TResult,
+		approval: func() Approval { return Approval{Action: ActionRun, Body: script, Note: note} },
+		approved: func() any {
+			run.ApprovedSHA256 = proto.ScriptHash(script)
+			return run
+		},
+	}, &rec)
+	if err == nil {
+		rec.ExitCode, rec.TimedOut = &res.ExitCode, res.TimedOut
+	}
+	s.audit(rec, err)
+	return res, err
+}
+
+// ReadFile returns up to maxBytes of the file at path on the helpee's PC,
+// starting at offset; maxBytes 0 means as much as the helper sends at once.
+func (s *Session) ReadFile(ctx context.Context, path string, offset int64, maxBytes int, note string) (proto.FileData, error) {
+	rec := auditRecord{Op: opReadFile, Path: path}
+	fd, err := exchange[proto.FileData](ctx, s, request{
+		typ: proto.TReadFile, body: proto.ReadFile{Path: path, Offset: offset, MaxBytes: maxBytes, Note: note}, reply: proto.TFileData,
+	}, &rec)
+	if err == nil {
+		rec.Bytes = new(int64(len(fd.Data)))
+	}
+	s.audit(rec, err)
+	return fd, err
+}
+
+// ListDir lists the folder at path on the helpee's PC.
+func (s *Session) ListDir(ctx context.Context, path, note string) (proto.DirList, error) {
+	rec := auditRecord{Op: opListDir, Path: path}
+	dl, err := exchange[proto.DirList](ctx, s, request{
+		typ: proto.TListDir, body: proto.ListDir{Path: path, Note: note}, reply: proto.TDirList,
+	}, &rec)
+	s.audit(rec, err)
+	return dl, err
+}
+
+// WriteFile replaces the file at path on the helpee's PC with data. In
+// Supervised mode the supporter is asked first; ErrApprovalDeclined if they
+// decline.
+func (s *Session) WriteFile(ctx context.Context, path string, data []byte, note string) (proto.Written, error) {
+	w := proto.WriteFile{Path: path, Data: data, Note: note}
+	rec := auditRecord{Op: opWriteFile, Path: path, Bytes: new(int64(len(data)))}
+	written, err := exchange[proto.Written](ctx, s, request{
+		typ: proto.TWriteFile, body: w, reply: proto.TWritten,
+		approval: func() Approval {
+			return Approval{Action: ActionWrite, Body: writeApprovalBody(path, data), Note: note}
+		},
+		approved: func() any {
+			// The helper binds the approval to the path exactly as sent.
+			w.ApprovedSHA256 = proto.WriteHash(path, data)
+			return w
+		},
+	}, &rec)
+	s.audit(rec, err)
+	return written, err
+}
+
+// Screenshot returns a picture of the helpee's screen, or ErrScreenViewOff
+// if the helpee has screen view off.
+func (s *Session) Screenshot(ctx context.Context, note string) (proto.Image, error) {
+	rec := auditRecord{Op: opScreenshot}
+	img, err := exchange[proto.Image](ctx, s, request{
+		typ: proto.TScreenshot, body: proto.Screenshot{Note: note}, reply: proto.TImage,
+	}, &rec)
+	if err == nil {
+		rec.Bytes = new(int64(len(img.Data)))
+	}
+	s.audit(rec, err)
+	return img, err
+}
+
+// SystemInfo returns the helper's JSON object describing the helpee's PC.
+func (s *Session) SystemInfo(ctx context.Context, note string) (json.RawMessage, error) {
+	rec := auditRecord{Op: opSystemInfo}
+	info, err := exchange[proto.SysInfo](ctx, s, request{
+		typ: proto.TSystemInfo, body: proto.SystemInfo{Note: note}, reply: proto.TSysInfo,
+	}, &rec)
+	if err == nil {
+		rec.Bytes = new(int64(len(info.Info)))
+	}
+	s.audit(rec, err)
+	return info.Info, err
+}
+
+// AskScreenView asks the helpee to switch screen view on and reports whether
+// it is on. It waits for the helpee's answer.
+func (s *Session) AskScreenView(ctx context.Context, note string) (bool, error) {
+	rec := auditRecord{Op: opAskScreenView}
+	sv, err := exchange[proto.ScreenView](ctx, s, request{
+		typ: proto.TAskScreenView, body: proto.AskScreenView{Note: note}, reply: proto.TScreenView,
+	}, &rec)
+	s.audit(rec, err)
+	return sv.On, err
+}
+
+// request describes one request to the helper.
+type request struct {
+	typ   string // message type
+	body  any
+	reply string // the message type of a successful reply
+	// approval, if set, is what the supporter is asked when the helper
+	// replies approval_required (Reason, SessionID and Computer are filled
+	// in); approved then gives the body to send again. A request without
+	// approval must not need one.
+	approval func() Approval
+	approved func() any
+}
+
+// exchange sends r and decodes the reply as a T. It takes the session's busy
+// token for the whole exchange, including the supporter's approval; it
+// records the approval in rec.
+func exchange[T any](ctx context.Context, s *Session, r request, rec *auditRecord) (T, error) {
+	var out T
+	select {
+	case s.busy <- struct{}{}:
+	case <-s.done:
+		return out, s.endedErr()
+	case <-ctx.Done():
+		return out, ctx.Err()
+	}
+	release := func() { <-s.busy }
+	defer func() { release() }() // request may replace release
+
+	rec.Approval = approvalNotNeeded
+	env, err := s.request(ctx, r.typ, r.body, &release)
+	if err != nil {
+		return out, err
+	}
+	if env.Type == proto.TApprovalRequired && r.approval != nil {
+		var ar proto.ApprovalRequired
+		json.Unmarshal(env.Body, &ar)
+		a := r.approval()
+		a.SessionID, a.Computer, a.Reason = s.id, s.hello.Computer, ar.Reason
+		ok := false
+		if ap := s.c.Approver; ap != nil {
+			ok, err = ap.Approve(ctx, a)
+			ok = ok && err == nil
+		}
+		if !ok {
+			rec.Approval = approvalDeclined
+			return out, ErrApprovalDeclined
+		}
+		rec.Approval = approvalGiven
+		if err := ctx.Err(); err != nil {
+			// The approval came after the call was cancelled: don't send it.
+			return out, err
+		}
+		if env, err = s.request(ctx, r.typ, r.approved(), &release); err != nil {
+			return out, err
+		}
+	}
+	switch env.Type {
+	case r.reply:
+		if err := json.Unmarshal(env.Body, &out); err != nil {
+			return out, fmt.Errorf("invalid %s: %w", r.reply, err)
+		}
+		return out, nil
+	case proto.TError:
+		msg := errorMessage(env)
+		if msg == proto.ErrScreenViewOff {
+			return out, ErrScreenViewOff
+		}
+		return out, fmt.Errorf("helper: %s", msg)
+	default:
+		return out, fmt.Errorf("unexpected %q answer to %s", env.Type, r.typ)
+	}
+}
+
+// request sends body as a typ message under a new ID and waits for its reply.
+// If ctx ends first, the helper is still working on the request, so the next
+// one must not start before its reply arrives: *release is replaced so the
+// busy token is handed back only then. A message too large for the channel is
+// an error for this request only.
+func (s *Session) request(ctx context.Context, typ string, body any, release *func()) (proto.Envelope, error) {
+	if s.ended() {
+		return proto.Envelope{}, s.endedErr()
+	}
+	s.mu.Lock()
+	s.nextID++
+	id := "r" + strconv.Itoa(s.nextID)
+	s.mu.Unlock()
+	reply := s.wait(id)
+	if err := s.send(typ, id, body); err != nil {
+		if errors.Is(err, secure.ErrTooLarge) {
+			s.mu.Lock()
+			delete(s.waiters, id)
+			s.mu.Unlock()
+			return proto.Envelope{}, fmt.Errorf("%s request too large to send (a message carries at most %d bytes)", typ, secure.MaxPlaintext)
+		}
+		s.shutdown("connection lost")
+		return proto.Envelope{}, s.endedErr()
+	}
+	select {
+	case env := <-reply:
+		return env, nil
+	case <-s.done:
+		return proto.Envelope{}, s.endedErr()
+	case <-ctx.Done():
+		free := *release
+		*release = func() {}
+		go func() {
+			select {
+			case <-reply:
+			case <-s.done:
+			}
+			free()
+		}()
+		return proto.Envelope{}, ctx.Err()
+	}
+}

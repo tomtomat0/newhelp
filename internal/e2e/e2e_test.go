@@ -61,7 +61,7 @@ func (allowUI) AskScreenView(context.Context, string) bool        { return false
 type supervised struct{}
 
 func (supervised) ChooseMode(context.Context) (proto.Mode, error) { return proto.ModeSupervised, nil }
-func (supervised) Approve(context.Context, string, string, string, string) (bool, error) {
+func (supervised) Approve(context.Context, supporter.Approval) (bool, error) {
 	return false, nil
 }
 
@@ -218,7 +218,7 @@ func TestE2EHappyPath(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	res, err := s.Run(ctx5(t), "Get-Date", 10*time.Second)
+	res, err := s.Run(ctx5(t), "Get-Date", 10*time.Second, "")
 	if err != nil {
 		t.Fatalf("Run: %v", err)
 	}
@@ -256,7 +256,7 @@ func TestE2EWrongCode(t *testing.T) {
 		t.Fatalf("Connect with the new code: %v", err)
 	}
 	s, _ := m.Get(id)
-	if res, err := s.Run(ctx5(t), "Get-Date", 0); err != nil || res.Stdout != "echo: Get-Date" {
+	if res, err := s.Run(ctx5(t), "Get-Date", 0, ""); err != nil || res.Stdout != "echo: Get-Date" {
 		t.Fatalf("Run = %+v, %v", res, err)
 	}
 }
@@ -274,7 +274,7 @@ func TestE2EHelperGoneMidCommand(t *testing.T) {
 
 	errc := make(chan error, 1)
 	go func() {
-		_, err := s.Run(context.Background(), "Start-Sleep 600", 0)
+		_, err := s.Run(context.Background(), "Start-Sleep 600", 0, "")
 		errc <- err
 	}()
 	<-exec.started
@@ -299,7 +299,7 @@ func TestE2ERelayCannotRead(t *testing.T) {
 		t.Fatalf("Connect: %v", err)
 	}
 	s, _ := m.Get(id)
-	res, err := s.Run(ctx5(t), script, 0)
+	res, err := s.Run(ctx5(t), script, 0, "")
 	if err != nil {
 		t.Fatalf("Run: %v", err)
 	}
@@ -409,7 +409,7 @@ func TestE2ESilentNetworkDrop(t *testing.T) {
 
 	errc := make(chan error, 1)
 	go func() {
-		_, err := s.Run(context.Background(), "Start-Sleep 600", 0)
+		_, err := s.Run(context.Background(), "Start-Sleep 600", 0, "")
 		errc <- err
 	}()
 	<-exec.started
@@ -496,7 +496,7 @@ func TestE2ELargeEscapedOutput(t *testing.T) {
 	}
 	s, _ := m.Get(id)
 	for range 2 {
-		res, err := s.Run(ctx5(t), "Get-Big", 0)
+		res, err := s.Run(ctx5(t), "Get-Big", 0, "")
 		if err != nil {
 			t.Fatalf("Run: %v", err)
 		}
@@ -522,14 +522,14 @@ func TestE2ESlowUploadIsNotDead(t *testing.T) {
 	s, _ := m.Get(id)
 	ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
 	defer cancel()
-	res, err := s.Run(ctx, "Get-Big", 0)
+	res, err := s.Run(ctx, "Get-Big", 0, "")
 	if err != nil {
 		t.Fatalf("Run: %v", err)
 	}
 	if len(res.Stdout) != 1<<20 {
 		t.Fatalf("got %d bytes of output", len(res.Stdout))
 	}
-	if res, err := s.Run(ctx, "Get-Big", 0); err != nil || len(res.Stdout) != 1<<20 {
+	if res, err := s.Run(ctx, "Get-Big", 0, ""); err != nil || len(res.Stdout) != 1<<20 {
 		t.Fatalf("second Run: %d bytes, %v", len(res.Stdout), err)
 	}
 }
