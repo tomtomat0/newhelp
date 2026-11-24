@@ -137,7 +137,7 @@ func Serve(ctx context.Context, ch Chan, supporter string, d Deps) error {
 	if d.After == nil {
 		d.After = time.After
 	}
-	s := &session{ch: ch, d: d, sendCtx: context.WithoutCancel(ctx)}
+	s := &session{ch: ch, d: d, supporter: supporter, sendCtx: context.WithoutCancel(ctx)}
 
 	// One long-lived reader: cancelling a Recv kills a secure channel, so it
 	// is only cancelled when Serve is done with the channel.
@@ -204,9 +204,10 @@ type outcome struct {
 }
 
 type session struct {
-	ch      Chan
-	d       Deps
-	sendCtx context.Context // not cancelled with Serve's ctx, so end can still be sent
+	ch        Chan
+	d         Deps
+	supporter string
+	sendCtx   context.Context // not cancelled with Serve's ctx, so end can still be sent
 }
 
 func (s *session) send(typ, id string, body any) error {
@@ -534,9 +535,27 @@ func (s *session) handleWriteFile(ctx context.Context, mode proto.Mode, id strin
 	return outcome{proto.TWritten, id, written}
 }
 
-// handleScreenshot answers a screenshot request.
+// handleScreenshot answers a screenshot request. It needs no approval in
+// either mode, only screen view, which the helpee alone switches on. Screen
+// view is checked again once the picture is taken, so one the helpee
+// switched off meanwhile is dropped; the activity is logged only when a
+// picture is sent.
 func (s *session) handleScreenshot(ctx context.Context, mode proto.Mode, id string, r proto.Screenshot) outcome {
-	return notSupported(id)
+	if !s.d.UI.ScreenViewOn() {
+		return errorOutcome(id, proto.ErrScreenViewOff)
+	}
+	if s.d.Capture == nil {
+		return errorOutcome(id, "screen capture is not available")
+	}
+	img, err := s.d.Capture(ctx)
+	if err != nil {
+		return errorOutcome(id, "screen could not be captured: "+err.Error())
+	}
+	if !s.d.UI.ScreenViewOn() {
+		return errorOutcome(id, proto.ErrScreenViewOff)
+	}
+	s.d.UI.Activity(ActScreenshot, noteOr(r.Note, ""))
+	return outcome{proto.TImage, id, img}
 }
 
 // handleSystemInfo answers a system_info request.
@@ -544,9 +563,17 @@ func (s *session) handleSystemInfo(ctx context.Context, mode proto.Mode, id stri
 	return notSupported(id)
 }
 
-// handleAskScreenView answers an ask_screen_view request.
+// handleAskScreenView answers an ask_screen_view request with whether
+// screen view is on. It needs no approval in either mode: the helpee is
+// asked, unless screen view is already on, in which case it is answered
+// at once and nothing is logged.
 func (s *session) handleAskScreenView(ctx context.Context, mode proto.Mode, id string, r proto.AskScreenView) outcome {
-	return notSupported(id)
+	if s.d.UI.ScreenViewOn() {
+		return outcome{proto.TScreenView, id, proto.ScreenView{On: true}}
+	}
+	s.d.UI.Activity(ActScreenViewAsked, noteOr(r.Note, ""))
+	on := s.d.UI.AskScreenView(ctx, s.supporter)
+	return outcome{proto.TScreenView, id, proto.ScreenView{On: on}}
 }
 
 // handleRun enforces the mode and executes r if allowed.

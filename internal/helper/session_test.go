@@ -105,11 +105,18 @@ type fakeUI struct {
 	asking  chan struct{}
 	askDone chan bool
 
-	mu        sync.Mutex
-	askedBy   string
-	askedMode proto.Mode
-	acts      []activity
-	ended     []string
+	mu           sync.Mutex
+	askedBy      string
+	askedMode    proto.Mode
+	acts         []activity
+	ended        []string
+	screenOn     bool     // screen view is on
+	screenAnswer bool     // AskScreenView switches it on
+	screenAsks   []string // supporters AskScreenView was called with
+	// screenHold makes AskScreenView signal on screenAsking and wait for
+	// its ctx to end.
+	screenHold   bool
+	screenAsking chan struct{}
 }
 
 func (u *fakeUI) AskAllow(ctx context.Context, supporter string, mode proto.Mode) bool {
@@ -126,8 +133,42 @@ func (u *fakeUI) AskAllow(ctx context.Context, supporter string, mode proto.Mode
 	return allow
 }
 
-func (u *fakeUI) ScreenViewOn() bool                         { return false }
-func (u *fakeUI) AskScreenView(context.Context, string) bool { return false }
+func (u *fakeUI) ScreenViewOn() bool {
+	u.mu.Lock()
+	defer u.mu.Unlock()
+	return u.screenOn
+}
+
+// AskScreenView records who asked. With screenHold it signals on
+// screenAsking and waits for ctx to end; otherwise it switches screen view
+// on if screenAnswer is set.
+func (u *fakeUI) AskScreenView(ctx context.Context, supporter string) bool {
+	u.mu.Lock()
+	u.screenAsks = append(u.screenAsks, supporter)
+	if u.screenAnswer {
+		u.screenOn = true
+	}
+	on, hold, asking := u.screenOn, u.screenHold, u.screenAsking
+	u.mu.Unlock()
+	if hold {
+		asking <- struct{}{}
+		<-ctx.Done()
+		return false
+	}
+	return on
+}
+
+func (u *fakeUI) setScreen(on, answer bool) {
+	u.mu.Lock()
+	defer u.mu.Unlock()
+	u.screenOn, u.screenAnswer = on, answer
+}
+
+func (u *fakeUI) ScreenAsks() []string {
+	u.mu.Lock()
+	defer u.mu.Unlock()
+	return append([]string(nil), u.screenAsks...)
+}
 
 func (u *fakeUI) Activity(kind ActivityKind, detail string) {
 	u.mu.Lock()
@@ -203,6 +244,33 @@ func (c *fakeClock) Advance(d time.Duration) {
 	c.waiters = kept
 }
 
+// fakeCapture stands in for Deps.Capture. during, if set, runs inside
+// each call, as if the helpee did something while the screen was read.
+type fakeCapture struct {
+	mu     sync.Mutex
+	calls  int
+	img    proto.Image
+	err    error
+	during func()
+}
+
+func (f *fakeCapture) Capture(ctx context.Context) (proto.Image, error) {
+	f.mu.Lock()
+	f.calls++
+	during, img, err := f.during, f.img, f.err
+	f.mu.Unlock()
+	if during != nil {
+		during()
+	}
+	return img, err
+}
+
+func (f *fakeCapture) Calls() int {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	return f.calls
+}
+
 type harness struct {
 	t      *testing.T
 	peer   transport.MsgConn
@@ -211,6 +279,7 @@ type harness struct {
 	ui     *fakeUI
 	exec   *fakeExec
 	cls    *fakeClassifier
+	capt   *fakeCapture
 	clock  *fakeClock
 }
 
@@ -219,6 +288,12 @@ var testInfo = proto.Hello{Computer: "PC-OMA", User: "oma", OSVersion: "Windows 
 // newHarness starts Serve with fakes; it does not send anything yet.
 func newHarness(t *testing.T, allow bool) *harness {
 	t.Helper()
+	return newHarnessDeps(t, allow, nil)
+}
+
+// newHarnessDeps is newHarness with a chance to change the Deps Serve gets.
+func newHarnessDeps(t *testing.T, allow bool, edit func(*Deps)) *harness {
+	t.Helper()
 	a, b := transport.Pipe()
 	ctx, cancel := context.WithCancel(context.Background())
 	h := &harness{
@@ -226,6 +301,7 @@ func newHarness(t *testing.T, allow bool) *harness {
 		ui:    &fakeUI{allow: allow},
 		exec:  &fakeExec{stdout: "fake output"},
 		cls:   &fakeClassifier{ok: true},
+		capt:  &fakeCapture{},
 		clock: newFakeClock(),
 	}
 	t.Cleanup(func() {
@@ -238,7 +314,10 @@ func newHarness(t *testing.T, allow bool) *harness {
 			t.Error("Serve did not return")
 		}
 	})
-	d := Deps{Exec: h.exec, Classify: h.cls, UI: h.ui, Info: testInfo, Now: h.clock.Now, After: h.clock.After}
+	d := Deps{Exec: h.exec, Classify: h.cls, UI: h.ui, Info: testInfo, Capture: h.capt.Capture, Now: h.clock.Now, After: h.clock.After}
+	if edit != nil {
+		edit(&d)
+	}
 	go func() { h.done <- Serve(ctx, pipeChan{a}, "Tom", d) }()
 	return h
 }
@@ -246,7 +325,13 @@ func newHarness(t *testing.T, allow bool) *harness {
 // started returns a harness whose session is running in mode (hello received).
 func started(t *testing.T, mode proto.Mode) *harness {
 	t.Helper()
-	h := newHarness(t, true)
+	return startedDeps(t, mode, nil)
+}
+
+// startedDeps is started with a chance to change the Deps Serve gets.
+func startedDeps(t *testing.T, mode proto.Mode, edit func(*Deps)) *harness {
+	t.Helper()
+	h := newHarnessDeps(t, true, edit)
 	h.send(proto.TStart, "", proto.Start{Mode: mode})
 	env := h.recv()
 	if env.Type != proto.THello {
@@ -996,13 +1081,13 @@ func TestDispatchBusy(t *testing.T) {
 }
 
 // TestNewRequestsDispatched: each new request type reaches its handler and
-// is answered with its ID; the stubs say "not supported" until Tasks 3-4
-// fill them in. The file tools have their own tests.
+// is answered with its ID; the stub says "not supported" until Task 4
+// fills it in. The other tools have their own tests.
 func TestNewRequestsDispatched(t *testing.T) {
 	h := started(t, proto.ModeAuto)
 	for _, req := range newRequests {
 		switch req.typ {
-		case proto.TReadFile, proto.TListDir, proto.TWriteFile:
+		case proto.TReadFile, proto.TListDir, proto.TWriteFile, proto.TScreenshot, proto.TAskScreenView:
 			continue
 		}
 		h.send(req.typ, "x-"+req.typ, req.body)
@@ -1029,8 +1114,8 @@ func TestRequestWithoutBody(t *testing.T) {
 	var e proto.Error
 	h.sendRaw([]byte(`{"type":"screenshot","id":"s1"}`))
 	h.recvType(proto.TError, "s1", &e)
-	if e.Message != "not supported" {
-		t.Fatalf("screenshot: error = %q, want not supported", e.Message)
+	if e.Message != proto.ErrScreenViewOff {
+		t.Fatalf("screenshot: error = %q, want %q", e.Message, proto.ErrScreenViewOff)
 	}
 	h.sendRaw([]byte(`{"type":"list_dir","id":"l1"}`))
 	h.recvType(proto.TError, "l1", &e)
@@ -1116,4 +1201,172 @@ func TestServeCloseWhileAskingIsNotDenied(t *testing.T) {
 		t.Fatal("Serve did not return")
 	}
 	h.noMessage()
+}
+
+// hasAct reports whether the helpee's activity list has an entry of kind.
+func hasAct(h *harness, kind ActivityKind) bool {
+	for _, a := range h.ui.Acts() {
+		if a.kind == kind {
+			return true
+		}
+	}
+	return false
+}
+
+var testImage = proto.Image{MIME: "image/jpeg", Data: []byte{0xff, 0xd8, 1, 2}, Width: 2, Height: 1}
+
+// TestScreenshot: with screen view on, a screenshot needs no approval in
+// either mode; the picture is sent and the note logged.
+func TestScreenshot(t *testing.T) {
+	for _, mode := range []proto.Mode{proto.ModeSupervised, proto.ModeAuto} {
+		h := started(t, mode)
+		h.ui.setScreen(true, false)
+		h.capt.img = testImage
+		h.send(proto.TScreenshot, "s1", proto.Screenshot{Note: "Looking at the error"})
+		var im proto.Image
+		h.recvType(proto.TImage, "s1", &im)
+		if im.MIME != testImage.MIME || string(im.Data) != string(testImage.Data) || im.Width != 2 || im.Height != 1 {
+			t.Fatalf("%s: image = %+v", mode, im)
+		}
+		if got := lastAct(t, h); got != (activity{ActScreenshot, "Looking at the error"}) {
+			t.Fatalf("%s: activity = %+v", mode, got)
+		}
+		h.send(proto.TScreenshot, "s2", proto.Screenshot{})
+		h.recvType(proto.TImage, "s2", nil)
+		if got := lastAct(t, h); got != (activity{ActScreenshot, ""}) {
+			t.Fatalf("%s: activity = %+v", mode, got)
+		}
+		if h.cls.Calls() != 0 || h.capt.Calls() != 2 {
+			t.Fatalf("%s: classifier calls %d, capture calls %d", mode, h.cls.Calls(), h.capt.Calls())
+		}
+	}
+}
+
+func TestScreenshotOff(t *testing.T) {
+	for _, mode := range []proto.Mode{proto.ModeSupervised, proto.ModeAuto} {
+		h := started(t, mode)
+		h.capt.img = testImage
+		h.send(proto.TScreenshot, "s1", proto.Screenshot{Note: "peek"})
+		var e proto.Error
+		h.recvType(proto.TError, "s1", &e)
+		if e.Message != proto.ErrScreenViewOff {
+			t.Fatalf("%s: error = %q", mode, e.Message)
+		}
+		if h.capt.Calls() != 0 {
+			t.Fatalf("%s: Capture called while screen view is off", mode)
+		}
+		if hasAct(h, ActScreenshot) {
+			t.Fatalf("%s: screenshot logged without a picture", mode)
+		}
+	}
+}
+
+// TestScreenshotOffAfterToggle: the helpee switches screen view off while
+// the screen is being read; the picture is dropped.
+func TestScreenshotOffAfterToggle(t *testing.T) {
+	h := started(t, proto.ModeAuto)
+	h.ui.setScreen(true, false)
+	h.capt.img = testImage
+	h.capt.during = func() { h.ui.setScreen(false, false) }
+	h.send(proto.TScreenshot, "s1", proto.Screenshot{})
+	var e proto.Error
+	h.recvType(proto.TError, "s1", &e)
+	if e.Message != proto.ErrScreenViewOff {
+		t.Fatalf("error = %q", e.Message)
+	}
+	if h.capt.Calls() != 1 || hasAct(h, ActScreenshot) {
+		t.Fatalf("capture calls %d, acts %+v", h.capt.Calls(), h.ui.Acts())
+	}
+}
+
+func TestScreenshotCaptureError(t *testing.T) {
+	h := started(t, proto.ModeAuto)
+	h.ui.setScreen(true, false)
+	h.capt.err = errors.New("the desktop could not be read")
+	h.send(proto.TScreenshot, "s1", proto.Screenshot{})
+	var e proto.Error
+	h.recvType(proto.TError, "s1", &e)
+	if e.Message != "screen could not be captured: the desktop could not be read" {
+		t.Fatalf("error = %q", e.Message)
+	}
+	if hasAct(h, ActScreenshot) {
+		t.Fatal("screenshot logged without a picture")
+	}
+	h.run("ok", "Get-Date", 0, "")
+	h.recvType(proto.TResult, "ok", nil)
+}
+
+func TestScreenshotNoCapture(t *testing.T) {
+	h := startedDeps(t, proto.ModeAuto, func(d *Deps) { d.Capture = nil })
+	h.ui.setScreen(true, false)
+	h.send(proto.TScreenshot, "s1", proto.Screenshot{})
+	var e proto.Error
+	h.recvType(proto.TError, "s1", &e)
+	if e.Message != "screen capture is not available" {
+		t.Fatalf("error = %q", e.Message)
+	}
+}
+
+func TestAskScreenView(t *testing.T) {
+	h := started(t, proto.ModeSupervised)
+
+	// Refused: off, and the question is logged.
+	h.send(proto.TAskScreenView, "a1", proto.AskScreenView{Note: "To see the error"})
+	var sv proto.ScreenView
+	h.recvType(proto.TScreenView, "a1", &sv)
+	if sv.On {
+		t.Fatal("on after the helpee said no")
+	}
+	if got := lastAct(t, h); got != (activity{ActScreenViewAsked, "To see the error"}) {
+		t.Fatalf("activity = %+v", got)
+	}
+
+	// Allowed.
+	h.ui.setScreen(false, true)
+	h.send(proto.TAskScreenView, "a2", proto.AskScreenView{})
+	h.recvType(proto.TScreenView, "a2", &sv)
+	if !sv.On {
+		t.Fatal("off after the helpee allowed")
+	}
+	if got := lastAct(t, h); got != (activity{ActScreenViewAsked, ""}) {
+		t.Fatalf("activity = %+v", got)
+	}
+	if asks := h.ui.ScreenAsks(); len(asks) != 2 || asks[0] != "Tom" || asks[1] != "Tom" {
+		t.Fatalf("asked with %q", asks)
+	}
+
+	// Already on: answered without asking or logging.
+	acts := len(h.ui.Acts())
+	h.send(proto.TAskScreenView, "a3", proto.AskScreenView{Note: "again"})
+	h.recvType(proto.TScreenView, "a3", &sv)
+	if !sv.On || len(h.ui.ScreenAsks()) != 2 || len(h.ui.Acts()) != acts {
+		t.Fatalf("on %v, asks %q, acts %+v", sv.On, h.ui.ScreenAsks(), h.ui.Acts())
+	}
+	if h.cls.Calls() != 0 {
+		t.Fatal("ask_screen_view went through the script classifier")
+	}
+
+	// Screenshots now work.
+	h.capt.img = testImage
+	h.send(proto.TScreenshot, "s1", proto.Screenshot{})
+	h.recvType(proto.TImage, "s1", nil)
+}
+
+// TestAskScreenViewClosedByEnd: when the supporter ends the session while
+// the helpee is being asked, the question is closed and Serve returns.
+func TestAskScreenViewClosedByEnd(t *testing.T) {
+	h := started(t, proto.ModeAuto)
+	h.ui.mu.Lock()
+	h.ui.screenHold, h.ui.screenAsking = true, make(chan struct{}, 1)
+	h.ui.mu.Unlock()
+	h.send(proto.TAskScreenView, "a1", proto.AskScreenView{})
+	select {
+	case <-h.ui.screenAsking:
+	case <-time.After(2 * time.Second):
+		t.Fatal("the helpee was not asked")
+	}
+	h.send(proto.TEnd, "", proto.End{})
+	if err := h.wait(); err != nil {
+		t.Fatalf("Serve = %v", err)
+	}
 }
