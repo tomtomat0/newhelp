@@ -11,6 +11,19 @@ MCP) then runs PowerShell on the helpee's PC. Three programs:
 
 Build everything into `bin\` with `scripts\build.ps1` (see "Building" below).
 
+## Quick start (test on your network)
+
+Double-click `run.cmd` (or run `.\scripts\start-local.ps1`). It builds
+everything with this PC's LAN address baked into `helper.exe`, creates a
+supporter account in `local\`, runs `supporter init`, prints the next steps,
+and then runs the relay in that window (Ctrl+C stops it). Options:
+`-Port 9000`, `-Name Tom` (the name helpees see), `-SkipBuild`.
+
+Then copy `bin\helper.exe` to a PC on the same network and run it, and either
+register the supporter with Claude Code (the command is printed) or use
+`bin\supporter.exe shell 12345678`. Allow `relay.exe` when the Windows
+firewall asks.
+
 ## Owner: run the relay
 
 ```powershell
