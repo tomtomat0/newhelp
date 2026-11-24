@@ -13,6 +13,7 @@ func TestPrintable(t *testing.T) {
 		"\u202d1\u202e2":             "12",
 		"\u20663\u20674\u2068\u2069": "34",
 		"l\u200er\u200fm":            "lrm",
+		"ar\u061cab":                 "arab",               // Arabic letter mark
 		"\u200b\u2065\u2070":         "\u200b\u2065\u2070", // not bidi controls: kept
 	} {
 		if got := printable(in); got != want {

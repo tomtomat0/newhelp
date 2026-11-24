@@ -294,11 +294,19 @@ func (s *session) askAllow(ctx context.Context, msgs <-chan inbound, supporter s
 	for {
 		select {
 		case allowed := <-answer:
+			if ctx.Err() != nil {
+				// AskAllow's ctx is a child of ctx, so it may have returned
+				// false because the helper is closing: that is no refusal.
+				s.send(proto.TEnd, "", proto.End{Reason: reasonClosed})
+				return false, ctx.Err()
+			}
 			return allowed, nil
 
 		case <-ctx.Done():
+			// Close the question first, so a slow send can't keep it open.
+			cancel()
 			s.send(proto.TEnd, "", proto.End{Reason: reasonClosed})
-			stop()
+			<-answer
 			return false, ctx.Err()
 
 		case in := <-msgs:
@@ -382,8 +390,8 @@ func (s *session) loop(ctx context.Context, msgs <-chan inbound, mode proto.Mode
 				env = proto.Envelope{Type: "malformed"}
 			}
 			var reply error
-			switch env.Type {
-			case proto.TEnd:
+			switch {
+			case env.Type == proto.TEnd:
 				var e proto.End
 				json.Unmarshal(env.Body, &e)
 				reason := e.Reason
@@ -392,8 +400,7 @@ func (s *session) loop(ctx context.Context, msgs <-chan inbound, mode proto.Mode
 				}
 				finish(reason, false)
 				return nil
-			case proto.TRun, proto.TReadFile, proto.TListDir, proto.TWriteFile,
-				proto.TScreenshot, proto.TSystemInfo, proto.TAskScreenView:
+			case requestHandlers[env.Type] != nil:
 				idleEnd = s.d.Now().Add(IdleTimeout)
 				if busy {
 					reply = s.reply(proto.TError, env.ID, proto.Error{Message: "busy"})
@@ -419,48 +426,50 @@ func (s *session) lost(finish func(string, bool) error, err error) error {
 	return fmt.Errorf("helper: connection lost: %w", err)
 }
 
-// handle decodes one request and passes it to the handler for its type. It
-// runs on the session's single worker goroutine; Serve makes no other UI
-// calls while it runs.
-func (s *session) handle(ctx context.Context, mode proto.Mode, env proto.Envelope) outcome {
-	id := env.ID
-	switch env.Type {
-	case proto.TRun:
-		if r, ok := decodeBody[proto.Run](env); ok {
-			return s.handleRun(ctx, mode, id, r)
-		}
-	case proto.TReadFile:
-		if r, ok := decodeBody[proto.ReadFile](env); ok {
-			return s.handleReadFile(ctx, mode, id, r)
-		}
-	case proto.TListDir:
-		if r, ok := decodeBody[proto.ListDir](env); ok {
-			return s.handleListDir(ctx, mode, id, r)
-		}
-	case proto.TWriteFile:
-		if r, ok := decodeBody[proto.WriteFile](env); ok {
-			return s.handleWriteFile(ctx, mode, id, r)
-		}
-	case proto.TScreenshot:
-		if r, ok := decodeBody[proto.Screenshot](env); ok {
-			return s.handleScreenshot(ctx, mode, id, r)
-		}
-	case proto.TSystemInfo:
-		if r, ok := decodeBody[proto.SystemInfo](env); ok {
-			return s.handleSystemInfo(ctx, mode, id, r)
-		}
-	case proto.TAskScreenView:
-		if r, ok := decodeBody[proto.AskScreenView](env); ok {
-			return s.handleAskScreenView(ctx, mode, id, r)
-		}
-	default:
-		return errorOutcome(id, "unknown message type")
-	}
-	return errorOutcome(id, "invalid "+env.Type)
+// requestHandler decodes a request's body and handles it.
+type requestHandler func(s *session, ctx context.Context, mode proto.Mode, env proto.Envelope) outcome
+
+// requestHandlers has the handler for every request type; the session loop
+// takes a message as a request if its type is here.
+var requestHandlers = map[string]requestHandler{
+	proto.TRun:           decoded((*session).handleRun),
+	proto.TReadFile:      decoded((*session).handleReadFile),
+	proto.TListDir:       decoded((*session).handleListDir),
+	proto.TWriteFile:     decoded((*session).handleWriteFile),
+	proto.TScreenshot:    decoded((*session).handleScreenshot),
+	proto.TSystemInfo:    decoded((*session).handleSystemInfo),
+	proto.TAskScreenView: decoded((*session).handleAskScreenView),
 }
 
-// decodeBody decodes env's body as a T; ok is false if it is not one.
+// decoded makes a requestHandler from a handler for requests of type T. A
+// body that is not a T is answered "invalid <type>".
+func decoded[T any](h func(s *session, ctx context.Context, mode proto.Mode, id string, r T) outcome) requestHandler {
+	return func(s *session, ctx context.Context, mode proto.Mode, env proto.Envelope) outcome {
+		r, ok := decodeBody[T](env)
+		if !ok {
+			return errorOutcome(env.ID, "invalid "+env.Type)
+		}
+		return h(s, ctx, mode, env.ID, r)
+	}
+}
+
+// handle passes one request to the handler for its type. It runs on the
+// session's single worker goroutine; Serve makes no other UI calls while it
+// runs.
+func (s *session) handle(ctx context.Context, mode proto.Mode, env proto.Envelope) outcome {
+	h := requestHandlers[env.Type]
+	if h == nil {
+		return errorOutcome(env.ID, "unknown message type")
+	}
+	return h(s, ctx, mode, env)
+}
+
+// decodeBody decodes env's body as a T; ok is false if it is not one. No
+// body counts as {}, so a request with only optional fields needs none.
 func decodeBody[T any](env proto.Envelope) (body T, ok bool) {
+	if len(env.Body) == 0 {
+		return body, true
+	}
 	return body, json.Unmarshal(env.Body, &body) == nil
 }
 
@@ -472,19 +481,57 @@ func errorOutcome(id, msg string) outcome {
 // notSupported answers a request whose handler is not written yet.
 func notSupported(id string) outcome { return errorOutcome(id, "not supported") }
 
-// handleReadFile answers a read_file request.
+// handleReadFile answers a read_file request. Reading needs no approval in
+// either mode.
 func (s *session) handleReadFile(ctx context.Context, mode proto.Mode, id string, r proto.ReadFile) outcome {
-	return notSupported(id)
+	p, err := checkPath(r.Path)
+	if err != nil {
+		return errorOutcome(id, err.Error())
+	}
+	s.d.UI.Activity(ActReadFile, noteOr(r.Note, pathDetail(p)))
+	r.Path = p
+	fd, err := readFile(r)
+	if err != nil {
+		return errorOutcome(id, err.Error())
+	}
+	return outcome{proto.TFileData, id, fd}
 }
 
-// handleListDir answers a list_dir request.
-func (s *session) handleListDir(ctx context.Context, mode proto.Mode, id string, r proto.ListDir) outcome {
-	return notSupported(id)
+// handleListDir answers a list_dir request. Listing needs no approval in
+// either mode.
+func (s *session) handleListDir(ctx context.Context, mode proto.Mode, id string, l proto.ListDir) outcome {
+	p, err := checkPath(l.Path)
+	if err != nil {
+		return errorOutcome(id, err.Error())
+	}
+	s.d.UI.Activity(ActListDir, noteOr(l.Note, pathDetail(p)))
+	l.Path = p
+	dl, err := listDir(l)
+	if err != nil {
+		return errorOutcome(id, err.Error())
+	}
+	return outcome{proto.TDirList, id, dl}
 }
 
-// handleWriteFile answers a write_file request.
-func (s *session) handleWriteFile(ctx context.Context, mode proto.Mode, id string, r proto.WriteFile) outcome {
-	return notSupported(id)
+// handleWriteFile answers a write_file request. In Supervised mode every
+// write needs the human's approval, bound to the path and data as received.
+func (s *session) handleWriteFile(ctx context.Context, mode proto.Mode, id string, w proto.WriteFile) outcome {
+	p, err := checkWrite(w)
+	if err != nil {
+		return errorOutcome(id, err.Error())
+	}
+	detail := noteOr(w.Note, pathDetail(p))
+	if mode != proto.ModeAuto && w.ApprovedSHA256 != proto.WriteHash(w.Path, w.Data) {
+		s.d.UI.Activity(ActApprovalAsked, detail)
+		return outcome{proto.TApprovalRequired, id, proto.ApprovalRequired{Reason: "writes a file"}}
+	}
+	s.d.UI.Activity(ActWroteFile, detail)
+	w.Path = p
+	written, err := writeFile(w)
+	if err != nil {
+		return errorOutcome(id, err.Error())
+	}
+	return outcome{proto.TWritten, id, written}
 }
 
 // handleScreenshot answers a screenshot request.

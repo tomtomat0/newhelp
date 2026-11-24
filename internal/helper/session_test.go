@@ -996,11 +996,15 @@ func TestDispatchBusy(t *testing.T) {
 }
 
 // TestNewRequestsDispatched: each new request type reaches its handler and
-// is answered with its ID; the stubs say "not supported" until Tasks 2-4
-// fill them in.
+// is answered with its ID; the stubs say "not supported" until Tasks 3-4
+// fill them in. The file tools have their own tests.
 func TestNewRequestsDispatched(t *testing.T) {
 	h := started(t, proto.ModeAuto)
 	for _, req := range newRequests {
+		switch req.typ {
+		case proto.TReadFile, proto.TListDir, proto.TWriteFile:
+			continue
+		}
 		h.send(req.typ, "x-"+req.typ, req.body)
 		var e proto.Error
 		h.recvType(proto.TError, "x-"+req.typ, &e)
@@ -1016,4 +1020,100 @@ func TestNewRequestsDispatched(t *testing.T) {
 	}
 	h.run("ok", "Get-Date", 0, "")
 	h.recvType(proto.TResult, "ok", nil)
+}
+
+// TestRequestWithoutBody: a request with no body is read as {}, so a
+// note-only request needs none; the handler still checks what it needs.
+func TestRequestWithoutBody(t *testing.T) {
+	h := started(t, proto.ModeAuto)
+	var e proto.Error
+	h.sendRaw([]byte(`{"type":"screenshot","id":"s1"}`))
+	h.recvType(proto.TError, "s1", &e)
+	if e.Message != "not supported" {
+		t.Fatalf("screenshot: error = %q, want not supported", e.Message)
+	}
+	h.sendRaw([]byte(`{"type":"list_dir","id":"l1"}`))
+	h.recvType(proto.TError, "l1", &e)
+	if !strings.Contains(e.Message, "full local path") {
+		t.Fatalf("list_dir: error = %q, want the path error", e.Message)
+	}
+	h.sendRaw([]byte(`{"type":"read_file","id":"r1","body":null}`))
+	h.recvType(proto.TError, "r1", &e)
+	if !strings.Contains(e.Message, "full local path") {
+		t.Fatalf("read_file: error = %q, want the path error", e.Message)
+	}
+}
+
+// gatedChan is a pipeChan whose next Send can be held until the test
+// releases it.
+type gatedChan struct {
+	pipeChan
+	mu      sync.Mutex
+	entered chan struct{} // signalled when a held Send starts
+	release chan struct{} // the held Send goes on when this is closed
+}
+
+// holdNextSend makes the next Send wait until release is closed.
+func (g *gatedChan) holdNextSend() (entered <-chan struct{}, release chan struct{}) {
+	g.mu.Lock()
+	defer g.mu.Unlock()
+	g.entered, g.release = make(chan struct{}, 1), make(chan struct{})
+	return g.entered, g.release
+}
+
+func (g *gatedChan) Send(ctx context.Context, b []byte) error {
+	g.mu.Lock()
+	entered, release := g.entered, g.release
+	g.entered, g.release = nil, nil
+	g.mu.Unlock()
+	if release != nil {
+		entered <- struct{}{}
+		<-release
+	}
+	return g.pipeChan.Send(ctx, b)
+}
+
+// TestServeCloseWhileAskingIsNotDenied: when Serve's ctx ends, AskAllow
+// returns false at about the same moment. Serve is held in a send while both
+// happen, so both are ready when it looks again; it must report the close
+// (end{helper closed}, ctx.Err()), not a refusal. Run with -count=50.
+func TestServeCloseWhileAskingIsNotDenied(t *testing.T) {
+	a, b := transport.Pipe()
+	defer a.Close()
+	defer b.Close()
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	ui := &fakeUI{hold: true, asking: make(chan struct{}, 1), askDone: make(chan bool, 1)}
+	ch := &gatedChan{pipeChan: pipeChan{a}}
+	d := Deps{Exec: &fakeExec{}, Classify: &fakeClassifier{ok: true}, UI: ui, Info: testInfo}
+	done := make(chan error, 1)
+	go func() { done <- Serve(ctx, ch, "Tom", d) }()
+	h := &harness{t: t, peer: b}
+
+	h.send(proto.TStart, "", proto.Start{Mode: proto.ModeSupervised})
+	<-ui.asking
+	entered, release := ch.holdNextSend()
+	h.run("r1", "Get-Date", 0, "") // answered "not allowed yet": held
+	<-entered
+	cancel()
+	<-ui.askDone
+	time.Sleep(20 * time.Millisecond) // let AskAllow's answer reach askAllow
+	close(release)
+
+	var e proto.Error
+	h.recvType(proto.TError, "r1", &e)
+	var end proto.End
+	h.recvType(proto.TEnd, "", &end)
+	if end.Reason != "helper closed" {
+		t.Fatalf("reason = %q", end.Reason)
+	}
+	select {
+	case err := <-done:
+		if !errors.Is(err, context.Canceled) {
+			t.Fatalf("Serve = %v, want context.Canceled", err)
+		}
+	case <-time.After(2 * time.Second):
+		t.Fatal("Serve did not return")
+	}
+	h.noMessage()
 }

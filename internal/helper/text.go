@@ -10,15 +10,16 @@ const maxNote = 80
 
 // printable drops control characters (escape sequences, carriage returns)
 // and bidirectional controls (embeddings, overrides, isolates and the
-// left-to-right and right-to-left marks) from text the supporter controls, so
-// it can't rewrite the console or make text read differently than it is.
+// left-to-right, right-to-left and Arabic letter marks) from text the
+// supporter controls, so it can't rewrite the console or make text read
+// differently than it is.
 func printable(s string) string {
 	return strings.Map(func(r rune) rune {
 		switch {
 		case unicode.IsControl(r),
 			r >= 0x202A && r <= 0x202E,
 			r >= 0x2066 && r <= 0x2069,
-			r == 0x200E, r == 0x200F:
+			r == 0x200E, r == 0x200F, r == 0x061C:
 			return -1
 		}
 		return r
