@@ -34,9 +34,11 @@ func (f fakeClassifier) ReadOnly(context.Context, string) (bool, string, error) 
 
 type fakeUI struct{}
 
-func (fakeUI) AskAllow(string, proto.Mode) bool     { return true }
-func (fakeUI) Activity(helper.ActivityKind, string) {}
-func (fakeUI) Ended(string)                         {}
+func (fakeUI) AskAllow(context.Context, string, proto.Mode) bool { return true }
+func (fakeUI) Activity(helper.ActivityKind, string)              {}
+func (fakeUI) Ended(string)                                      {}
+func (fakeUI) ScreenViewOn() bool                                { return false }
+func (fakeUI) AskScreenView(context.Context, string) bool        { return false }
 
 type fakeApprover struct {
 	approve bool

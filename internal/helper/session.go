@@ -66,18 +66,33 @@ type Classifier interface {
 type ActivityKind int
 
 const (
-	ActConnected     ActivityKind = iota // detail: supporter name
-	ActRanReadOnly                       // detail: first line of the script
-	ActRanChange                         // detail: first line of the script
-	ActApprovalAsked                     // detail: first line of the script
-	ActEnded                             // detail: reason
+	ActConnected       ActivityKind = iota // detail: supporter name
+	ActRanReadOnly                         // detail: note, or first line of the script
+	ActRanChange                           // detail: note, or first line of the script
+	ActApprovalAsked                       // detail: note, or first line of the script
+	ActEnded                               // detail: reason
+	ActReadFile                            // detail: note, or the path
+	ActListDir                             // detail: note, or the path
+	ActWroteFile                           // detail: note, or the path
+	ActScreenshot                          // detail: note, if any
+	ActSystemInfo                          // detail: note, if any
+	ActScreenViewAsked                     // detail: note, if any
 )
 
-// UI is the helpee-facing user interface. Serve never calls it concurrently.
+// UI is the helpee-facing user interface. Serve never calls it concurrently,
+// except ScreenViewOn.
 type UI interface {
-	AskAllow(supporter string, mode proto.Mode) bool
+	// AskAllow asks the helpee whether supporter may connect in mode. It
+	// returns false, closing the question, when ctx ends.
+	AskAllow(ctx context.Context, supporter string, mode proto.Mode) bool
 	Activity(kind ActivityKind, detail string)
 	Ended(reason string)
+	// ScreenViewOn reports whether the helpee has switched screen view on.
+	// It is safe to call from any goroutine.
+	ScreenViewOn() bool
+	// AskScreenView asks the helpee to switch screen view on for supporter
+	// and returns whether it is on afterwards; false when ctx ends.
+	AskScreenView(ctx context.Context, supporter string) bool
 }
 
 // Deps are Serve's collaborators.
@@ -87,6 +102,10 @@ type Deps struct {
 	UI       UI
 	// Info describes this PC; Serve fills in Mode before sending it as hello.
 	Info proto.Hello
+	// Capture takes a picture of the helpee's screen for a screenshot
+	// request; SystemInfo describes this PC for a system_info request.
+	Capture    func(ctx context.Context) (proto.Image, error)
+	SystemInfo func(ctx context.Context) (json.RawMessage, error)
 	// Now and After replace the real clock in tests; nil means time.Now and time.After.
 	Now   func() time.Time
 	After func(time.Duration) <-chan time.Time
@@ -107,9 +126,10 @@ const (
 // Serve runs one session over ch with the supporter named supporter. The
 // first message must be start; the helpee is asked to allow it. Serve returns
 // ErrDenied if they refuse, nil when the session ends normally (end from the
-// supporter, ctx cancelled, idle or time limit), and an error if the channel
-// fails or the supporter breaks the protocol. When Serve returns, its reads
-// have been cancelled, so a *secure.Channel is no longer usable.
+// supporter, ctx cancelled, idle or time limit), ctx.Err() if ctx ends before
+// the helpee has allowed the session, and an error if the channel fails or
+// the supporter breaks the protocol. When Serve returns, its reads have been
+// cancelled, so a *secure.Channel is no longer usable.
 func Serve(ctx context.Context, ch Chan, supporter string, d Deps) error {
 	if d.Now == nil {
 		d.Now = time.Now
@@ -147,7 +167,13 @@ func Serve(ctx context.Context, ch Chan, supporter string, d Deps) error {
 	if err != nil {
 		return err
 	}
-	if !d.UI.AskAllow(supporter, mode) {
+	allowed, err := s.askAllow(ctx, msgs, supporter, mode)
+	switch {
+	case errors.Is(err, errEndedEarly):
+		return nil
+	case err != nil:
+		return err
+	case !allowed:
 		if err := s.send(proto.TDenied, "", proto.Denied{}); err != nil {
 			return err
 		}
@@ -244,7 +270,58 @@ func (s *session) awaitStart(ctx context.Context, msgs <-chan inbound) (proto.Mo
 	}
 }
 
-// loop handles run and end messages until the session ends.
+// errEndedEarly reports that the supporter ended the session while the
+// helpee was still being asked to allow it.
+var errEndedEarly = errors.New("helper: ended by the supporter before the helpee answered")
+
+// askAllow asks the helpee to allow the session on its own goroutine while
+// it keeps reading from the supporter. If the supporter sends end, the
+// question is closed and errEndedEarly returned; if the channel fails, it is
+// closed and the error returned; if ctx ends, the supporter is told the helper
+// closed and ctx.Err() is returned. Any other message is refused with "not
+// allowed yet". askAllow returns only once AskAllow has, so Serve never calls
+// the UI concurrently.
+func (s *session) askAllow(ctx context.Context, msgs <-chan inbound, supporter string, mode proto.Mode) (bool, error) {
+	askCtx, cancel := context.WithCancel(ctx)
+	defer cancel()
+	answer := make(chan bool, 1)
+	go func() { answer <- s.d.UI.AskAllow(askCtx, supporter, mode) }()
+	// stop closes the question and waits for AskAllow to return.
+	stop := func() {
+		cancel()
+		<-answer
+	}
+	for {
+		select {
+		case allowed := <-answer:
+			return allowed, nil
+
+		case <-ctx.Done():
+			s.send(proto.TEnd, "", proto.End{Reason: reasonClosed})
+			stop()
+			return false, ctx.Err()
+
+		case in := <-msgs:
+			if in.err != nil {
+				stop()
+				return false, fmt.Errorf("helper: waiting for the helpee: %w", in.err)
+			}
+			env, err := proto.Decode(in.b)
+			if err == nil && env.Type == proto.TEnd {
+				stop()
+				return false, errEndedEarly
+			}
+			if err := s.reply(proto.TError, env.ID, proto.Error{Message: "not allowed yet"}); err != nil {
+				stop()
+				return false, err
+			}
+		}
+	}
+}
+
+// loop handles requests and end until the session ends. Requests are
+// handled one at a time on a worker goroutine; one that arrives while another
+// runs is answered "busy".
 func (s *session) loop(ctx context.Context, msgs <-chan inbound, mode proto.Mode, sessionEnd, idleEnd time.Time) error {
 	var (
 		busy       bool
@@ -315,20 +392,17 @@ func (s *session) loop(ctx context.Context, msgs <-chan inbound, mode proto.Mode
 				}
 				finish(reason, false)
 				return nil
-			case proto.TRun:
+			case proto.TRun, proto.TReadFile, proto.TListDir, proto.TWriteFile,
+				proto.TScreenshot, proto.TSystemInfo, proto.TAskScreenView:
 				idleEnd = s.d.Now().Add(IdleTimeout)
-				var r proto.Run
-				switch {
-				case busy:
+				if busy {
 					reply = s.reply(proto.TError, env.ID, proto.Error{Message: "busy"})
-				case json.Unmarshal(env.Body, &r) != nil:
-					reply = s.reply(proto.TError, env.ID, proto.Error{Message: "invalid run"})
-				default:
-					workCtx, cancel := context.WithCancel(ctx)
-					cancelWork = cancel
-					busy = true
-					go func(id string) { workDone <- s.handleRun(workCtx, mode, id, r) }(env.ID)
+					break
 				}
+				workCtx, cancel := context.WithCancel(ctx)
+				cancelWork = cancel
+				busy = true
+				go func(env proto.Envelope) { workDone <- s.handle(workCtx, mode, env) }(env)
 			default:
 				reply = s.reply(proto.TError, env.ID, proto.Error{Message: "unknown message type"})
 			}
@@ -345,8 +419,90 @@ func (s *session) lost(finish func(string, bool) error, err error) error {
 	return fmt.Errorf("helper: connection lost: %w", err)
 }
 
-// handleRun enforces the mode and executes r if allowed. It runs on its own
-// goroutine; Serve makes no other UI calls while it runs.
+// handle decodes one request and passes it to the handler for its type. It
+// runs on the session's single worker goroutine; Serve makes no other UI
+// calls while it runs.
+func (s *session) handle(ctx context.Context, mode proto.Mode, env proto.Envelope) outcome {
+	id := env.ID
+	switch env.Type {
+	case proto.TRun:
+		if r, ok := decodeBody[proto.Run](env); ok {
+			return s.handleRun(ctx, mode, id, r)
+		}
+	case proto.TReadFile:
+		if r, ok := decodeBody[proto.ReadFile](env); ok {
+			return s.handleReadFile(ctx, mode, id, r)
+		}
+	case proto.TListDir:
+		if r, ok := decodeBody[proto.ListDir](env); ok {
+			return s.handleListDir(ctx, mode, id, r)
+		}
+	case proto.TWriteFile:
+		if r, ok := decodeBody[proto.WriteFile](env); ok {
+			return s.handleWriteFile(ctx, mode, id, r)
+		}
+	case proto.TScreenshot:
+		if r, ok := decodeBody[proto.Screenshot](env); ok {
+			return s.handleScreenshot(ctx, mode, id, r)
+		}
+	case proto.TSystemInfo:
+		if r, ok := decodeBody[proto.SystemInfo](env); ok {
+			return s.handleSystemInfo(ctx, mode, id, r)
+		}
+	case proto.TAskScreenView:
+		if r, ok := decodeBody[proto.AskScreenView](env); ok {
+			return s.handleAskScreenView(ctx, mode, id, r)
+		}
+	default:
+		return errorOutcome(id, "unknown message type")
+	}
+	return errorOutcome(id, "invalid "+env.Type)
+}
+
+// decodeBody decodes env's body as a T; ok is false if it is not one.
+func decodeBody[T any](env proto.Envelope) (body T, ok bool) {
+	return body, json.Unmarshal(env.Body, &body) == nil
+}
+
+// errorOutcome answers request id with an error saying msg.
+func errorOutcome(id, msg string) outcome {
+	return outcome{proto.TError, id, proto.Error{Message: msg}}
+}
+
+// notSupported answers a request whose handler is not written yet.
+func notSupported(id string) outcome { return errorOutcome(id, "not supported") }
+
+// handleReadFile answers a read_file request.
+func (s *session) handleReadFile(ctx context.Context, mode proto.Mode, id string, r proto.ReadFile) outcome {
+	return notSupported(id)
+}
+
+// handleListDir answers a list_dir request.
+func (s *session) handleListDir(ctx context.Context, mode proto.Mode, id string, r proto.ListDir) outcome {
+	return notSupported(id)
+}
+
+// handleWriteFile answers a write_file request.
+func (s *session) handleWriteFile(ctx context.Context, mode proto.Mode, id string, r proto.WriteFile) outcome {
+	return notSupported(id)
+}
+
+// handleScreenshot answers a screenshot request.
+func (s *session) handleScreenshot(ctx context.Context, mode proto.Mode, id string, r proto.Screenshot) outcome {
+	return notSupported(id)
+}
+
+// handleSystemInfo answers a system_info request.
+func (s *session) handleSystemInfo(ctx context.Context, mode proto.Mode, id string, r proto.SystemInfo) outcome {
+	return notSupported(id)
+}
+
+// handleAskScreenView answers an ask_screen_view request.
+func (s *session) handleAskScreenView(ctx context.Context, mode proto.Mode, id string, r proto.AskScreenView) outcome {
+	return notSupported(id)
+}
+
+// handleRun enforces the mode and executes r if allowed.
 func (s *session) handleRun(ctx context.Context, mode proto.Mode, id string, r proto.Run) outcome {
 	timeout := time.Duration(r.TimeoutSec) * time.Second
 	switch {
@@ -355,7 +511,7 @@ func (s *session) handleRun(ctx context.Context, mode proto.Mode, id string, r p
 	case r.TimeoutSec >= int(MaxTimeout/time.Second):
 		timeout = MaxTimeout
 	}
-	detail := firstLine(r.Script)
+	detail := noteOr(r.Note, firstLine(r.Script))
 
 	kind := ActRanChange
 	if mode != proto.ModeAuto && r.ApprovedSHA256 != proto.ScriptHash(r.Script) {

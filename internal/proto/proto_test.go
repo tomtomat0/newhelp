@@ -1,9 +1,11 @@
 package proto
 
 import (
+	"bytes"
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
+	"strings"
 	"testing"
 )
 
@@ -98,5 +100,51 @@ func TestScriptHash(t *testing.T) {
 	want := hex.EncodeToString(sum[:])
 	if got := ScriptHash("Get-Date"); got != want {
 		t.Fatalf("ScriptHash = %q, want %q", got, want)
+	}
+}
+
+func TestWriteHash(t *testing.T) {
+	// SHA-256 of "write_file\x00C:\a.txt\x00" + hex(SHA-256("hi")).
+	const want = "ee9a735258018a186c935a0eb6a54f02b5c897b048c09e60db04c373c17e00f6"
+	got := WriteHash(`C:\a.txt`, []byte("hi"))
+	if got != want {
+		t.Fatalf("WriteHash = %q, want %q", got, want)
+	}
+	for name, other := range map[string]string{
+		"other path": WriteHash(`C:\b.txt`, []byte("hi")),
+		"other data": WriteHash(`C:\a.txt`, []byte("ho")),
+		"no data":    WriteHash(`C:\a.txt`, nil),
+		"ScriptHash": ScriptHash("hi"),
+	} {
+		if other == got {
+			t.Errorf("%s gives the same hash", name)
+		}
+	}
+	// The separator keeps path and data apart: moving a byte across it changes the hash.
+	if WriteHash("ab", []byte("c")) == WriteHash("a", []byte("bc")) {
+		t.Error("path and data run together")
+	}
+}
+
+func TestFileDataRoundTrip(t *testing.T) {
+	in := FileData{Path: `C:\x.bin`, Size: 300, Offset: 4, Data: []byte{0, 1, 0xff, '"', '\n'}, EOF: true}
+	b, err := Encode(TFileData, "f1", in)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(string(b), `"data":"AAH/Igo="`) {
+		t.Fatalf("data is not base64 in %s", b)
+	}
+	env, err := Decode(b)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var out FileData
+	if err := json.Unmarshal(env.Body, &out); err != nil {
+		t.Fatal(err)
+	}
+	if env.Type != TFileData || out.Path != in.Path || out.Size != in.Size || out.Offset != in.Offset ||
+		!bytes.Equal(out.Data, in.Data) || out.EOF != in.EOF {
+		t.Fatalf("round trip = %s %+v, want %+v", env.Type, out, in)
 	}
 }

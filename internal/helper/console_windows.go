@@ -9,7 +9,6 @@ import (
 	"os/user"
 	"strings"
 	"time"
-	"unicode"
 
 	"golang.org/x/sys/windows"
 
@@ -80,25 +79,47 @@ func (u *ConsoleUI) ShowCode(code string) {
 // line on stdin, ignoring anything typed before the question. Answers are
 // trimmed and case-insensitive: y or yes allows and n or no denies, and in
 // German also j or ja and nein. Any other answer, including an empty line,
-// asks again; end of input denies.
-func (u *ConsoleUI) AskAllow(supporter string, mode proto.Mode) bool {
+// asks again; end of input denies, and so does ctx ending.
+func (u *ConsoleUI) AskAllow(ctx context.Context, supporter string, mode proto.Mode) bool {
 	modeKey := "mode_supervised"
 	if mode == proto.ModeAuto {
 		modeKey = "mode_auto"
 	}
 	u.mode = mode
 	in := u.freshInput()
+	type readLine struct {
+		line string
+		err  error
+	}
 	for {
 		fmt.Fprintf(u.out, "\n%s ", u.text("allow_q", printable(supporter), u.text(modeKey)))
-		line, err := in.ReadString('\n')
-		if allow, ok := u.answer(line); ok {
-			return allow
-		}
-		if err != nil {
+		// Each line is read on its own goroutine so ctx can end the question;
+		// a read left waiting goes on until the process exits, like
+		// WaitRetry's, and what it reads is dropped.
+		got := make(chan readLine, 1)
+		go func() {
+			line, err := in.ReadString('\n')
+			got <- readLine{line, err}
+		}()
+		select {
+		case l := <-got:
+			if allow, ok := u.answer(l.line); ok {
+				return allow
+			}
+			if l.err != nil {
+				return false
+			}
+		case <-ctx.Done():
 			return false
 		}
 	}
 }
+
+// ScreenViewOn reports false: the console has no screen view.
+func (u *ConsoleUI) ScreenViewOn() bool { return false }
+
+// AskScreenView returns false without asking: the console has no screen view.
+func (u *ConsoleUI) AskScreenView(ctx context.Context, supporter string) bool { return false }
 
 // answer interprets an answer to the Allow question; ok is false if it is
 // neither yes nor no.
@@ -173,17 +194,6 @@ func (u *ConsoleUI) WaitRetry(ctx context.Context) error {
 	case <-ctx.Done():
 		return ctx.Err() // the read goes on until the process exits
 	}
-}
-
-// printable drops control characters (escape sequences, carriage returns)
-// from text the supporter controls, so it can't rewrite the console.
-func printable(s string) string {
-	return strings.Map(func(r rune) rune {
-		if unicode.IsControl(r) {
-			return -1
-		}
-		return r
-	}, s)
 }
 
 // cpUTF8 is the UTF-8 console code page.

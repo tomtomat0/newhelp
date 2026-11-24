@@ -61,6 +61,12 @@ func TestBriefStrings(t *testing.T) {
 		"admin_needed":    {"RemoteHelp needs administrator rights. Please click Yes.", "RemoteHelp benötigt Administratorrechte. Bitte klicken Sie auf Ja."},
 		"retry_wait": {"Several connection attempts failed. Press Enter for a new code.",
 			"Mehrere Verbindungsversuche sind fehlgeschlagen. Drücken Sie die Eingabetaste für einen neuen Code."},
+		"act_read_file":    {"Read file: %s", "Datei gelesen: %s"},
+		"act_list_dir":     {"Looked at folder: %s", "Ordner angesehen: %s"},
+		"act_wrote_file":   {"Changed file: %s", "Datei geändert: %s"},
+		"act_screenshot":   {"Took a screenshot", "Bildschirmfoto aufgenommen"},
+		"act_system_info":  {"Read system information", "Systeminformationen gelesen"},
+		"act_screen_asked": {"Asked to see your screen", "Bitte um Bildschirmansicht"},
 	}
 	for k, w := range want {
 		if got := T("en", k); got != w[0] {

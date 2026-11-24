@@ -73,7 +73,8 @@ func (f fakeClassifier) ReadOnly(context.Context, string) (bool, string, error) 
 	return false, "it restarts a service", nil
 }
 
-// fakeUI is the helpee. If hold is set, AskAllow waits until it is closed.
+// fakeUI is the helpee. If hold is set, AskAllow waits until it is closed or
+// ctx ends.
 type fakeUI struct {
 	allow bool
 	hold  chan struct{}
@@ -82,14 +83,20 @@ type fakeUI struct {
 	ended []string
 }
 
-func (u *fakeUI) AskAllow(string, proto.Mode) bool {
+func (u *fakeUI) AskAllow(ctx context.Context, _ string, _ proto.Mode) bool {
 	if u.hold != nil {
-		<-u.hold
+		select {
+		case <-u.hold:
+		case <-ctx.Done():
+			return false
+		}
 	}
 	return u.allow
 }
-func (u *fakeUI) Activity(helper.ActivityKind, string) {}
-func (u *fakeUI) Ended(reason string)                  { u.mu.Lock(); u.ended = append(u.ended, reason); u.mu.Unlock() }
+func (u *fakeUI) Activity(helper.ActivityKind, string)       {}
+func (u *fakeUI) Ended(reason string)                        { u.mu.Lock(); u.ended = append(u.ended, reason); u.mu.Unlock() }
+func (u *fakeUI) ScreenViewOn() bool                         { return false }
+func (u *fakeUI) AskScreenView(context.Context, string) bool { return false }
 func (u *fakeUI) Endeds() []string {
 	u.mu.Lock()
 	defer u.mu.Unlock()
@@ -1000,12 +1007,14 @@ func TestConnectCancelledDuringModeChoice(t *testing.T) {
 // askRecorder is a helpee UI that reports being asked to allow.
 type askRecorder struct{ asked chan struct{} }
 
-func (u *askRecorder) AskAllow(string, proto.Mode) bool {
+func (u *askRecorder) AskAllow(context.Context, string, proto.Mode) bool {
 	u.asked <- struct{}{}
 	return true
 }
-func (u *askRecorder) Activity(helper.ActivityKind, string) {}
-func (u *askRecorder) Ended(string)                         {}
+func (u *askRecorder) Activity(helper.ActivityKind, string)       {}
+func (u *askRecorder) Ended(string)                               {}
+func (u *askRecorder) ScreenViewOn() bool                         { return false }
+func (u *askRecorder) AskScreenView(context.Context, string) bool { return false }
 
 func TestConnectErrorsHaveOnePrefix(t *testing.T) {
 	r := newRig(t)

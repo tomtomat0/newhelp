@@ -7,6 +7,7 @@ import (
 	"encoding/hex"
 	"encoding/json"
 	"errors"
+	"time"
 )
 
 // Mode is the session mode chosen by the supporter.
@@ -27,7 +28,25 @@ const (
 	TResult           = "result"
 	TEnd              = "end"
 	TError            = "error"
+
+	// Requests added in M2 and their replies.
+	TReadFile      = "read_file"
+	TFileData      = "file_data"
+	TListDir       = "list_dir"
+	TDirList       = "dir_list"
+	TWriteFile     = "write_file"
+	TWritten       = "written"
+	TScreenshot    = "screenshot"
+	TImage         = "image"
+	TSystemInfo    = "system_info"
+	TSysInfo       = "sys_info"
+	TAskScreenView = "ask_screen_view"
+	TScreenView    = "screen_view"
 )
+
+// ErrScreenViewOff is the Error.Message the helper sends when a screenshot is
+// asked for while the helpee has not switched screen view on.
+const ErrScreenViewOff = "screen view is off"
 
 // Envelope wraps every session message.
 type Envelope struct {
@@ -58,6 +77,96 @@ type Run struct {
 	Script         string `json:"script"`
 	TimeoutSec     int    `json:"timeout_sec,omitempty"`
 	ApprovedSHA256 string `json:"approved_sha256,omitempty"`
+	// Note says in plain words what the request is for; the helpee's
+	// activity list shows it. The same holds for Note in the other requests.
+	Note string `json:"note,omitempty"`
+}
+
+// ReadFile asks for up to MaxBytes of a file, starting at Offset.
+type ReadFile struct {
+	Path     string `json:"path"`
+	Offset   int64  `json:"offset,omitempty"`
+	MaxBytes int    `json:"max_bytes,omitempty"`
+	Note     string `json:"note,omitempty"`
+}
+
+// FileData is the reply to ReadFile: Data starts at Offset in a file of Size
+// bytes, and EOF is set if it reaches the end.
+type FileData struct {
+	Path   string `json:"path"`
+	Size   int64  `json:"size"`
+	Offset int64  `json:"offset"`
+	Data   []byte `json:"data"`
+	EOF    bool   `json:"eof"`
+}
+
+// ListDir asks for the entries of a folder.
+type ListDir struct {
+	Path string `json:"path"`
+	Note string `json:"note,omitempty"`
+}
+
+// DirEntry is one entry of a folder.
+type DirEntry struct {
+	Name     string    `json:"name"`
+	Dir      bool      `json:"dir"`
+	Size     int64     `json:"size"`
+	Modified time.Time `json:"modified"`
+}
+
+// DirList is the reply to ListDir. Truncated is set if not every entry fit.
+type DirList struct {
+	Path      string     `json:"path"`
+	Entries   []DirEntry `json:"entries"`
+	Truncated bool       `json:"truncated,omitempty"`
+}
+
+// WriteFile asks the helper to replace a file with Data. In Supervised mode
+// ApprovedSHA256 must be WriteHash(Path, Data).
+type WriteFile struct {
+	Path           string `json:"path"`
+	Data           []byte `json:"data"`
+	ApprovedSHA256 string `json:"approved_sha256,omitempty"`
+	Note           string `json:"note,omitempty"`
+}
+
+// Written is the reply to WriteFile.
+type Written struct {
+	Path  string `json:"path"`
+	Bytes int64  `json:"bytes"`
+}
+
+// Screenshot asks for a picture of the helpee's screen.
+type Screenshot struct {
+	Note string `json:"note,omitempty"`
+}
+
+// Image is the reply to Screenshot.
+type Image struct {
+	MIME   string `json:"mime"`
+	Data   []byte `json:"data"`
+	Width  int    `json:"width"`
+	Height int    `json:"height"`
+}
+
+// SystemInfo asks for an overview of the helpee's PC.
+type SystemInfo struct {
+	Note string `json:"note,omitempty"`
+}
+
+// SysInfo is the reply to SystemInfo.
+type SysInfo struct {
+	Info json.RawMessage `json:"info"`
+}
+
+// AskScreenView asks the helpee to switch screen view on.
+type AskScreenView struct {
+	Note string `json:"note,omitempty"`
+}
+
+// ScreenView is the reply to AskScreenView: whether screen view is on.
+type ScreenView struct {
+	On bool `json:"on"`
 }
 
 // ApprovalRequired tells the supporter that a Run needs human approval.
@@ -113,5 +222,15 @@ func Decode(b []byte) (Envelope, error) {
 // ScriptHash returns the lowercase hex SHA-256 of the script's UTF-8 bytes.
 func ScriptHash(script string) string {
 	sum := sha256.Sum256([]byte(script))
+	return hex.EncodeToString(sum[:])
+}
+
+// WriteHash returns the lowercase hex SHA-256 of
+// "write_file\x00" + path + "\x00" + hex(SHA-256(data)), which binds an
+// approval to both the file and its new content. The prefix keeps it apart
+// from any ScriptHash.
+func WriteHash(path string, data []byte) string {
+	dataSum := sha256.Sum256(data)
+	sum := sha256.Sum256([]byte("write_file\x00" + path + "\x00" + hex.EncodeToString(dataSum[:])))
 	return hex.EncodeToString(sum[:])
 }

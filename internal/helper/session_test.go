@@ -99,6 +99,11 @@ type activity struct {
 
 type fakeUI struct {
 	allow bool
+	// If hold is set, AskAllow signals on asking, then waits for ctx to end
+	// and sends what it returns on askDone.
+	hold    bool
+	asking  chan struct{}
+	askDone chan bool
 
 	mu        sync.Mutex
 	askedBy   string
@@ -107,12 +112,22 @@ type fakeUI struct {
 	ended     []string
 }
 
-func (u *fakeUI) AskAllow(supporter string, mode proto.Mode) bool {
+func (u *fakeUI) AskAllow(ctx context.Context, supporter string, mode proto.Mode) bool {
 	u.mu.Lock()
-	defer u.mu.Unlock()
 	u.askedBy, u.askedMode = supporter, mode
-	return u.allow
+	allow := u.allow
+	u.mu.Unlock()
+	if u.hold {
+		u.asking <- struct{}{}
+		<-ctx.Done()
+		u.askDone <- false
+		return false
+	}
+	return allow
 }
+
+func (u *fakeUI) ScreenViewOn() bool                         { return false }
+func (u *fakeUI) AskScreenView(context.Context, string) bool { return false }
 
 func (u *fakeUI) Activity(kind ActivityKind, detail string) {
 	u.mu.Lock()
@@ -777,4 +792,228 @@ func TestServeSecondStartCannotChangeMode(t *testing.T) {
 	if asked != proto.ModeSupervised {
 		t.Fatalf("helpee was asked about mode %q", asked)
 	}
+}
+
+// holdAsk makes AskAllow wait until Serve cancels it.
+func (h *harness) holdAsk() {
+	h.ui.hold = true
+	h.ui.asking = make(chan struct{}, 1)
+	h.ui.askDone = make(chan bool, 1)
+}
+
+// waitAsking waits until the helpee is being asked to allow the session.
+func (h *harness) waitAsking() {
+	h.t.Helper()
+	select {
+	case <-h.ui.asking:
+	case <-time.After(2 * time.Second):
+		h.t.Fatal("helpee was not asked to allow")
+	}
+}
+
+// askCancelled checks that AskAllow has returned false: Serve must not leave
+// the question open when it returns.
+func (h *harness) askCancelled() {
+	h.t.Helper()
+	select {
+	case allow := <-h.ui.askDone:
+		if allow {
+			h.t.Fatal("AskAllow = true")
+		}
+	default:
+		h.t.Fatal("AskAllow still open after Serve returned")
+	}
+}
+
+// noMessage checks that the helper sends nothing for a short while.
+func (h *harness) noMessage() {
+	h.t.Helper()
+	ctx, cancel := context.WithTimeout(context.Background(), 200*time.Millisecond)
+	defer cancel()
+	if b, err := h.peer.ReadMessage(ctx); err == nil {
+		h.t.Fatalf("helper sent %s", b)
+	}
+}
+
+func TestServeAllowCancelledBySupporterEnd(t *testing.T) {
+	h := newHarness(t, true)
+	h.holdAsk()
+	h.send(proto.TStart, "", proto.Start{Mode: proto.ModeSupervised})
+	h.waitAsking()
+	h.send(proto.TEnd, "", proto.End{Reason: "gave up"})
+	if err := h.wait(); err != nil {
+		t.Fatalf("Serve = %v, want nil", err)
+	}
+	h.askCancelled()
+	h.noMessage() // no denied: the helpee did not refuse
+}
+
+func TestServeAllowCancelledByClose(t *testing.T) {
+	h := newHarness(t, true)
+	h.holdAsk()
+	h.send(proto.TStart, "", proto.Start{Mode: proto.ModeSupervised})
+	h.waitAsking()
+	h.cancel()
+	var end proto.End
+	h.recvType(proto.TEnd, "", &end)
+	if end.Reason != "helper closed" {
+		t.Fatalf("reason = %q", end.Reason)
+	}
+	if err := h.wait(); !errors.Is(err, context.Canceled) {
+		t.Fatalf("Serve = %v, want context.Canceled", err)
+	}
+	h.askCancelled()
+}
+
+func TestServeAllowCancelledByChannelFailure(t *testing.T) {
+	h := newHarness(t, true)
+	h.holdAsk()
+	h.send(proto.TStart, "", proto.Start{Mode: proto.ModeSupervised})
+	h.waitAsking()
+	h.peer.Close()
+	if err := h.wait(); err == nil {
+		t.Fatal("Serve = nil, want an error")
+	}
+	h.askCancelled()
+}
+
+// TestServeRequestBeforeAllow: requests while the helpee is still being
+// asked are refused, and the question stays open.
+func TestServeRequestBeforeAllow(t *testing.T) {
+	h := newHarness(t, true)
+	h.holdAsk()
+	h.send(proto.TStart, "", proto.Start{Mode: proto.ModeAuto})
+	h.waitAsking()
+	h.run("r1", "Get-Date", 0, "")
+	var e proto.Error
+	h.recvType(proto.TError, "r1", &e)
+	if e.Message != "not allowed yet" {
+		t.Fatalf("error = %q", e.Message)
+	}
+	h.send(proto.TReadFile, "f1", proto.ReadFile{Path: `C:\a.txt`})
+	h.recvType(proto.TError, "f1", &e)
+	if e.Message != "not allowed yet" {
+		t.Fatalf("error = %q", e.Message)
+	}
+	select {
+	case <-h.ui.askDone:
+		t.Fatal("question closed by a request")
+	case <-h.done:
+		t.Fatal("Serve returned")
+	default:
+	}
+	if len(h.exec.Calls()) != 0 {
+		t.Fatal("executor called before the helpee allowed")
+	}
+	h.send(proto.TEnd, "", proto.End{})
+	if err := h.wait(); err != nil {
+		t.Fatalf("Serve = %v", err)
+	}
+}
+
+func lastAct(t *testing.T, h *harness) activity {
+	t.Helper()
+	acts := h.ui.Acts()
+	if len(acts) == 0 {
+		t.Fatal("no activity")
+	}
+	return acts[len(acts)-1]
+}
+
+func TestRunNoteShownInActivity(t *testing.T) {
+	h := started(t, proto.ModeAuto)
+	h.send(proto.TRun, "n1", proto.Run{Script: "Get-PnpDevice -Class Media\nmore", Note: "Checking sound devices"})
+	h.recvType(proto.TResult, "n1", nil)
+	if got := lastAct(t, h); got != (activity{ActRanChange, "Checking sound devices"}) {
+		t.Fatalf("activity = %+v", got)
+	}
+	h.send(proto.TRun, "n2", proto.Run{Script: "Get-PnpDevice -Class Media\nmore"})
+	h.recvType(proto.TResult, "n2", nil)
+	if got := lastAct(t, h); got != (activity{ActRanChange, "Get-PnpDevice -Class Media"}) {
+		t.Fatalf("activity = %+v", got)
+	}
+	// Blank after sanitising: the script line is shown.
+	h.send(proto.TRun, "n3", proto.Run{Script: "Get-Date", Note: " \x1b\u202e "})
+	h.recvType(proto.TResult, "n3", nil)
+	if got := lastAct(t, h); got != (activity{ActRanChange, "Get-Date"}) {
+		t.Fatalf("activity = %+v", got)
+	}
+}
+
+func TestRunNoteShownForApproval(t *testing.T) {
+	h := started(t, proto.ModeSupervised)
+	h.cls.mu.Lock()
+	h.cls.ok = false
+	h.cls.mu.Unlock()
+	h.send(proto.TRun, "a1", proto.Run{Script: "Restart-Service Audiosrv", Note: "Restarting the sound service"})
+	h.recvType(proto.TApprovalRequired, "a1", nil)
+	if got := lastAct(t, h); got != (activity{ActApprovalAsked, "Restarting the sound service"}) {
+		t.Fatalf("activity = %+v", got)
+	}
+}
+
+func TestNoteSanitised(t *testing.T) {
+	h := started(t, proto.ModeAuto)
+	note := "a\x1b[2Jb\u202e" + strings.Repeat("x", 10000)
+	h.send(proto.TRun, "s1", proto.Run{Script: "Get-Date", Note: note})
+	h.recvType(proto.TResult, "s1", nil)
+	got := lastAct(t, h).detail
+	if want := "a[2Jb" + strings.Repeat("x", 75); got != want {
+		t.Fatalf("detail = %q, want %q", got, want)
+	}
+}
+
+// newRequests has one valid request of each type added in M2.
+var newRequests = []struct {
+	typ  string
+	body any
+}{
+	{proto.TReadFile, proto.ReadFile{Path: `C:\a.txt`}},
+	{proto.TListDir, proto.ListDir{Path: `C:\`}},
+	{proto.TWriteFile, proto.WriteFile{Path: `C:\a.txt`, Data: []byte("hi")}},
+	{proto.TScreenshot, proto.Screenshot{}},
+	{proto.TSystemInfo, proto.SystemInfo{}},
+	{proto.TAskScreenView, proto.AskScreenView{}},
+}
+
+func TestDispatchBusy(t *testing.T) {
+	h := started(t, proto.ModeAuto)
+	h.exec.block = make(chan struct{})
+	h.exec.started = make(chan struct{}, 1)
+	h.exec.cancelled = make(chan struct{})
+	h.run("b1", "Start-Sleep 60", 0, "")
+	<-h.exec.started
+	for _, req := range newRequests {
+		h.send(req.typ, "x-"+req.typ, req.body)
+		var e proto.Error
+		h.recvType(proto.TError, "x-"+req.typ, &e)
+		if e.Message != "busy" {
+			t.Fatalf("%s: error = %q, want busy", req.typ, e.Message)
+		}
+	}
+	close(h.exec.block)
+	h.recvType(proto.TResult, "b1", nil)
+}
+
+// TestNewRequestsDispatched: each new request type reaches its handler and
+// is answered with its ID; the stubs say "not supported" until Tasks 2-4
+// fill them in.
+func TestNewRequestsDispatched(t *testing.T) {
+	h := started(t, proto.ModeAuto)
+	for _, req := range newRequests {
+		h.send(req.typ, "x-"+req.typ, req.body)
+		var e proto.Error
+		h.recvType(proto.TError, "x-"+req.typ, &e)
+		if e.Message != "not supported" {
+			t.Fatalf("%s: error = %q, want not supported", req.typ, e.Message)
+		}
+	}
+	h.sendRaw([]byte(`{"type":"read_file","id":"bad","body":{"path":42}}`))
+	var e proto.Error
+	h.recvType(proto.TError, "bad", &e)
+	if e.Message != "invalid read_file" {
+		t.Fatalf("error = %q", e.Message)
+	}
+	h.run("ok", "Get-Date", 0, "")
+	h.recvType(proto.TResult, "ok", nil)
 }

@@ -8,6 +8,7 @@ import (
 	"regexp"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/tomtomat0/newhelp/internal/proto"
 )
@@ -53,7 +54,7 @@ func TestConsoleAskAllow(t *testing.T) {
 	}
 	for _, tt := range tests {
 		ui, _ := newTestConsole(tt.lang, tt.input)
-		if got := ui.AskAllow("Tom", proto.ModeSupervised); got != tt.want {
+		if got := ui.AskAllow(context.Background(), "Tom", proto.ModeSupervised); got != tt.want {
 			t.Errorf("%s %q: AskAllow = %v, want %v", tt.lang, tt.input, got, tt.want)
 		}
 	}
@@ -61,7 +62,7 @@ func TestConsoleAskAllow(t *testing.T) {
 
 func TestConsoleAskAllowAsksAgain(t *testing.T) {
 	ui, out := newTestConsole("de", "\nvielleicht\n  \nja\n")
-	if !ui.AskAllow("Tom", proto.ModeSupervised) {
+	if !ui.AskAllow(context.Background(), "Tom", proto.ModeSupervised) {
 		t.Fatal("AskAllow = false, want true after the answer ja")
 	}
 	if n := strings.Count(out.String(), "Erlauben? [J/N]"); n != 4 {
@@ -69,7 +70,7 @@ func TestConsoleAskAllowAsksAgain(t *testing.T) {
 	}
 
 	ui, out = newTestConsole("en", "maybe\nn\n")
-	if ui.AskAllow("Tom", proto.ModeSupervised) {
+	if ui.AskAllow(context.Background(), "Tom", proto.ModeSupervised) {
 		t.Fatal("AskAllow = true, want false after the answer n")
 	}
 	if n := strings.Count(out.String(), "Allow? [Y/N]"); n != 2 {
@@ -99,11 +100,42 @@ func TestConsoleAskAllowIgnoresStaleInput(t *testing.T) {
 	var out bytes.Buffer
 	ui := newConsoleUI("en", in, &out)
 	ui.flushInput = in.flush
-	if !ui.AskAllow("Tom", proto.ModeSupervised) {
+	if !ui.AskAllow(context.Background(), "Tom", proto.ModeSupervised) {
 		t.Fatal("AskAllow used input typed before the question")
 	}
 	if !in.flushed {
 		t.Fatal("input not flushed before asking")
+	}
+}
+
+func TestConsoleAskAllowCancelled(t *testing.T) {
+	pr, pw := io.Pipe() // nobody answers
+	defer pw.Close()
+	ui := newConsoleUI("en", pr, io.Discard)
+	ctx, cancel := context.WithCancel(context.Background())
+	done := make(chan bool, 1)
+	go func() { done <- ui.AskAllow(ctx, "Tom", proto.ModeSupervised) }()
+	cancel()
+	select {
+	case allow := <-done:
+		if allow {
+			t.Fatal("AskAllow = true after ctx ended")
+		}
+	case <-time.After(2 * time.Second):
+		t.Fatal("AskAllow did not return when ctx ended")
+	}
+}
+
+func TestConsoleNoScreenView(t *testing.T) {
+	ui, _ := newTestConsole("en", "y\n")
+	if ui.ScreenViewOn() {
+		t.Fatal("ScreenViewOn = true")
+	}
+	if ui.AskScreenView(context.Background(), "Tom") {
+		t.Fatal("AskScreenView = true")
+	}
+	if ui.ScreenViewOn() {
+		t.Fatal("ScreenViewOn = true after AskScreenView")
 	}
 }
 
@@ -120,12 +152,12 @@ func TestConsoleWaitEnterIgnoresStaleInput(t *testing.T) {
 
 func TestConsoleAskAllowText(t *testing.T) {
 	ui, out := newTestConsole("de", "j\n")
-	ui.AskAllow("Tom", proto.ModeAuto)
+	ui.AskAllow(context.Background(), "Tom", proto.ModeAuto)
 	if want := "Tom möchte sich mit diesem PC verbinden (automatisch). Erlauben? [J/N]"; !strings.Contains(out.String(), want) {
 		t.Fatalf("output %q lacks %q", out, want)
 	}
 	ui, out = newTestConsole("en", "y\n")
-	ui.AskAllow("Tom", proto.ModeSupervised)
+	ui.AskAllow(context.Background(), "Tom", proto.ModeSupervised)
 	if want := "Tom wants to connect to this PC (changes need approval). Allow? [Y/N]"; !strings.Contains(out.String(), want) {
 		t.Fatalf("output %q lacks %q", out, want)
 	}
@@ -242,7 +274,7 @@ func TestConsoleActivityRanInAutoMode(t *testing.T) {
 		{"en", proto.ModeSupervised, "Changed: Get-Service", "Ran:"},
 	} {
 		ui, out := newTestConsole(tc.lang, "y\n")
-		ui.AskAllow("Tom", tc.mode)
+		ui.AskAllow(context.Background(), "Tom", tc.mode)
 		ui.Activity(ActRanChange, "Get-Service")
 		if got := out.String(); !strings.Contains(got, tc.want) || strings.Contains(got, tc.not) {
 			t.Errorf("%s %s: output %q, want %q and no %q", tc.lang, tc.mode, got, tc.want, tc.not)

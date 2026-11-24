@@ -52,9 +52,11 @@ func (readOnly) ReadOnly(context.Context, string) (bool, string, error) { return
 
 type allowUI struct{}
 
-func (allowUI) AskAllow(string, proto.Mode) bool     { return true }
-func (allowUI) Activity(helper.ActivityKind, string) {}
-func (allowUI) Ended(string)                         {}
+func (allowUI) AskAllow(context.Context, string, proto.Mode) bool { return true }
+func (allowUI) Activity(helper.ActivityKind, string)              {}
+func (allowUI) Ended(string)                                      {}
+func (allowUI) ScreenViewOn() bool                                { return false }
+func (allowUI) AskScreenView(context.Context, string) bool        { return false }
 
 type supervised struct{}
 
