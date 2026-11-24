@@ -45,6 +45,25 @@ func TestScaleUnchangedWhenItFits(t *testing.T) {
 	}
 }
 
+// TestScaleUniformStaysUniform: scaling by ratios that are not whole
+// numbers on both axes must not shift a uniform colour at any pixel.
+func TestScaleUniformStaysUniform(t *testing.T) {
+	c := color.RGBA{37, 141, 230, 255}
+	src := image.NewRGBA(image.Rect(0, 0, 7680, 2160))
+	fill(src, src.Bounds(), c)
+	got := Scale(src, MaxSide)
+	if got.Bounds() != image.Rect(0, 0, 1568, 441) {
+		t.Fatalf("bounds = %v", got.Bounds())
+	}
+	for y := 0; y < 441; y++ {
+		for x := 0; x < 1568; x++ {
+			if p := got.RGBAAt(x, y); p != c {
+				t.Fatalf("pixel %d,%d = %v, want %v", x, y, p, c)
+			}
+		}
+	}
+}
+
 // TestScaleAveragesAtSeam: a 200x100 image, left half a and right half b,
 // scaled to 3x2. The middle column covers a third of the source, half of it
 // on each side of the seam, so it is the exact average; the outer columns

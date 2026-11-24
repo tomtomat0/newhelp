@@ -3,6 +3,8 @@ package screen
 import (
 	"bytes"
 	"errors"
+	"image"
+	"image/color"
 	"image/jpeg"
 	"testing"
 )
@@ -52,5 +54,29 @@ func TestShotWindows(t *testing.T) {
 	}
 	if got.Bounds().Dx() != im.Width || got.Bounds().Dy() != im.Height {
 		t.Fatalf("decoded %v, says %dx%d", got.Bounds(), im.Width, im.Height)
+	}
+}
+
+// TestBGRAToRGBA: Windows bitmaps are blue, green, red, unused; the picture
+// must come out red, green, blue and opaque, row by row.
+func TestBGRAToRGBA(t *testing.T) {
+	src := []byte{
+		10, 20, 30, 0, 40, 50, 60, 7, // row 0: two pixels
+		70, 80, 90, 0, 1, 2, 3, 255, // row 1
+	}
+	img := bgraToRGBA(src, 2, 2)
+	if img.Bounds() != image.Rect(0, 0, 2, 2) {
+		t.Fatalf("bounds = %v", img.Bounds())
+	}
+	want := map[image.Point]color.RGBA{
+		{0, 0}: {30, 20, 10, 255},
+		{1, 0}: {60, 50, 40, 255},
+		{0, 1}: {90, 80, 70, 255},
+		{1, 1}: {3, 2, 1, 255},
+	}
+	for p, w := range want {
+		if c := img.RGBAAt(p.X, p.Y); c != w {
+			t.Errorf("pixel %v = %v, want %v", p, c, w)
+		}
 	}
 }

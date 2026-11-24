@@ -96,10 +96,13 @@ func Capture() (*image.RGBA, error) {
 	var bits unsafe.Pointer
 	bmp, _, e := procCreateDIBSection.Call(mem, uintptr(unsafe.Pointer(&bi)), dibRGBColors,
 		uintptr(unsafe.Pointer(&bits)), 0, 0)
-	if bmp == 0 || bits == nil {
+	if bmp == 0 {
 		return nil, fmt.Errorf("no memory for a %dx%d picture (CreateDIBSection%s)", w, h, detail(e))
 	}
 	defer procDeleteObject.Call(bmp)
+	if bits == nil {
+		return nil, fmt.Errorf("no memory for a %dx%d picture (CreateDIBSection gave no pixels)", w, h)
+	}
 
 	old, _, e := procSelectObject.Call(mem, bmp)
 	if old == 0 {
@@ -116,14 +119,19 @@ func Capture() (*image.RGBA, error) {
 	}
 	procGdiFlush.Call()
 
-	// The bitmap is blue, green, red, unused; make it red, green, blue, opaque.
-	src := unsafe.Slice((*byte)(bits), w*h*4)
+	return bgraToRGBA(unsafe.Slice((*byte)(bits), w*h*4), w, h), nil
+}
+
+// bgraToRGBA copies a top-down w x h bitmap whose pixels are blue, green,
+// red, unused (as Windows stores them) into a new picture of red, green,
+// blue, opaque pixels.
+func bgraToRGBA(src []byte, w, h int) *image.RGBA {
 	img := image.NewRGBA(image.Rect(0, 0, w, h))
 	dst := img.Pix
-	for i := 0; i < len(src); i += 4 {
+	for i := 0; i+3 < len(src) && i+3 < len(dst); i += 4 {
 		dst[i], dst[i+1], dst[i+2], dst[i+3] = src[i+2], src[i+1], src[i], 255
 	}
-	return img, nil
+	return img
 }
 
 // Shot captures the screen, scales it to at most MaxSide pixels a side and
