@@ -23,6 +23,10 @@ const (
 	opAskScreenView = "ask_screen_view"
 )
 
+// maxWriteBytes is the most a write_file may write; the helper has the same
+// limit.
+const maxWriteBytes = 2 << 20
+
 // Run runs script on the helpee's PC. If the helper asks for approval, the
 // supporter is asked once; ErrApprovalDeclined if they decline. note says in
 // plain words what the script is for; the helpee's activity list shows it.
@@ -31,7 +35,7 @@ const (
 // helper's message if the helper reports one.
 func (s *Session) Run(ctx context.Context, script string, timeout time.Duration, note string) (proto.Result, error) {
 	run := proto.Run{Script: script, TimeoutSec: timeoutSec(timeout), Note: note}
-	rec := auditRecord{Op: opRun, Script: script}
+	rec := auditRecord{Op: opRun, run: &runAudit{Script: script}}
 	res, err := exchange[proto.Result](ctx, s, request{
 		typ: proto.TRun, body: run, reply: proto.TResult,
 		approval: func() Approval { return Approval{Action: ActionRun, Body: script, Note: note} },
@@ -41,7 +45,7 @@ func (s *Session) Run(ctx context.Context, script string, timeout time.Duration,
 		},
 	}, &rec)
 	if err == nil {
-		rec.ExitCode, rec.TimedOut = &res.ExitCode, res.TimedOut
+		rec.run.ExitCode, rec.run.TimedOut = &res.ExitCode, res.TimedOut
 	}
 	s.audit(rec, err)
 	return res, err
@@ -76,11 +80,17 @@ func (s *Session) ListDir(ctx context.Context, path, note string) (proto.DirList
 // decline.
 func (s *Session) WriteFile(ctx context.Context, path string, data []byte, note string) (proto.Written, error) {
 	w := proto.WriteFile{Path: path, Data: data, Note: note}
-	rec := auditRecord{Op: opWriteFile, Path: path, Bytes: new(int64(len(data)))}
+	rec := auditRecord{Op: opWriteFile, Path: path, Bytes: new(int64(len(data))), Approval: approvalNotNeeded}
+	if len(data) > maxWriteBytes {
+		// The helper refuses it too; this saves sending it.
+		err := fmt.Errorf("data is %d bytes; write_file writes at most 2 MiB (%d bytes)", len(data), maxWriteBytes)
+		s.audit(rec, err)
+		return proto.Written{}, err
+	}
 	written, err := exchange[proto.Written](ctx, s, request{
 		typ: proto.TWriteFile, body: w, reply: proto.TWritten,
 		approval: func() Approval {
-			return Approval{Action: ActionWrite, Body: writeApprovalBody(path, data), Note: note}
+			return Approval{Action: ActionWrite, Path: path, Body: writeApprovalBody(path, data), Note: note}
 		},
 		approved: func() any {
 			// The helper binds the approval to the path exactly as sent.

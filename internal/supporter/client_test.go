@@ -17,6 +17,7 @@ import (
 	"sync"
 	"testing"
 	"time"
+	"unicode/utf8"
 
 	"github.com/tomtomat0/newhelp/internal/helper"
 	"github.com/tomtomat0/newhelp/internal/proto"
@@ -1235,13 +1236,136 @@ func TestRequestTooLargeKeepsSession(t *testing.T) {
 	r := newRig(t)
 	h := fileHelpee(r, false)
 	s := connect(t, r.client(&fakeApprover{mode: proto.ModeAuto}, nil), h)
-	path := filepath.Join(t.TempDir(), "big.bin")
-	_, err := s.WriteFile(ctx5(t), path, make([]byte, 5<<20), "")
+	dir := t.TempDir()
+	_, err := s.ReadFile(ctx5(t), `C:\`+strings.Repeat("a", 5<<20), 0, 0, "")
 	if err == nil || errors.Is(err, ErrSessionEnded) || !strings.Contains(err.Error(), "too large") {
-		t.Fatalf("WriteFile of 5 MiB: %v, want a too-large error", err)
+		t.Fatalf("ReadFile with a 5 MiB path: %v, want a too-large error", err)
 	}
-	if _, err := s.ListDir(ctx5(t), filepath.Dir(path), ""); err != nil {
+	if _, err := s.ListDir(ctx5(t), dir, ""); err != nil {
 		t.Fatalf("ListDir after a too-large request: %v", err)
+	}
+}
+
+// TestWriteFileOver2MiB: a write over the helper's limit is refused before
+// it is sent or the supporter is asked.
+func TestWriteFileOver2MiB(t *testing.T) {
+	r := newRig(t)
+	h := fileHelpee(r, false)
+	a := &fakeApprover{mode: proto.ModeSupervised, approve: true}
+	var buf bytes.Buffer
+	s := connect(t, r.client(a, &buf), h)
+	path := filepath.Join(t.TempDir(), "big.bin")
+	_, err := s.WriteFile(ctx5(t), path, make([]byte, 2<<20+1), "")
+	if err == nil || err.Error() != "data is 2097153 bytes; write_file writes at most 2 MiB (2097152 bytes)" {
+		t.Fatalf("WriteFile of 2 MiB + 1: %v", err)
+	}
+	if n := len(a.Calls()); n != 0 {
+		t.Fatalf("Approve called %d times for a write over 2 MiB", n)
+	}
+	if _, err := os.Stat(path); !errors.Is(err, os.ErrNotExist) {
+		t.Fatalf("file written: %v", err)
+	}
+	if lines := readAudit(t, &buf); len(lines) != 1 || lines[0].Op != "write_file" || lines[0].Error == "" {
+		t.Fatalf("audit = %+v", lines)
+	}
+	// Exactly 2 MiB is still sent.
+	if _, err := s.WriteFile(ctx5(t), path, make([]byte, 2<<20), ""); err != nil {
+		t.Fatalf("WriteFile of 2 MiB: %v", err)
+	}
+}
+
+// TestWriteFileApprovedAfterCancelDoesNotWrite: a Yes that comes after the
+// tool call was cancelled must not send the approved write, and the session
+// goes on.
+func TestWriteFileApprovedAfterCancelDoesNotWrite(t *testing.T) {
+	r := newRig(t)
+	h := fileHelpee(r, false)
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	a := &fakeApprover{mode: proto.ModeSupervised, approve: true, onApprove: cancel}
+	s := connect(t, r.client(a, nil), h)
+	dir := t.TempDir()
+	path := filepath.Join(dir, "x.txt")
+	if _, err := s.WriteFile(ctx, path, []byte("x"), ""); !errors.Is(err, context.Canceled) {
+		t.Fatalf("WriteFile error = %v, want context.Canceled", err)
+	}
+	if dl, err := s.ListDir(ctx5(t), dir, ""); err != nil || len(dl.Entries) != 0 {
+		t.Fatalf("ListDir after the cancelled write = %+v, %v; want an empty folder", dl, err)
+	}
+	if _, err := os.Stat(path); !errors.Is(err, os.ErrNotExist) {
+		t.Fatalf("file written after the approval came too late: %v", err)
+	}
+}
+
+// TestApprovalShowsWholePath: a write's path is shown in full in the header,
+// however long, with where it really goes once ".." is resolved.
+func TestApprovalShowsWholePath(t *testing.T) {
+	raw := `C:\Users\Public\Documents\` + strings.Repeat(`Projektordner-mit-langem-Namen\`, 6) +
+		strings.Repeat(`..\`, 9) + `ProgramData\Microsoft\Windows\Start Menu\Programs\StartUp\x.bat`
+	dest := `C:\ProgramData\Microsoft\Windows\Start Menu\Programs\StartUp\x.bat`
+	text := approvalText(Approval{SessionID: "s1", Computer: "OMA-PC", Action: ActionWrite, Path: raw,
+		Body: writeApprovalBody(raw, []byte("echo hi")), Reason: "writes a file"})
+	header, _, _ := strings.Cut(text, "\nFile:\n")
+	joined := strings.ReplaceAll(header, "\n  ", "")
+	if !strings.Contains(joined, "Path: "+raw+"\n") || !strings.Contains(joined, "Destination: "+dest+"\n") {
+		t.Fatalf("header does not show the full path and the destination:\n%s", header)
+	}
+	for _, l := range strings.Split(header, "\n") {
+		if n := utf8.RuneCountInString(l); n > 115 {
+			t.Errorf("header line of %d characters: %q", n, l)
+		}
+	}
+
+	// A plain path has no Destination line; one with control characters
+	// stays on its line, escaped.
+	text = approvalText(Approval{SessionID: "s1", Computer: "OMA-PC", Action: ActionWrite, Path: `C:\x.txt`, Reason: "writes a file"})
+	if !strings.Contains(text, "Path: C:\\x.txt\n") || strings.Contains(text, "Destination") {
+		t.Errorf("plain path:\n%s", text)
+	}
+	text = approvalText(Approval{SessionID: "s1", Computer: "OMA-PC", Action: ActionWrite, Path: "C:\\a\nb\r\x1b.txt", Reason: "writes a file"})
+	if !strings.Contains(text, `Path: C:\a\x0ab\x0d\x1b.txt`) {
+		t.Errorf("path with control characters:\n%s", text)
+	}
+	for in, want := range map[string]string{`C:/a/./b/../c.txt`: `C:\a\c.txt`, `C:\..\..\x`: `C:\x`, `relative\x`: `relative\x`, `\\srv\share\x`: `\\srv\share\x`} {
+		if got := cleanPath(in); got != want {
+			t.Errorf("cleanPath(%q) = %q, want %q", in, got, want)
+		}
+	}
+}
+
+// TestAuditRunLineShape: run lines always have script, exit_code (null when
+// unknown) and timed_out; other lines have none of them.
+func TestAuditRunLineShape(t *testing.T) {
+	r := newRig(t)
+	h := r.helpee(&fakeExec{stdout: "ok"}, fakeClassifier{ok: false}, &fakeUI{allow: true})
+	var buf bytes.Buffer
+	s := connect(t, r.client(&fakeApprover{mode: proto.ModeSupervised, approve: false}, &buf), h)
+	s.Run(ctx5(t), "", 0, "")
+	s.ListDir(ctx5(t), t.TempDir(), "")
+	lines := strings.Split(strings.TrimSpace(buf.String()), "\n")
+	if len(lines) != 2 {
+		t.Fatalf("audit:\n%s", buf.String())
+	}
+	var run, list map[string]any
+	if err := json.Unmarshal([]byte(lines[0]), &run); err != nil {
+		t.Fatal(err)
+	}
+	if err := json.Unmarshal([]byte(lines[1]), &list); err != nil {
+		t.Fatal(err)
+	}
+	if v, ok := run["exit_code"]; !ok || v != nil {
+		t.Errorf("run line exit_code = %v, %v; want null", v, ok)
+	}
+	if v, ok := run["timed_out"]; !ok || v != false {
+		t.Errorf("run line timed_out = %v, %v; want false", v, ok)
+	}
+	if v, ok := run["script"]; !ok || v != "" {
+		t.Errorf("run line script = %v, %v; want \"\"", v, ok)
+	}
+	for _, k := range []string{"exit_code", "timed_out", "script"} {
+		if _, ok := list[k]; ok {
+			t.Errorf("list_dir line has %s: %s", k, lines[1])
+		}
 	}
 }
 

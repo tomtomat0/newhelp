@@ -494,6 +494,12 @@ func TestWriteFileToolBase64(t *testing.T) {
 			t.Errorf("write_file %v succeeded: %s", args, text(res))
 		}
 	}
+
+	big := base64.StdEncoding.EncodeToString(make([]byte, 2<<20+1))
+	res = call(t, r.cs, "write_file", map[string]any{"session": "s1", "path": path, "content": big, "encoding": "base64"})
+	if want := "data is 2097153 bytes; write_file writes at most 2 MiB (2097152 bytes)"; !res.IsError || text(res) != want {
+		t.Fatalf("write_file over 2 MiB = %v %q, want %q", res.IsError, text(res), want)
+	}
 }
 
 func TestWriteFileToolDeclined(t *testing.T) {

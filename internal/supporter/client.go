@@ -353,13 +353,25 @@ type auditRecord struct {
 	Computer string `json:"computer"`
 	Mode     string `json:"mode"`
 	Op       string `json:"op"` // "run", "read_file", "list_dir", "write_file", "screenshot", "system_info" or "ask_screen_view"
-	Script   string `json:"script,omitempty"`
 	Path     string `json:"path,omitempty"`
 	Bytes    *int64 `json:"bytes,omitempty"` // bytes read, written (or asked to be written), or received
 	Approval string `json:"approval"`
-	ExitCode *int   `json:"exit_code,omitempty"` // absent when no script ran to a result
-	TimedOut bool   `json:"timed_out,omitempty"`
+	run      *runAudit
 	Error    string `json:"error,omitempty"`
+}
+
+// runAudit holds the fields a run's audit line always has.
+type runAudit struct {
+	Script   string `json:"script"`
+	ExitCode *int   `json:"exit_code"` // null when the script did not run to a result
+	TimedOut bool   `json:"timed_out"`
+}
+
+// auditJSON is how an auditRecord is written: a run's fields are there
+// only for a run.
+type auditJSON struct {
+	auditRecord
+	*runAudit
 }
 
 // audit writes rec, with err as its error if not nil.
@@ -372,7 +384,7 @@ func (s *Session) audit(rec auditRecord, err error) {
 	}
 	rec.Time = time.Now().Format(time.RFC3339)
 	rec.Session, rec.Computer, rec.Mode = s.id, s.hello.Computer, string(s.hello.Mode)
-	b, err := json.Marshal(rec)
+	b, err := json.Marshal(auditJSON{rec, rec.run})
 	if err != nil {
 		return
 	}

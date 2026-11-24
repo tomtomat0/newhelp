@@ -2,6 +2,7 @@ package supporter
 
 import (
 	"fmt"
+	"path"
 	"strings"
 	"unicode"
 	"unicode/utf8"
@@ -22,6 +23,9 @@ const (
 	maxApprovalLineLen = 100
 	// maxApprovalNote is how many characters of the agent's note are shown.
 	maxApprovalNote = 200
+	// pathLineLen is how many characters of a path the header shows per
+	// line; a longer path goes on over more lines, always in full.
+	pathLineLen = 100
 )
 
 // Approval is a change the human supporter is asked to approve.
@@ -29,6 +33,9 @@ type Approval struct {
 	SessionID, Computer string
 	// Action is ActionRun or ActionWrite.
 	Action string
+	// Path is the file a write goes to, exactly as the agent gave it; ""
+	// for a run.
+	Path string
 	// Body is the script, or for a write the path, size and content (see
 	// writeApprovalBody).
 	Body string
@@ -38,8 +45,8 @@ type Approval struct {
 
 // writeApprovalBody is the Body of a write approval: the path and size, then
 // the content if it is UTF-8 text.
-func writeApprovalBody(path string, data []byte) string {
-	body := fmt.Sprintf("Path: %s\nSize: %d bytes\n\n", path, len(data))
+func writeApprovalBody(p string, data []byte) string {
+	body := fmt.Sprintf("Path: %s\nSize: %d bytes\n\n", p, len(data))
 	if !utf8.Valid(data) {
 		return body + "(binary data, not shown)"
 	}
@@ -47,12 +54,14 @@ func writeApprovalBody(path string, data []byte) string {
 }
 
 // approvalText is what the supporter reads before approving a change: a
-// header with the computer, session, action, reason and the agent's note,
-// then the body. Everything comes from the agent or the helper side, so
-// anything that could make the text look different from what is approved
-// (control characters, bidi and zero-width characters, screens of blank
-// lines) is shown as a visible escape. A body that does not fit is cut, with
-// a warning to decline unless it has been reviewed in full.
+// header with the computer, session, action, reason, the file a write goes to
+// (in full, and where it ends up once "." and ".." are resolved, if that
+// differs) and the agent's note, then the body. Everything comes from the
+// agent or the helper side, so anything that could make the text look
+// different from what is approved (control characters, bidi and zero-width
+// characters, screens of blank lines) is shown as a visible escape. A body
+// that does not fit is cut, with a warning to decline unless it has been
+// reviewed in full; the path never is.
 func approvalText(a Approval) string {
 	noun, label := "script", "Script"
 	if a.Action == ActionWrite {
@@ -62,12 +71,55 @@ func approvalText(a Approval) string {
 	if warning != "" {
 		warning += " Decline unless you have reviewed the full " + noun + ".\n\n"
 	}
+	target := ""
+	if a.Path != "" {
+		target = "Path: " + approvalPath(a.Path) + "\n"
+		if dest := cleanPath(a.Path); dest != a.Path {
+			target += "Destination: " + approvalPath(dest) + "\n"
+		}
+		target += "\n"
+	}
 	note := ""
 	if n := approvalNote(a.Note); n != "" {
 		note = "Agent's note: " + n + "\n\n"
 	}
-	return fmt.Sprintf("The AI agent wants to %s on %s (session %s).\n\nReason: %s\n\n%s%s%s:\n%s\n\nAllow this change?",
-		visible(a.Action), visible(a.Computer), a.SessionID, visible(a.Reason), note, warning, label, shown)
+	return fmt.Sprintf("The AI agent wants to %s on %s (session %s).\n\nReason: %s\n\n%s%s%s%s:\n%s\n\nAllow this change?",
+		visible(a.Action), visible(a.Computer), a.SessionID, visible(a.Reason), target, note, warning, label, shown)
+}
+
+// cleanPath is where the helper writes p: a full local path is cleaned as
+// the helper's checkPath cleans it (slashes become backslashes, "." and ".."
+// parts are resolved, ".." at the root stays there); anything else is
+// returned as it is, since the helper refuses it.
+func cleanPath(p string) string {
+	s := strings.ReplaceAll(p, `\`, "/")
+	if len(s) < 3 || !('a' <= s[0] && s[0] <= 'z' || 'A' <= s[0] && s[0] <= 'Z') || s[1] != ':' || s[2] != '/' {
+		return p
+	}
+	return s[:2] + strings.ReplaceAll(path.Clean(s[2:]), "/", `\`)
+}
+
+// approvalPath shows p in full, never cut: escaped (line breaks and tabs
+// too, so it stays one path) and broken into lines of at most pathLineLen
+// characters, preferably after a backslash; each further line is indented
+// by two spaces.
+func approvalPath(p string) string {
+	p = strings.NewReplacer("\r", `\x0d`, "\n", `\x0a`, "\t", `\x09`).Replace(p)
+	r := []rune(visible(p))
+	var lines []string
+	for len(r) > pathLineLen {
+		cut := pathLineLen
+		for i := pathLineLen; i > pathLineLen/2; i-- {
+			if r[i-1] == '\\' {
+				cut = i
+				break
+			}
+		}
+		lines = append(lines, string(r[:cut]))
+		r = r[cut:]
+	}
+	lines = append(lines, string(r))
+	return strings.Join(lines, "\n  ")
 }
 
 // approvalNote is the agent's note on one line, escaped and cut to
