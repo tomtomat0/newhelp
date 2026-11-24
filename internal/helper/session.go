@@ -479,9 +479,6 @@ func errorOutcome(id, msg string) outcome {
 	return outcome{proto.TError, id, proto.Error{Message: msg}}
 }
 
-// notSupported answers a request whose handler is not written yet.
-func notSupported(id string) outcome { return errorOutcome(id, "not supported") }
-
 // handleReadFile answers a read_file request. Reading needs no approval in
 // either mode.
 func (s *session) handleReadFile(ctx context.Context, mode proto.Mode, id string, r proto.ReadFile) outcome {
@@ -560,7 +557,15 @@ func (s *session) handleScreenshot(ctx context.Context, mode proto.Mode, id stri
 
 // handleSystemInfo answers a system_info request.
 func (s *session) handleSystemInfo(ctx context.Context, mode proto.Mode, id string, r proto.SystemInfo) outcome {
-	return notSupported(id)
+	if s.d.SystemInfo == nil {
+		return errorOutcome(id, "system information is not available")
+	}
+	info, err := s.d.SystemInfo(ctx)
+	if err != nil {
+		return errorOutcome(id, "could not read system information: "+err.Error())
+	}
+	s.d.UI.Activity(ActSystemInfo, noteOr(r.Note, ""))
+	return outcome{proto.TSysInfo, id, proto.SysInfo{Info: info}}
 }
 
 // handleAskScreenView answers an ask_screen_view request with whether

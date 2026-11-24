@@ -1080,23 +1080,10 @@ func TestDispatchBusy(t *testing.T) {
 	h.recvType(proto.TResult, "b1", nil)
 }
 
-// TestNewRequestsDispatched: each new request type reaches its handler and
-// is answered with its ID; the stub says "not supported" until Task 4
-// fills it in. The other tools have their own tests.
+// TestNewRequestsDispatched: a malformed body gets "invalid <type>" with
+// its ID, and the session carries on. The tools have their own tests.
 func TestNewRequestsDispatched(t *testing.T) {
 	h := started(t, proto.ModeAuto)
-	for _, req := range newRequests {
-		switch req.typ {
-		case proto.TReadFile, proto.TListDir, proto.TWriteFile, proto.TScreenshot, proto.TAskScreenView:
-			continue
-		}
-		h.send(req.typ, "x-"+req.typ, req.body)
-		var e proto.Error
-		h.recvType(proto.TError, "x-"+req.typ, &e)
-		if e.Message != "not supported" {
-			t.Fatalf("%s: error = %q, want not supported", req.typ, e.Message)
-		}
-	}
 	h.sendRaw([]byte(`{"type":"read_file","id":"bad","body":{"path":42}}`))
 	var e proto.Error
 	h.recvType(proto.TError, "bad", &e)
@@ -1368,5 +1355,48 @@ func TestAskScreenViewClosedByEnd(t *testing.T) {
 	h.send(proto.TEnd, "", proto.End{})
 	if err := h.wait(); err != nil {
 		t.Fatalf("Serve = %v", err)
+	}
+}
+
+// TestSystemInfoNoClassifier: system_info runs without the classifier in
+// every mode and is logged; failures become errors and are not logged.
+func TestSystemInfoNoClassifier(t *testing.T) {
+	for _, mode := range []proto.Mode{proto.ModeSupervised, proto.ModeAuto} {
+		h := startedDeps(t, mode, func(d *Deps) {
+			d.SystemInfo = func(ctx context.Context) (json.RawMessage, error) {
+				return json.RawMessage(`{"os":{"build":"26100"}}`), nil
+			}
+		})
+		h.cls.ok = false
+		h.send(proto.TSystemInfo, "s1", proto.SystemInfo{Note: "Checking the PC"})
+		var got proto.SysInfo
+		h.recvType(proto.TSysInfo, "s1", &got)
+		if string(got.Info) != `{"os":{"build":"26100"}}` {
+			t.Fatalf("%s: info = %s", mode, got.Info)
+		}
+		if h.cls.Calls() != 0 {
+			t.Fatalf("%s: classifier called", mode)
+		}
+		if a := lastAct(t, h); a != (activity{ActSystemInfo, "Checking the PC"}) {
+			t.Fatalf("%s: activity = %+v", mode, a)
+		}
+	}
+}
+
+func TestSystemInfoErrors(t *testing.T) {
+	h := started(t, proto.ModeAuto)
+	h.send(proto.TSystemInfo, "s1", proto.SystemInfo{})
+	var e proto.Error
+	h.recvType(proto.TError, "s1", &e)
+	if e.Message != "system information is not available" {
+		t.Fatalf("error = %q", e.Message)
+	}
+	h = startedDeps(t, proto.ModeAuto, func(d *Deps) {
+		d.SystemInfo = func(ctx context.Context) (json.RawMessage, error) { return nil, errors.New("boom") }
+	})
+	h.send(proto.TSystemInfo, "s2", proto.SystemInfo{})
+	h.recvType(proto.TError, "s2", &e)
+	if e.Message != "could not read system information: boom" {
+		t.Fatalf("error = %q", e.Message)
 	}
 }
