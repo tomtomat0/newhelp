@@ -35,3 +35,14 @@ func TestNoteOr(t *testing.T) {
 		}
 	}
 }
+
+func TestPathDetail(t *testing.T) {
+	if got := pathDetail(`C:\Users\oma\a.txt`); got != `C:\Users\oma\a.txt` {
+		t.Errorf("pathDetail = %q", got)
+	}
+	long := `C:\` + strings.Repeat("d\u202e", 100) + `\file.txt`
+	got := pathDetail(long)
+	if n := len([]rune(got)); n != maxNote || !strings.HasPrefix(got, "…") || !strings.HasSuffix(got, `d\file.txt`) || strings.ContainsRune(got, '\u202e') {
+		t.Errorf("pathDetail(long) = %q (%d characters)", got, n)
+	}
+}

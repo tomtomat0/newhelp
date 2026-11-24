@@ -7,7 +7,9 @@ package helper
 
 import (
 	"bytes"
+	"errors"
 	"fmt"
+	"io/fs"
 	"os"
 	"path/filepath"
 	"strings"
@@ -194,6 +196,49 @@ func TestListDirTruncates(t *testing.T) {
 	}
 }
 
+// fakeEntry is a DirEntry for dirList tests.
+type fakeEntry struct {
+	name string
+	dir  bool
+}
+
+func (e fakeEntry) Name() string               { return e.name }
+func (e fakeEntry) IsDir() bool                { return e.dir }
+func (e fakeEntry) Type() fs.FileMode          { return fakeInfo(e).Mode().Type() }
+func (e fakeEntry) Info() (fs.FileInfo, error) { return fakeInfo(e), nil }
+
+type fakeInfo fakeEntry
+
+func (i fakeInfo) Name() string       { return i.name }
+func (i fakeInfo) Size() int64        { return 7 }
+func (i fakeInfo) ModTime() time.Time { return time.Date(2026, 11, 24, 12, 0, 0, 0, time.Local) }
+func (i fakeInfo) IsDir() bool        { return i.dir }
+func (i fakeInfo) Sys() any           { return nil }
+func (i fakeInfo) Mode() fs.FileMode {
+	if i.dir {
+		return fs.ModeDir
+	}
+	return 0
+}
+
+// TestDirListPartialRead: when reading a folder fails part way, the entries
+// read so far are returned and marked truncated. A real folder can't be made
+// to fail part way reliably, so dirList is tested with the entries and error
+// ReadDir would return.
+func TestDirListPartialRead(t *testing.T) {
+	des := []fs.DirEntry{fakeEntry{"b.txt", false}, fakeEntry{"sub", true}}
+	dl := dirList(`C:\x`, des, errors.New("network name no longer available"))
+	if !dl.Truncated || len(dl.Entries) != 2 || dl.Entries[0].Name != "sub" || dl.Entries[1].Size != 7 {
+		t.Fatalf("dirList = %+v", dl)
+	}
+	if m := dl.Entries[0].Modified; m.Location() != time.UTC {
+		t.Fatalf("modified %v not in UTC", m)
+	}
+	if dl := dirList(`C:\x`, des, nil); dl.Truncated {
+		t.Fatal("complete list marked truncated")
+	}
+}
+
 // dirNames lists the names in dir.
 func dirNames(t *testing.T, dir string) []string {
 	t.Helper()
@@ -268,19 +313,37 @@ func TestWriteFileMissingParent(t *testing.T) {
 	if err := os.WriteFile(file, nil, 0o666); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := writeFile(proto.WriteFile{Path: filepath.Join(file, "a.txt"), Data: []byte("hi")}); err == nil {
-		t.Fatal("writeFile below a file succeeded")
+	_, err = writeFile(proto.WriteFile{Path: filepath.Join(file, "a.txt"), Data: []byte("hi")})
+	if err == nil || !strings.Contains(err.Error(), file+" is not a folder") {
+		t.Fatalf("writeFile below a file = %v", err)
 	}
+	if names := dirNames(t, dir); strings.Join(names, " ") != "file.txt" {
+		t.Fatalf("folder holds %v", names)
+	}
+	fileIs(t, file, "")
 }
 
-func TestPathDetail(t *testing.T) {
-	if got := pathDetail(`C:\Users\oma\a.txt`); got != `C:\Users\oma\a.txt` {
-		t.Errorf("pathDetail = %q", got)
+// TestWriteFileFailureRemovesTemp: a write that fails after the temp file
+// exists (the rename over a read-only file is denied) leaves no temp file
+// and the file as it was.
+func TestWriteFileFailureRemovesTemp(t *testing.T) {
+	dir := t.TempDir()
+	path := filepath.Join(dir, "locked.txt")
+	if err := os.WriteFile(path, []byte("original"), 0o666); err != nil {
+		t.Fatal(err)
 	}
-	long := `C:\` + strings.Repeat("d\u202e", 100) + `\file.txt`
-	got := pathDetail(long)
-	if n := len([]rune(got)); n != maxNote || !strings.HasPrefix(got, "…") || !strings.HasSuffix(got, `d\file.txt`) || strings.ContainsRune(got, '\u202e') {
-		t.Errorf("pathDetail(long) = %q (%d characters)", got, n)
+	if err := os.Chmod(path, 0o444); err != nil { // sets the read-only attribute
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { os.Chmod(path, 0o666) })
+
+	_, err := writeFile(proto.WriteFile{Path: path, Data: []byte("new")})
+	if err == nil || !strings.Contains(err.Error(), "access to "+path+" is denied") {
+		t.Fatalf("writeFile = %v, want access denied", err)
+	}
+	fileIs(t, path, "original")
+	if names := dirNames(t, dir); strings.Join(names, " ") != "locked.txt" {
+		t.Fatalf("folder holds %v; the temp file was left behind", names)
 	}
 }
 
@@ -384,6 +447,9 @@ func TestWriteFileSupervisedNeedsApproval(t *testing.T) {
 	var e proto.Error
 	h.send(proto.TWriteFile, "w5", proto.WriteFile{Path: `C:\x\CON`, Data: []byte("hi")})
 	h.recvType(proto.TError, "w5", &e)
+	if e.Message != `"CON" is a Windows device name, not a file` {
+		t.Fatalf("error = %q", e.Message)
+	}
 	h.send(proto.TWriteFile, "w6", proto.WriteFile{Path: path, Data: make([]byte, MaxWriteBytes+1)})
 	h.recvType(proto.TError, "w6", &e)
 	if !strings.Contains(e.Message, "2 MiB") {

@@ -3,6 +3,7 @@ package helper
 import (
 	"strings"
 	"unicode"
+	"unicode/utf8"
 )
 
 // maxNote is the most characters of a note the helpee is shown.
@@ -38,4 +39,15 @@ func noteOr(note, fallback string) string {
 		return fallback
 	}
 	return note
+}
+
+// pathDetail makes a path fit the helpee's activity list: printable, and
+// cut to maxNote characters keeping its end (the file name), marked with "…".
+func pathDetail(p string) string {
+	p = printable(p)
+	if utf8.RuneCountInString(p) <= maxNote {
+		return p
+	}
+	r := []rune(p)
+	return "…" + string(r[len(r)-(maxNote-1):])
 }

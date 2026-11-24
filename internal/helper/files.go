@@ -11,7 +11,6 @@ import (
 	"path"
 	"slices"
 	"strings"
-	"unicode/utf8"
 
 	"github.com/tomtomat0/newhelp/internal/proto"
 )
@@ -151,7 +150,13 @@ func listDir(l proto.ListDir) (proto.DirList, error) {
 	if err != nil && len(des) == 0 {
 		return proto.DirList{}, fileError(p, err)
 	}
-	entries := make([]proto.DirEntry, 0, min(len(des), MaxDirEntries))
+	return dirList(p, des, err), nil
+}
+
+// dirList makes the reply for folder p from the entries ReadDir returned and
+// its error: if reading stopped part way, the list is marked truncated.
+func dirList(p string, des []fs.DirEntry, readErr error) proto.DirList {
+	entries := make([]proto.DirEntry, 0, len(des))
 	for _, de := range des {
 		info, err := de.Info()
 		if err != nil {
@@ -175,11 +180,11 @@ func listDir(l proto.ListDir) (proto.DirList, error) {
 		}
 		return strings.Compare(a.Name, b.Name)
 	})
-	dl := proto.DirList{Path: p, Entries: entries}
+	dl := proto.DirList{Path: p, Entries: entries, Truncated: readErr != nil}
 	if len(entries) > MaxDirEntries {
 		dl.Entries, dl.Truncated = entries[:MaxDirEntries], true
 	}
-	return dl, nil
+	return dl
 }
 
 // checkWrite checks a write_file request before anything is written or the
@@ -245,15 +250,4 @@ func writeFile(w proto.WriteFile) (proto.Written, error) {
 		return proto.Written{}, fileError(p, err)
 	}
 	return proto.Written{Path: p, Bytes: int64(len(w.Data))}, nil
-}
-
-// pathDetail makes a path fit the helpee's activity list: printable, and
-// cut to maxNote characters keeping its end (the file name), marked with "…".
-func pathDetail(p string) string {
-	p = printable(p)
-	if utf8.RuneCountInString(p) <= maxNote {
-		return p
-	}
-	r := []rune(p)
-	return "…" + string(r[len(r)-(maxNote-1):])
 }
