@@ -1,7 +1,7 @@
 // Command relay runs the RemoteHelp relay and manages its supporter accounts.
 //
 //	relay adduser --db accounts.json --name Tom
-//	relay serve --db accounts.json --listen :8080 [--tls-cert f --tls-key f]
+//	relay serve --db accounts.json [--devices devices.json] --listen :8080 [--tls-cert f --tls-key f]
 package main
 
 import (
@@ -11,6 +11,7 @@ import (
 	"log"
 	"net/http"
 	"os"
+	"path/filepath"
 	"time"
 
 	"github.com/tomtomat0/newhelp/internal/relay"
@@ -23,6 +24,7 @@ Usage:
       Create a supporter account and print its token (shown only once).
   relay serve --db accounts.json --listen :8080 [--tls-cert cert.pem --tls-key key.pem]
       Run the relay. Accounts are read at start; restart after adduser.
+      Permanent-access devices are kept in --devices (default: devices.json next to --db).
 `
 
 func main() {
@@ -78,6 +80,7 @@ func serve(args []string) error {
 	fs := flag.NewFlagSet("serve", flag.ContinueOnError)
 	db := fs.String("db", "accounts.json", "accounts file")
 	listen := fs.String("listen", ":8080", "listen address")
+	devicesPath := fs.String("devices", "", "devices file (default devices.json beside --db)")
 	cert := fs.String("tls-cert", "", "TLS certificate file (enables HTTPS with --tls-key)")
 	key := fs.String("tls-key", "", "TLS key file")
 	if err := fs.Parse(args); err != nil {
@@ -90,9 +93,16 @@ func serve(args []string) error {
 	if err != nil {
 		return err
 	}
+	if *devicesPath == "" {
+		*devicesPath = filepath.Join(filepath.Dir(*db), "devices.json")
+	}
+	devs, err := relay.LoadDevices(*devicesPath)
+	if err != nil {
+		return err
+	}
 	srv := &http.Server{
 		Addr:              *listen,
-		Handler:           relay.NewServer(acc, relay.Options{}).Handler(),
+		Handler:           relay.NewServer(acc, relay.Options{Devices: devs}).Handler(),
 		ReadHeaderTimeout: 10 * time.Second,
 	}
 	if *cert != "" {

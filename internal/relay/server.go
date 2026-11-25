@@ -54,6 +54,14 @@ type Options struct {
 	// PingTimeout (default 10s), so a peer whose network silently went away
 	// does not keep the session open.
 	PingInterval, PingTimeout time.Duration
+
+	// Devices is the registry of permanent-access devices. Nil: the device
+	// endpoints answer 404.
+	Devices *Devices
+	// DeviceAnswerTimeout is how long a supporter waits for the device to open
+	// its session socket; SessionTokenTTL is how long that session token is
+	// valid. Both default to 30s.
+	DeviceAnswerTimeout, SessionTokenTTL time.Duration
 }
 
 // Server is the relay's HTTP handler state.
@@ -64,6 +72,12 @@ type Server struct {
 	mu       sync.Mutex
 	channels map[string]*channel
 	attempts map[string][]time.Time // client IP -> supporter attempts in the last minute
+
+	// Device state, all guarded by mu.
+	devAttempts map[string][]time.Time // client IP -> device-side attempts in the last minute
+	devConns    map[string]*deviceConn // online devices by ID
+	tokens      map[string]*devSession // session tokens not yet used
+	devBusy     map[string]*devSession // device ID -> its pending or joined session
 }
 
 // channel is one helper waiting for, or connected to, a supporter.
@@ -99,19 +113,33 @@ func NewServer(acc *Accounts, opts Options) *Server {
 	if opts.PingTimeout <= 0 {
 		opts.PingTimeout = 10 * time.Second
 	}
+	if opts.DeviceAnswerTimeout <= 0 {
+		opts.DeviceAnswerTimeout = 30 * time.Second
+	}
+	if opts.SessionTokenTTL <= 0 {
+		opts.SessionTokenTTL = 30 * time.Second
+	}
 	return &Server{
-		acc:      acc,
-		opts:     opts,
-		channels: make(map[string]*channel),
-		attempts: make(map[string][]time.Time),
+		acc:         acc,
+		opts:        opts,
+		channels:    make(map[string]*channel),
+		attempts:    make(map[string][]time.Time),
+		devAttempts: make(map[string][]time.Time),
+		devConns:    make(map[string]*deviceConn),
+		tokens:      make(map[string]*devSession),
+		devBusy:     make(map[string]*devSession),
 	}
 }
 
-// Handler serves GET /v1/helper and GET /v1/supporter.
+// Handler serves GET /v1/helper and GET /v1/supporter, and, if a device
+// registry is configured, the device endpoints.
 func (s *Server) Handler() http.Handler {
 	mux := http.NewServeMux()
 	mux.HandleFunc("GET /v1/helper", s.handleHelper)
 	mux.HandleFunc("GET /v1/supporter", s.handleSupporter)
+	if s.opts.Devices != nil {
+		s.deviceRoutes(mux)
+	}
 	return mux
 }
 
@@ -173,6 +201,14 @@ func (s *Server) handleHelper(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *Server) handleSupporter(w http.ResponseWriter, r *http.Request) {
+	if r.URL.Query().Has("device") {
+		if s.opts.Devices == nil {
+			http.NotFound(w, r)
+			return
+		}
+		s.handleSupporterDevice(w, r)
+		return
+	}
 	c, err := websocket.Accept(w, r, nil)
 	if err != nil {
 		return
@@ -379,24 +415,29 @@ func (s *Server) channelCount() int {
 // allowAttempt records a supporter attempt from ip and reports whether it is
 // within the per-minute limit.
 func (s *Server) allowAttempt(ip string) bool {
+	return s.allowIn(s.attempts, ip, s.opts.SupporterAttemptsPerMinute)
+}
+
+// allowIn is allowAttempt over the attempt map m with its own limit.
+func (s *Server) allowIn(m map[string][]time.Time, ip string, limit int) bool {
 	now := s.opts.Now()
 	cutoff := now.Add(-time.Minute)
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	for k, ts := range s.attempts { // drop stale entries so the map stays small
+	for k, ts := range m { // drop stale entries so the map stays small
 		if !ts[len(ts)-1].After(cutoff) {
-			delete(s.attempts, k)
+			delete(m, k)
 		}
 	}
-	recent := s.attempts[ip]
+	recent := m[ip]
 	for len(recent) > 0 && !recent[0].After(cutoff) {
 		recent = recent[1:]
 	}
-	if len(recent) >= s.opts.SupporterAttemptsPerMinute {
-		s.attempts[ip] = recent
+	if len(recent) >= limit {
+		m[ip] = recent
 		return false
 	}
-	s.attempts[ip] = append(recent, now)
+	m[ip] = append(recent, now)
 	return true
 }
 
