@@ -33,7 +33,7 @@
 8. Approval for `write_file` is bound to `proto.WriteHash(path, data)` (same trust model as M1's script hash).
 9. Supporter approval dialog: scrollable read-only text with the whole (escaped) script or file preview, Approve enabled after 2 s, Decline is the default and Esc/close declines. The 40-line cap goes; the escaping stays.
 10. `--console` keeps the M1 console UI (no screen view there); `--no-admin` skips elevation for local testing.
-11. Deferred to later: supporter live feed/stop window for Auto mode, approval proof the agent can't drive, launching programs that outlive a script, app icon resource.
+11. Deferred to later: approval proof the agent can't drive, launching programs that outlive a script, app icon resource. (The supporter live feed with Stop was first deferred, then added as Task 8 at 01:15 because the build was ahead of schedule.)
 
 ## Review Focus
 
@@ -255,7 +255,36 @@ New i18n keys (en / de): `banner_idle` "Not connected"/"Nicht verbunden"; `banne
 - [ ] **Step 1: Tests:** `TestApprovalDialogApprove` (post a click on Approve after the delay → true), `TestApprovalDialogApproveDisabledEarly` (click before the delay → ignored), `TestApprovalDialogCtx` (ctx cancel → false, window gone), `TestApprovalTextFullBody` (a 70-line script appears whole; control and bidi characters still escaped).
 - [ ] **Step 2–4:** run → FAIL, implement, run → PASS. **Step 5: Commit** `feat(supporter): scrollable approval dialog`
 
-### Task 8: End-to-end tests and docs
+### Task 8: Supporter live feed, Stop and switch to Supervised (added 01:15 — spec §7.5 "Auto mode: … the human sees a live feed of commands and can stop the agent or end the session instantly")
+
+**Files:**
+- Modify: `internal/proto/proto.go` (+ test), `internal/helper/session.go` (+ test), `internal/helper/window_windows.go`, `internal/helper/console_windows.go`, `internal/i18n/i18n.go`
+- Modify: `internal/supporter/client.go` / `requests.go` / `manager.go` (+ tests)
+- Create: `internal/supporter/feed.go` (portable event model + test), `internal/supporter/feedwin_windows.go` (+ test), `feedwin_other.go` (no-op)
+- Modify: `cmd/supporter/main.go` (`mcp` opens the feed window; `--no-window` turns it off)
+
+**Interfaces — Produces:**
+```go
+// proto
+const TCancel = "cancel"     // Envelope.ID = the ID of the request to stop; no body; no reply of its own
+const TSetMode = "set_mode"  // body SetMode; reply TModeSet with the same ID
+type SetMode struct { Mode Mode `json:"mode"` }   // only "supervised" is accepted (Auto → Supervised); anything else → error{"only supervised can be set"}
+const TModeSet = "mode_set"; type ModeSet struct { Mode Mode `json:"mode"` }
+// helper: UI gains ModeChanged(mode proto.Mode) (banner/console text update)
+// supporter
+type FeedEvent struct { Time time.Time; SessionID, Computer string; Op, Detail, Outcome string; Mode proto.Mode; Ended bool }
+type Feed struct{ … }                                  // fan-out of events; Subscribe() (<-chan FeedEvent, func()); keeps the last 500 for late subscribers
+func (m *Manager) Feed() *Feed                         // every request start ("running"), result ("ok", "exit 1", "declined", "error: …", "stopped"), connect, mode change, end
+func (s *Session) StopCurrent(ctx context.Context) error   // sends cancel for the in-flight request ID; no-op if idle
+func (s *Session) SetSupervised(ctx context.Context) error // Auto → Supervised; Hello().Mode reflects it
+```
+The helper handles `cancel` and `set_mode` in its main loop even while busy: `cancel` with the running request's ID cancels its work context, and the request is answered with `error{"stopped by the supporter"}`; a `cancel` for any other ID is ignored. `set_mode supervised` switches the mode for all later requests (a request already running is not affected), logs a helpee activity line (i18n `act_mode_supervised`: "Changes now need the supporter's approval" / "Änderungen brauchen jetzt die Freigabe des Helfers") and calls `UI.ModeChanged`.
+
+Feed window (winui, TopMost off, 720×420 DIPs, title "RemoteHelp – activity"): one ListBox of `15:04:05  s1  PC-NAME  run  Get-Service …  → ok` lines (detail escaped with `visible()`, one line, ≤ 120 chars), buttons **Stop current command**, **Require approval (Supervised)**, **End session** acting on the session selected in a session ComboBox-free design: the buttons act on the session of the selected feed line, or on the only open session. `supporter mcp` opens it on its own locked thread when the first session connects; closing it just hides it until the next session connects. The agent has no tool for any of this.
+- [ ] **Step 1: Tests:** proto round-trip for SetMode/ModeSet; helper `TestCancelStopsRunningCommand` (executor blocks until ctx done → reply `error{"stopped by the supporter"}`, next run works), `TestCancelOtherIDIgnored`, `TestSetModeSupervised` (Auto session; after set_mode, a non-read-only run gets approval_required; activity + ModeChanged called), `TestSetModeAutoRejected`; supporter `TestStopCurrent` (real helper, blocking fake exec; Run returns an error mentioning "stopped"), `TestSetSupervised`, `TestFeedEvents` (connect, running, ok, declined, ended in order; late subscriber gets the backlog); feed window `TestFeedWindowLines` and `TestFeedWindowStopButton` (real hidden window, simulated click calls StopCurrent on the right session).
+- [ ] **Step 2–4:** run → FAIL, implement, run `go test ./... && go vet ./...` → PASS. **Step 5: Commit** `feat: supporter live feed with Stop, Require approval and End`
+
+### Task 9: End-to-end tests and docs
 
 **Files:**
 - Modify: `internal/e2e/e2e_test.go`, `README.md`, `docs/superpowers/2026-11-20-m1-followups.md`, `scripts/start-local.ps1` (hint text only)
@@ -263,4 +292,4 @@ New i18n keys (en / de): `banner_idle` "Not connected"/"Nicht verbunden"; `banne
 - [ ] **Step 1: Tests:** `TestE2EFileTools` (real helper file tools over relay + encryption: write in Auto mode, read back, list); `TestE2EScreenshotFlow` (fake capture; off → ErrScreenViewOff; AskScreenView with allowing UI → screenshot succeeds); `TestE2ESystemInfo` (fake SystemInfo JSON passes through).
 - [ ] **Step 2: Run** `go test ./...` → PASS.
 - [ ] **Step 3: Docs:** README: agent tools list, `note`, screen view, helpee instructions now "click **Erlauben**/**Allow**" and the window, `--console` / `--no-admin`, smoke test steps for the window, screenshot (toggle on/off), write_file approval dialog. Follow-ups: tick what M2 resolved, add what this milestone deferred (Decision 11 and review findings).
-- [ ] **Step 4: Commit** `test(e2e),docs: M2 tools and helper window`; push `main`.
+- [ ] **Step 4: Commit** `test(e2e),docs: M2 tools, helper window and live feed` (README also covers the feed window, Stop and Require approval). Do not push; the controller pushes after the final review.
