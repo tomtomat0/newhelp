@@ -185,11 +185,14 @@ func exchange[T any](ctx context.Context, s *Session, r request, rec *auditRecor
 		s.publish(mode, rec.Op, feedDetail(*rec), outcomeWaiting, false)
 		ok := false
 		if ap := s.c.Approver; ap != nil {
-			ok, err = ap.Approve(ctx, a)
+			ok, err = s.approve(ctx, ap, a)
 			ok = ok && err == nil
 		}
 		if !ok {
 			rec.Approval = approvalDeclined
+			if s.ended() {
+				return out, s.endedErr()
+			}
 			return out, ErrApprovalDeclined
 		}
 		rec.Approval = approvalGiven
@@ -221,12 +224,30 @@ func exchange[T any](ctx context.Context, s *Session, r request, rec *auditRecor
 	}
 }
 
+// approve asks ap to approve a, closing the question (declined) if the
+// session ends first: nothing is left to approve then.
+func (s *Session) approve(ctx context.Context, ap Approver, a Approval) (bool, error) {
+	ctx, cancel := context.WithCancel(ctx)
+	defer cancel()
+	go func() {
+		select {
+		case <-s.done:
+			cancel()
+		case <-ctx.Done():
+		}
+	}()
+	return ap.Approve(ctx, a)
+}
+
 // request sends body as a typ message under a new ID and waits for its reply.
 // Until the reply arrives, the ID is the session's current request, which
-// StopCurrent stops. If ctx ends first, the helper is still working on the
-// request, so the next one must not start before its reply arrives: *release
-// is replaced so the busy token is handed back only then. A message too
-// large for the channel is an error for this request only.
+// StopCurrent stops. If ctx ends first (the agent gave up on the call), the
+// helper is told to cancel the request, which it ignores if it has finished
+// meanwhile; the cancel is recorded in the audit log and the feed. The
+// helper may still be working on it, so the next request must not start
+// before its reply arrives: *release is replaced so the busy token is
+// handed back only then. A message too large for the channel is an error
+// for this request only.
 func (s *Session) request(ctx context.Context, typ string, body any, release *func()) (proto.Envelope, error) {
 	if s.ended() {
 		return proto.Envelope{}, s.endedErr()
@@ -266,7 +287,16 @@ func (s *Session) request(ctx context.Context, typ string, body any, release *fu
 	case <-ctx.Done():
 		free := *release
 		*release = func() {}
+		mode := s.Hello().Mode
 		go func() {
+			// Not the caller's ctx: it has ended. A failed send means the
+			// connection is gone, which ends the session.
+			if err := s.send(proto.TCancel, id, nil); err != nil {
+				s.shutdown("connection lost")
+				s.control(opCancel, id, "", mode, s.endedErr())
+			} else {
+				s.control(opCancel, id, outcomeCancelSent, mode, nil)
+			}
 			select {
 			case <-reply:
 			case <-s.done:

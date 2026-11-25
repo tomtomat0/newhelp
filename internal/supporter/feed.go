@@ -15,6 +15,7 @@ const (
 	opConnect = "connect"
 	opSetMode = "set_mode"
 	opStop    = "stop"
+	opCancel  = "cancel" // a call the agent gave up on: the helper is told to cancel it
 	opEnd     = "end"
 )
 
@@ -29,6 +30,7 @@ const (
 	outcomeStopped           = "stopped"
 	outcomeSupervised        = "now supervised"
 	outcomeNothingToStop     = "nothing to stop"
+	outcomeCancelSent        = "cancel sent (call given up)"
 )
 
 const (
@@ -44,7 +46,9 @@ const (
 // approval") or its outcome ("ok", "exit <n>", "declined", "stopped",
 // "error: <message>"), a session connecting ("connected (<mode>)"), the
 // supporter switching it to Supervised ("now supervised", "already
-// supervised") or pressing Stop ("stop sent", "nothing to stop"), or the
+// supervised") or pressing Stop ("stop sent", "nothing to stop"), the
+// helper being told to cancel a call the agent gave up on ("cancel sent
+// (call given up)"), or the
 // session ending ("ended (<reason>)", Ended set). Mode is the session's mode
 // when the event happened, for a request the mode it started in.
 // Detail is the script or path as the agent sent it, and Computer is the
@@ -141,7 +145,7 @@ const (
 
 // sessionOps are the feed ops that are not requests; Line leaves their op
 // out, as the outcome says it all.
-var sessionOps = map[string]bool{opConnect: true, opSetMode: true, opStop: true, opEnd: true}
+var sessionOps = map[string]bool{opConnect: true, opSetMode: true, opStop: true, opCancel: true, opEnd: true}
 
 // Line formats e as one line for the feed window, such as
 // "15:04:05  s1  PC-NAME  run  Get-Service  → ok". Text from the helper or

@@ -1,6 +1,7 @@
 package mcpserver
 
 import (
+	"bytes"
 	"context"
 	"encoding/base64"
 	"encoding/json"
@@ -407,6 +408,43 @@ func TestReadFileToolChunks(t *testing.T) {
 	}
 }
 
+// TestReadFileToolDefaultMaxBytes: without max_bytes, read_file returns at
+// most 64 KiB; the agent may ask for up to 1 MiB.
+func TestReadFileToolDefaultMaxBytes(t *testing.T) {
+	r := connected(t, config{readOnly: true})
+	path := filepath.Join(t.TempDir(), "big.log")
+	if err := os.WriteFile(path, bytes.Repeat([]byte("x"), 200<<10), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	for _, tc := range []struct {
+		args map[string]any
+		want float64
+	}{
+		{map[string]any{"session": "s1", "path": path}, 64 << 10},
+		{map[string]any{"session": "s1", "path": path, "max_bytes": 150 << 10}, 150 << 10},
+		{map[string]any{"session": "s1", "path": path, "max_bytes": 2 << 20}, 200 << 10}, // capped at 1 MiB by the helper; the file is smaller
+	} {
+		res := call(t, r.cs, "read_file", tc.args)
+		if res.IsError {
+			t.Fatalf("read_file %v: %s", tc.args, text(res))
+		}
+		var out map[string]any
+		structured(t, res, &out)
+		if out["bytes"] != tc.want {
+			t.Errorf("read_file %v returned %v bytes, want %v", tc.args, out["bytes"], tc.want)
+		}
+	}
+	tools, err := r.cs.ListTools(context.Background(), nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, tool := range tools.Tools {
+		if tool.Name == "read_file" && !strings.Contains(tool.Description, "default 64 KiB") {
+			t.Errorf("read_file description %q does not give the 64 KiB default", tool.Description)
+		}
+	}
+}
+
 func TestListDirTool(t *testing.T) {
 	r := connected(t, config{readOnly: true})
 	dir := t.TempDir()
@@ -474,7 +512,7 @@ func TestWriteFileToolBase64(t *testing.T) {
 	calls := r.approver.calls
 	r.approver.mu.Unlock()
 	if len(calls) != 1 || calls[0].Action != "write a file" || calls[0].Note != "Datei schreiben" ||
-		!strings.Contains(calls[0].Body, "(binary data, not shown)") {
+		!strings.Contains(calls[0].Body, "bytes as hex:") {
 		t.Fatalf("approvals = %+v", calls)
 	}
 

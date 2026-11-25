@@ -1,11 +1,13 @@
 package supporter
 
 import (
+	"encoding/hex"
 	"fmt"
 	"path"
 	"sort"
 	"strings"
 	"unicode"
+	"unicode/utf16"
 	"unicode/utf8"
 )
 
@@ -53,14 +55,56 @@ type Approval struct {
 	Reason, Note string
 }
 
+// maxApprovalHex is how many bytes of a file that is not text a write
+// approval shows, as hex.
+const maxApprovalHex = 256
+
 // writeApprovalBody is the Body of a write approval: the size, then the
-// content if it is UTF-8 text. The path is in the header.
+// content: UTF-8 text as it is, UTF-16 text with a byte order mark decoded
+// (the size line says so), and anything else as a hex dump of its first
+// maxApprovalHex bytes. The path is in the header. Only what is shown
+// changes: the approval is bound to the bytes as sent.
 func writeApprovalBody(data []byte) string {
-	body := fmt.Sprintf("Size: %d bytes\n\n", len(data))
-	if !utf8.Valid(data) {
-		return body + "(binary data, not shown)"
+	if utf8.Valid(data) {
+		return fmt.Sprintf("Size: %d bytes\n\n", len(data)) + string(data)
 	}
-	return body + string(data)
+	if text, order, ok := decodeUTF16(data); ok {
+		return fmt.Sprintf("Size: %d bytes, UTF-16 %s text (shown decoded)\n\n", len(data), order) + text
+	}
+	n := min(len(data), maxApprovalHex)
+	what := fmt.Sprintf("all %d bytes", n)
+	if n < len(data) {
+		what = fmt.Sprintf("the first %d of %d bytes", n, len(data))
+	}
+	body := fmt.Sprintf("Size: %d bytes\n\nNot UTF-8 text; %s as hex:\n", len(data), what) +
+		strings.TrimSuffix(hex.Dump(data[:n]), "\n")
+	if n < len(data) {
+		body += fmt.Sprintf("\n… (%d more bytes not shown)", len(data)-n)
+	}
+	return body
+}
+
+// decodeUTF16 decodes data that starts with a UTF-16 byte order mark and
+// has an even length, without the mark; order is "LE" or "BE". ok is false
+// for anything else. Unpaired surrogates become U+FFFD.
+func decodeUTF16(data []byte) (text, order string, ok bool) {
+	if len(data) < 2 || len(data)%2 != 0 {
+		return "", "", false
+	}
+	var get func(b []byte) uint16
+	switch {
+	case data[0] == 0xff && data[1] == 0xfe:
+		order, get = "LE", func(b []byte) uint16 { return uint16(b[0]) | uint16(b[1])<<8 }
+	case data[0] == 0xfe && data[1] == 0xff:
+		order, get = "BE", func(b []byte) uint16 { return uint16(b[0])<<8 | uint16(b[1]) }
+	default:
+		return "", "", false
+	}
+	units := make([]uint16, 0, len(data)/2-1)
+	for i := 2; i < len(data); i += 2 {
+		units = append(units, get(data[i:]))
+	}
+	return string(utf16.Decode(units)), order, true
 }
 
 // approvalText is what the supporter reads before approving a change (on

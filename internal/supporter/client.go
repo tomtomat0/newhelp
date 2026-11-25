@@ -522,16 +522,17 @@ func (s *Session) audit(rec auditRecord, err error) {
 	s.writeAudit(auditJSON{rec, rec.run})
 }
 
-// controlRecord is the audit line of something the human supporter did to a
-// session: a switch to Supervised (op "set_mode") or a press of Stop (op
-// "stop").
+// controlRecord is the audit line of something done to a session outside a
+// request: the human supporter switching it to Supervised (op "set_mode") or
+// pressing Stop (op "stop"), or a cancel sent for a call the agent gave up on
+// (op "cancel").
 type controlRecord struct {
 	Time     string `json:"time"`
 	Session  string `json:"session"`
 	Computer string `json:"computer"`
 	Mode     string `json:"mode"`              // after a successful switch, "supervised"
-	Op       string `json:"op"`                // "set_mode" or "stop"
-	Request  string `json:"request,omitempty"` // the ID of the request Stop was sent for
+	Op       string `json:"op"`                // "set_mode", "stop" or "cancel"
+	Request  string `json:"request,omitempty"` // the ID of the request Stop or cancel was sent for
 	Outcome  string `json:"outcome,omitempty"` // as in the feed; none if it failed
 	Error    string `json:"error,omitempty"`
 }

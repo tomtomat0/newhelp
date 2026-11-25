@@ -50,7 +50,8 @@ type feedWindowOpts struct {
 
 // feedWindow shows the live feed, one line per event, with Stop current
 // command, Require approval (Supervised) and End session. The buttons act on
-// the session of the selected line, or on the only open session.
+// the session of the selected line, or with no line selected on the only
+// open session.
 type feedWindow struct {
 	w      *winui.Window
 	ctl    feedControls
@@ -61,12 +62,14 @@ type feedWindow struct {
 	hint, list, stop, supervise, end *winui.Control
 	sessions                         []string // the session of each line in list
 	shown                            int      // times the window was shown
+	minimized                        int      // times closing it minimised it
 }
 
 // RunFeedWindow shows the live feed of m's sessions in a window until ctx
 // ends. The window opens, on its own locked OS thread, when the first
-// session connects; closing it hides it until the next session connects.
-// It returns an error if the window cannot be made.
+// session connects; closing it only minimises it, so its buttons stay one
+// click away, and the next connect shows it again. It returns an error if
+// the window cannot be made.
 func RunFeedWindow(ctx context.Context, m *Manager) error {
 	return runFeedWindow(ctx, m.Feed(), m, feedWindowOpts{})
 }
@@ -152,8 +155,9 @@ func newFeedWindow(ctl feedControls, o feedWindowOpts) (*feedWindow, error) {
 		Title:  feedTitle,
 		Width:  feedWidth,
 		Height: feedHeight,
-		// Closing only hides it; the next connect shows it again.
-		OnClose:  func() { fw.w.Hide() },
+		// Closing only minimises it: hidden, it would take the human's
+		// Stop, Require approval and End away while a session is open.
+		OnClose:  fw.minimize,
 		Hidden:   true, // show shows it, without taking the focus
 		OnResize: func(int, int) { fw.layout() },
 	})
@@ -192,7 +196,16 @@ func (fw *feedWindow) layout() {
 	fw.end.Move(cx-feedMargin-feedEndW, buttonsY, feedEndW, feedButtonH)
 }
 
-// show adds e's line; a connect also shows the window (UI thread).
+// minimize handles the close box (UI thread).
+func (fw *feedWindow) minimize() {
+	fw.minimized++
+	if !fw.hidden {
+		fw.w.Minimize()
+	}
+}
+
+// show adds e's line; a connect also shows the window, restoring it if it
+// is minimised (UI thread).
 func (fw *feedWindow) show(e FeedEvent) {
 	fw.add(e.SessionID, e.Line())
 	if e.Op == opConnect {
@@ -213,28 +226,28 @@ func (fw *feedWindow) add(id, line string) {
 	}
 }
 
-// target is the session the buttons act on: the selected line's while it is
-// open, else the only open session. With none open, or several and no line
-// of an open one selected, the supporter is told and ok is false (UI
-// thread).
+// target is the session the buttons act on: the selected line's, or with no
+// line selected the only open session. If the selected line's session has
+// ended, nothing is done to another one (the supporter meant that one):
+// they are told, as they are when no session is open or several are and no
+// line is selected, and ok is false (UI thread).
 func (fw *feedWindow) target() (id string, ok bool) {
 	open := fw.ctl.List()
-	selected := ""
 	if i := fw.list.Selected(); i >= 0 && i < len(fw.sessions) {
-		selected = fw.sessions[i]
+		selected := fw.sessions[i]
 		for _, s := range open {
 			if s.ID == selected {
 				return selected, true
 			}
 		}
-	}
-	switch {
-	case len(open) == 1:
-		return open[0].ID, true
-	case len(open) == 0:
-		fw.notice("No session is open.")
-	case selected != "":
 		fw.notice("Session " + selected + " has ended. Select a line of an open session.")
+		return "", false
+	}
+	switch len(open) {
+	case 1:
+		return open[0].ID, true
+	case 0:
+		fw.notice("No session is open.")
 	default:
 		fw.notice("Several sessions are open. Select a line of the session first.")
 	}

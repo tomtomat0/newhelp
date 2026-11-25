@@ -156,7 +156,8 @@ func connectEvent(id string, mode proto.Mode) FeedEvent {
 
 // TestFeedWindowLines: the window opens with the first connect, shows each
 // event's line with what the agent sent escaped, keeps the last 500 lines,
-// hides when closed and is shown again by the next connect.
+// is minimised (never hidden or destroyed) when closed and is shown again by
+// the next connect.
 func TestFeedWindowLines(t *testing.T) {
 	ft := startFeedWindow(t, newFakeControls("s1"))
 	select {
@@ -199,13 +200,16 @@ func TestFeedWindowLines(t *testing.T) {
 		}
 	})
 
-	// Closing hides the window; the next connect shows it again.
+	// Closing minimises the window; the next connect shows it again.
 	testPostMessageW.Call(fw.w.Handle(), testWMClose, 0, 0)
 	ft.feed.publish(FeedEvent{Time: time.Now(), SessionID: "s1", Computer: "PC-s1", Op: opStop, Outcome: outcomeNothingToStop})
 	waitLines(t, fw, 4)
 	onFeed(t, fw, func() {
 		if fw.shown != 1 {
 			t.Errorf("shown %d times before the next connect", fw.shown)
+		}
+		if fw.minimized != 1 {
+			t.Errorf("minimised %d times after one close, want 1", fw.minimized)
 		}
 	})
 	ft.feed.publish(connectEvent("s2", proto.ModeSupervised))
@@ -319,4 +323,66 @@ func TestFeedWindowStopButton(t *testing.T) {
 	case <-time.After(5 * time.Second):
 		t.Fatal("no notice with no session open")
 	}
+}
+
+// TestFeedWindowCloseMinimises: closing the shown window minimises it, so
+// the buttons stay one click away for the open session; the next connect
+// restores it.
+func TestFeedWindowCloseMinimises(t *testing.T) {
+	ctl := newFakeControls("s1")
+	ctx, cancel := context.WithCancel(context.Background())
+	opened := make(chan *feedWindow, 1)
+	done := make(chan error, 1)
+	feed := NewFeed()
+	go func() {
+		done <- runFeedWindow(ctx, feed, ctl, feedWindowOpts{notice: func(string) {}, opened: func(fw *feedWindow) { opened <- fw }})
+	}()
+	t.Cleanup(func() {
+		cancel()
+		select {
+		case <-done:
+		case <-time.After(5 * time.Second):
+			t.Error("runFeedWindow did not return")
+		}
+	})
+	feed.publish(connectEvent("s1", proto.ModeAuto))
+	var fw *feedWindow
+	select {
+	case fw = <-opened:
+	case err := <-done:
+		t.Skipf("no window: %v", err)
+	case <-time.After(5 * time.Second):
+		t.Fatal("the feed window did not open")
+	}
+	waitLines(t, fw, 1)
+	onFeed(t, fw, func() {
+		if !fw.w.Visible() || fw.w.Minimized() {
+			t.Errorf("visible %v, minimised %v after connect", fw.w.Visible(), fw.w.Minimized())
+		}
+	})
+	testPostMessageW.Call(fw.w.Handle(), testWMClose, 0, 0)
+	deadline := time.Now().Add(5 * time.Second)
+	for {
+		var vis, min bool
+		onFeed(t, fw, func() { vis, min = fw.w.Visible(), fw.w.Minimized() })
+		if vis && min {
+			break
+		}
+		if time.Now().After(deadline) {
+			t.Fatalf("after close: visible %v, minimised %v; want a minimised window", vis, min)
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
+	select {
+	case <-fw.w.Destroyed():
+		t.Fatal("closing destroyed the window")
+	default:
+	}
+	feed.publish(connectEvent("s2", proto.ModeAuto))
+	waitLines(t, fw, 2)
+	onFeed(t, fw, func() {
+		if !fw.w.Visible() || fw.w.Minimized() {
+			t.Errorf("visible %v, minimised %v after the next connect", fw.w.Visible(), fw.w.Minimized())
+		}
+	})
 }

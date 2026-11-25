@@ -24,6 +24,10 @@ import (
 const (
 	defaultTimeout = 120 * time.Second
 	maxTimeout     = 3600 * time.Second
+	// defaultReadBytes is how much read_file returns when the agent gives no
+	// max_bytes: enough for most text files, small enough not to fill the
+	// agent's context by accident. It may ask for up to 1 MiB.
+	defaultReadBytes = 64 << 10
 )
 
 // clampTimeout turns the agent's timeout_sec into a duration: 120 s if unset,
@@ -85,7 +89,7 @@ type readFileIn struct {
 	Session  string `json:"session" jsonschema:"session ID from connect, such as s1"`
 	Path     string `json:"path" jsonschema:"absolute local path of the file, such as C:\\Windows\\win.ini"`
 	Offset   int64  `json:"offset,omitempty" jsonschema:"byte offset to start reading at (default 0)"`
-	MaxBytes int    `json:"max_bytes,omitempty" jsonschema:"most bytes to return (default and at most 1048576)"`
+	MaxBytes int    `json:"max_bytes,omitempty" jsonschema:"most bytes to return (default 65536, at most 1048576)"`
 	Note     string `json:"note,omitempty" jsonschema:"optional; a few plain words in the helpee's language (see connect's lang) shown in the helpee's activity list"`
 }
 
@@ -324,7 +328,7 @@ func New(m *supporter.Manager) *mcp.Server {
 
 	mcp.AddTool(s, &mcp.Tool{
 		Name: "read_file",
-		Description: "Read a file on the helpee's PC; no approval needed. Returns up to max_bytes (default and at most 1 MiB) starting at offset. " +
+		Description: "Read a file on the helpee's PC; no approval needed. Returns up to max_bytes (default 64 KiB, at most 1 MiB) starting at offset. " +
 			"encoding says how content is given: utf-8 (the chunk is UTF-8 text; a leading BOM is removed), utf-16 (the chunk starts with a UTF-16 BOM; decoded to text), " +
 			"or base64 (anything else, such as binary data or a chunk that cuts a character in two). " +
 			"bytes is the number of file bytes returned: while eof is false, use offset+bytes as the next offset to continue. " +
@@ -334,7 +338,11 @@ func New(m *supporter.Manager) *mcp.Server {
 		if sess == nil {
 			return toolErr[readFileOut](msg)
 		}
-		fd, err := sess.ReadFile(ctx, in.Path, in.Offset, in.MaxBytes, in.Note)
+		maxBytes := in.MaxBytes
+		if maxBytes <= 0 {
+			maxBytes = defaultReadBytes
+		}
+		fd, err := sess.ReadFile(ctx, in.Path, in.Offset, maxBytes, in.Note)
 		if err != nil {
 			return toolErr[readFileOut](sessionErr(err))
 		}

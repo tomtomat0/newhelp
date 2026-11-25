@@ -1212,15 +1212,147 @@ func TestWriteFileApprovalFlow(t *testing.T) {
 		t.Fatalf("approval body = %q, want %q", c.Body, want)
 	}
 
-	// Binary content is not shown.
+	// Binary content is shown as hex.
 	a.mu.Lock()
 	a.approve = false
 	a.mu.Unlock()
 	if _, err := s.WriteFile(ctx5(t), path, []byte{0xff, 0xfe, 0x00}, ""); !errors.Is(err, ErrApprovalDeclined) {
 		t.Fatalf("binary WriteFile error = %v, want ErrApprovalDeclined", err)
 	}
-	if c := a.Calls()[1]; c.Body != "Size: 3 bytes\n\n(binary data, not shown)" {
+	if c := a.Calls()[1]; !strings.HasPrefix(c.Body, "Size: 3 bytes\n\nNot UTF-8 text; all 3 bytes as hex:\n00000000  ff fe 00 ") {
 		t.Fatalf("binary approval body = %q", c.Body)
+	}
+}
+
+// TestWriteApprovalBody: a write approval shows UTF-8 text as it is, UTF-16
+// text with a BOM decoded, and anything else as hex (the first 256 bytes).
+func TestWriteApprovalBody(t *testing.T) {
+	utf16le := []byte{0xff, 0xfe, 'G', 0, 'r', 0, 0xfc, 0, 0xdf, 0, 'e', 0, '\r', 0, '\n', 0}
+	utf16be := []byte{0xfe, 0xff, 0, 'G', 0, 'r', 0, 0xfc, 0, 0xdf, 0, 'e'}
+	bin := make([]byte, 300)
+	for i := range bin {
+		bin[i] = byte(i)
+	}
+	for _, tc := range []struct {
+		name string
+		data []byte
+		want []string // the body starts with want[0] and contains the rest
+		not  string
+	}{
+		{"utf-8", []byte("Grüße"), []string{"Size: 7 bytes\n\nGrüße"}, ""},
+		{"utf-16 le", utf16le, []string{"Size: 16 bytes, UTF-16 LE text (shown decoded)\n\nGrüße\r\n"}, ""},
+		{"utf-16 be", utf16be, []string{"Size: 12 bytes, UTF-16 BE text (shown decoded)\n\nGrüße"}, ""},
+		{"odd utf-16", utf16le[:5], []string{"Size: 5 bytes\n\nNot UTF-8 text; all 5 bytes as hex:\n00000000  ff fe 47 00 72 "}, ""},
+		{"binary", bin, []string{"Size: 300 bytes\n\nNot UTF-8 text; the first 256 of 300 bytes as hex:\n00000000  00 01 02 03",
+			"000000f0  f0 f1 f2 f3 f4 f5 f6 f7  f8 f9 fa fb fc fd fe ff", "… (44 more bytes not shown)"}, "00000100"},
+	} {
+		got := writeApprovalBody(tc.data)
+		if !strings.HasPrefix(got, tc.want[0]) {
+			t.Errorf("%s: body %q, want it to start with %q", tc.name, got, tc.want[0])
+		}
+		for _, w := range tc.want[1:] {
+			if !strings.Contains(got, w) {
+				t.Errorf("%s: body %q lacks %q", tc.name, got, w)
+			}
+		}
+		if tc.not != "" && strings.Contains(got, tc.not) {
+			t.Errorf("%s: body %q has %q", tc.name, got, tc.not)
+		}
+	}
+}
+
+// screenHoldUI asks for screen view until its ctx ends, then says so on
+// closed.
+type screenHoldUI struct {
+	fakeUI
+	asking chan struct{}
+	closed chan struct{}
+}
+
+func (u *screenHoldUI) AskScreenView(ctx context.Context, _, _ string) bool {
+	u.asking <- struct{}{}
+	<-ctx.Done()
+	close(u.closed)
+	return false
+}
+
+// TestAbandonedScreenViewRequest: when the agent gives up on
+// request_screen_view (Esc in Claude Code), the helpee's question closes and
+// the next request is answered at once.
+func TestAbandonedScreenViewRequest(t *testing.T) {
+	r := newRig(t)
+	ui := &screenHoldUI{fakeUI: fakeUI{allow: true}, asking: make(chan struct{}, 1), closed: make(chan struct{})}
+	h := r.helpeeUI(&fakeExec{stdout: "ok"}, fakeClassifier{ok: true}, ui)
+	s := connect(t, r.client(&fakeApprover{mode: proto.ModeSupervised}, nil), h)
+	ctx, cancel := context.WithCancel(context.Background())
+	errc := make(chan error, 1)
+	go func() {
+		_, err := s.AskScreenView(ctx, "Ich sehe mir den Fehler an")
+		errc <- err
+	}()
+	select {
+	case <-ui.asking:
+	case <-time.After(5 * time.Second):
+		t.Fatal("the helpee was not asked")
+	}
+	cancel()
+	if err := <-errc; !errors.Is(err, context.Canceled) {
+		t.Fatalf("AskScreenView = %v, want context.Canceled", err)
+	}
+	select {
+	case <-ui.closed:
+	case <-time.After(2 * time.Second):
+		t.Fatal("the helpee's question stayed open")
+	}
+	start := time.Now()
+	if _, err := s.Run(ctx5(t), "Get-Date", 0, ""); err != nil {
+		t.Fatalf("next Run: %v", err)
+	}
+	if d := time.Since(start); d > 2*time.Second {
+		t.Fatalf("next Run took %v", d)
+	}
+}
+
+// waitApprover waits in Approve until its ctx ends, and says it was asked.
+type waitApprover struct {
+	asked chan struct{}
+}
+
+func (a *waitApprover) ChooseMode(context.Context) (proto.Mode, error) {
+	return proto.ModeSupervised, nil
+}
+
+func (a *waitApprover) Approve(ctx context.Context, _ Approval) (bool, error) {
+	a.asked <- struct{}{}
+	<-ctx.Done()
+	return false, ctx.Err()
+}
+
+// TestApprovalClosedWhenSessionEnds: the approval dialog closes (declining)
+// when the session ends while the supporter is being asked.
+func TestApprovalClosedWhenSessionEnds(t *testing.T) {
+	r := newRig(t)
+	h := r.helpee(&fakeExec{stdout: "ok"}, fakeClassifier{ok: false}, &fakeUI{allow: true})
+	a := &waitApprover{asked: make(chan struct{}, 1)}
+	s := connect(t, r.client(a, nil), h)
+	errc := make(chan error, 1)
+	go func() {
+		_, err := s.Run(context.Background(), "Restart-Service Spooler", 0, "")
+		errc <- err
+	}()
+	select {
+	case <-a.asked:
+	case <-time.After(5 * time.Second):
+		t.Fatal("the supporter was not asked")
+	}
+	h.stop() // the helpee closes the helper: the session ends
+	select {
+	case err := <-errc:
+		if !errors.Is(err, ErrSessionEnded) {
+			t.Fatalf("Run = %v, want ErrSessionEnded", err)
+		}
+	case <-time.After(5 * time.Second):
+		t.Fatal("the approval stayed open after the session ended")
 	}
 }
 

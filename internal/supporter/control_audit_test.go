@@ -5,6 +5,7 @@ import (
 	"context"
 	"errors"
 	"testing"
+	"time"
 
 	"github.com/tomtomat0/newhelp/internal/proto"
 )
@@ -129,13 +130,16 @@ func TestAuditStop(t *testing.T) {
 	}
 }
 
-// TestStopAbandonedRequest: a request whose call was given up still runs on
-// the helper; Stop reaches it, and the feed says the stop was sent.
-func TestStopAbandonedRequest(t *testing.T) {
+// TestAbandonedRequestIsCancelled: a call given up while the helper works on
+// it (its ctx ended) sends the helper a cancel for it, recorded in the audit
+// log and the feed, so the helper stops it and the next request is answered
+// at once rather than after the abandoned one.
+func TestAbandonedRequestIsCancelled(t *testing.T) {
 	r := newRig(t)
 	exec := &fakeExec{block: true, started: make(chan struct{}, 1)}
 	h := r.helpee(exec, fakeClassifier{ok: true}, &fakeUI{allow: true})
-	m, s := managedSession(t, r, &fakeApprover{mode: proto.ModeAuto}, h, nil)
+	var audit bytes.Buffer
+	m, s := managedSession(t, r, &fakeApprover{mode: proto.ModeAuto}, h, &audit)
 	feed := subscribe(t, m.Feed())
 	ctx, cancel := context.WithCancel(context.Background())
 	errc := make(chan error, 1)
@@ -148,16 +152,26 @@ func TestStopAbandonedRequest(t *testing.T) {
 	if err := <-errc; !errors.Is(err, context.Canceled) {
 		t.Fatalf("Run = %v", err)
 	}
-	feed.until("error: context canceled")
-	if err := s.StopCurrent(ctx5(t)); err != nil {
-		t.Fatal(err)
+	seen := map[string]bool{}
+	for !seen["error: context canceled"] || !seen[outcomeCancelSent] {
+		e := feed.next()
+		seen[e.Outcome] = true
+		if e.Outcome == outcomeCancelSent && (e.Op != opCancel || e.SessionID != "s1") {
+			t.Errorf("cancel feed event %+v", e)
+		}
 	}
-	if e := feed.next(); e.Outcome != "stop sent" {
-		t.Fatalf("feed event %+v, want stop sent", e)
-	}
-	// The helper is free again once the stopped request is answered.
+	// The blocked script returns only when the helper cancels it, so the
+	// next run is answered promptly only if the cancel reached the helper.
 	exec.setBlock(false)
+	start := time.Now()
 	if _, err := s.Run(ctx5(t), "Get-Date", 0, ""); err != nil {
 		t.Fatalf("next Run: %v", err)
+	}
+	if d := time.Since(start); d > 2*time.Second {
+		t.Fatalf("next Run took %v", d)
+	}
+	cancels := auditOps(readAudit(t, &audit), opCancel)
+	if len(cancels) != 1 || cancels[0].Request == "" || cancels[0].Outcome != outcomeCancelSent || cancels[0].Mode != "auto" {
+		t.Fatalf("cancel audit lines %+v", cancels)
 	}
 }
