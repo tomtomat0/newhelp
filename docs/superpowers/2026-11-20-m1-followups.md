@@ -30,9 +30,15 @@ Built in milestone 2 and reviewed; each item is deliberately left open, with wha
 - The "Changed file" activity line is logged before the write finishes: it can show a write that then failed (errs toward disclosure).
 - Mapped network drive letters and links to UNC paths pass `checkPath`: a read-only file tool can reach a share the helpee mapped system-wide (an elevated token usually lacks user drive mappings).
 - `system_info`: gateway/DNS lists include IPv6; `uptime_hours` is misleading with Windows Fast Startup; the real-PowerShell test does not assert array types; `ActSystemInfo` is logged after the run.
-- `system_info`: the 4 s timeout per CIM query can drop sections on a slow PC; plan: 10 to 12 s per call and an overall budget of about 40 s (Stopwatch), Defender at min(8, remaining). Invariant LCID gives "" not null.
+- ~~`system_info`: the 4 s timeout per CIM query can drop sections on a slow PC; plan: 10 to 12 s per call and an overall budget of about 40 s (Stopwatch), Defender at min(8, remaining).~~ M2: 10 s per CIM query cut to what is left of a 40 s budget, sections skipped when it is used up ("skipped: time budget"), Defender at min(8, remaining). Still open: invariant LCID gives "" not null.
 - Audio endpoints come from `Win32_PnPEntity` (connected only), so disconnected endpoints are not listed; the agent can run `Get-PnpDevice` itself.
-- An M1 helper answers a cancel with "unknown message type" under the running ID; versions ship together, but gate on a capability if they stop doing so.
+- An M1 helper answers a cancel with "unknown message type" under the running ID; versions ship together, but gate on a capability if they stop doing so. (M2 sends a cancel for every call the agent gives up on, not only for Stop.)
+- ~~An abandoned `request_screen_view` (Esc in Claude Code) left the helpee's question open for hours and blocked every later tool call.~~ M2: the supporter cancels a call given up on, and an unanswered screen view question closes after 2 minutes.
+- ~~The screen view prompt did not show the agent's reason; a click meant for something else could hit Allow.~~ M2: the prompt shows the note; Allow is disabled for 1 s when a question opens.
+- ~~A locked screen gave a black screenshot.~~ M2: an all-black frame is an error.
+- ~~The elevated helper's tray icon did not come back after an Explorer restart (UIPI blocks TaskbarCreated).~~ M2: ChangeWindowMessageFilterEx lets it through.
+- ~~No helpee-side activity log on disk (spec §7.2/§8).~~ M2: `%ProgramData%\RemoteHelp\activity.log`, rotated at 1 MB.
+- Scripts run as administrator in the helpee's desktop session, so in Auto mode (and with approved scripts) they can capture the screen or tick the screen view checkbox: screen view only governs the screenshot tool. The README says so; the fix is in M3 (see there).
 - Approval proof the agent cannot drive (Decision 11), launching programs that outlive a script, and an app icon resource are not built.
 
 ### Supporter
@@ -41,10 +47,17 @@ Built in milestone 2 and reviewed; each item is deliberately left open, with wha
 - A same-integrity process on the supporter PC can click Approve after the delay (as with MessageBox): the README trust boundary covers it.
 - The rename-based `write_file` drops ACLs and attributes and fails on a read-only target (documented in the README): the agent clears read-only through `run_powershell`.
 - `collapseBlanks` in the approval dialog ignores Unicode blanks (U+2003, U+3000, NBSP, U+3164, U+2800): they push content down through wrapping, not sideways.
+- ~~T5→T7: a wrapped header line of a long write path could read like a Destination line.~~ Resolved in M2: every further line of a wrapped field starts with "↳" (`headerMore`), in the terminal and the dialog.
+- ~~Closing the feed window hid it until the next connect, taking Stop / Require approval / End away from an open session.~~ M2: closing minimises it.
+- ~~A selected line of an ended session made the feed buttons act on the only other open session.~~ M2: they show a notice instead.
+- ~~The approval dialog stayed open after its session ended.~~ M2: it closes, declining.
+- ~~A write approval showed "(binary data, not shown)" for anything not UTF-8.~~ M2: UTF-16 with a BOM is decoded; other data is shown as hex (first 256 bytes).
+- ~~`read_file` returned up to 1 MiB by default.~~ M2: 64 KiB unless `max_bytes` asks for more (at most 1 MiB).
+- `proto.WriteHash` is not domain-separated from `ScriptHash` (its comment said it was; fixed). Harmless because the helper checks each kind only against its own hash; a prefix for ScriptHash would break approved hashes across versions.
 
 ### winui (helper window)
 - `CreateWindowExW` failure in winui `add()` is not checked: a rare GDI failure gives a blank control.
-- The "connected" text still says "Close this window to end the session" although an End session button exists: reword to mention it.
+- ~~The "connected" text still says "Close this window to end the session" although an End session button exists: reword to mention it.~~ M2: it points at **End session** (the console keeps "close this window").
 - A tiny work area can still push the End button below the window (`minActivity` floor).
 - The `error` i18n key is console-only and needs a comment.
 - Tests: `TestWindowPostRunsOnUIThread` order claim, and `TestFontsAndColors` is weak.
@@ -55,6 +68,7 @@ Built in milestone 2 and reviewed; each item is deliberately left open, with wha
 
 ## M3 (install + permanent access)
 - Classifier autoloads modules from user-writable PSModulePath while elevated → use a system-only PSModulePath for the classifier.
+- M3: scripts that cannot read the desktop. Run scripts where they cannot read the helpee's desktop (worker/service split: a service runs the scripts, the desktop helper keeps the window and screen capture), so screen view becomes a real boundary in Auto mode and for approved scripts too.
 
 ## M4 (hosting & release)
 - Relay: per-IP cap on unauthenticated `/v1/helper` + bounded channel allocation; small read limit before pairing; `accounts.json` unique temp + fsync + lock; HTTP IdleTimeout, graceful shutdown, warn on zero accounts; reload accounts without restart; tests for 1008/1003/1013 close paths; X-Forwarded-For behind a proxy; TLS/autocert.

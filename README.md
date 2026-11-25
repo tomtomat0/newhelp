@@ -82,12 +82,20 @@ can end it at any time with End session or by closing the window.
 
 **Live feed.** While an agent is connected, `supporter mcp` shows a window
 with one line per thing the agent does, as it happens. Its buttons act on the
-session of the selected line (or the only open one): *Stop current command*
+session of the selected line (or, with no line selected, the only open one;
+a selected line of an ended session acts on nothing): *Stop current command*
 cancels the running request and kills the script's process tree (the agent
 gets "stopped"); *Require approval (Supervised)* switches an Auto session to
 Supervised; *End session* disconnects. This is how you supervise an Auto
-session. Closing the window hides it until the next session connects.
-`supporter mcp --no-window` leaves it out.
+session. Closing the window only minimises it, so the buttons stay at hand;
+the next session to connect shows it again. `supporter mcp --no-window`
+leaves it out.
+
+**Calls the agent gives up on.** If the agent stops waiting for a tool call
+(for example Esc in Claude Code), the helper is told to cancel that request:
+a question to the helpee closes, a script is stopped, and the next tool call
+does not have to wait for it. An approval dialog also closes (declining)
+when its session ends.
 
 **Approvals.** Approval dialogs only appear on your PC. The dialog is a
 scrollable, read-only text with the whole script (or, for `write_file`, the
@@ -104,7 +112,8 @@ it that unattended. The approval hash binds which script runs, not who
 approved it.
 
 **Audit log.** Every request (scripts, file tools, screenshots, system info,
-screen view requests, Stop, mode changes) is recorded as one JSON line in
+screen view requests, Stop, mode changes, and the cancel sent for a call the
+agent gave up on) is recorded as one JSON line in
 `%APPDATA%\RemoteHelp\audit.log` (next to `supporter.json`).
 
 ## Agent tools
@@ -118,8 +127,8 @@ The MCP server offers ten tools. Every tool except `connect` and
 - `list_sessions`: list open sessions.
 - `run_powershell`: run a Windows PowerShell 5.1 script as administrator;
   Supervised mode asks the supporter first unless the script is read-only.
-- `read_file`: read a file (up to 1 MiB per call, `offset` for more); no
-  approval.
+- `read_file`: read a file (64 KiB per call unless `max_bytes` asks for more,
+  up to 1 MiB; `offset` for the rest); no approval.
 - `list_dir`: list a folder (up to 2000 entries); no approval.
 - `write_file`: create or replace a file (up to 2 MiB, utf-8 or base64,
   parent folder must exist); in Supervised mode always needs approval.
@@ -127,8 +136,9 @@ The MCP server offers ten tools. Every tool except `connect` and
   1568 px); works only while the helpee has screen view on.
 - `system_info`: one JSON object about the PC (Windows, hardware, disks,
   network, problem devices, Defender); no approval.
-- `request_screen_view`: ask the helpee to switch screen view on; waits for
-  their answer.
+- `request_screen_view`: ask the helpee to switch screen view on; the helpee
+  sees your note as the reason. Waits for their answer; a question left
+  unanswered closes after 2 minutes (screen view stays off).
 - `end_session`: disconnect.
 
 **`note`.** Pass a short note in plain words, in the helpee's language
@@ -156,15 +166,24 @@ attributes of an existing file are not kept, and a read-only target fails (use
    Person kennen, klicken Sie auf **Erlauben** (**Ablehnen** lehnt ab). Oben
    im Fenster steht dann „Verbunden“, und die Liste „Aktivität“ zeigt, was
    die Person auf Ihrem PC tut.
-6. Die Person kann Ihren Bildschirm nur sehen, wenn Sie es erlauben. Wenn
-   die Person danach fragt, klicken Sie auf **Erlauben** oder **Ablehnen**. Mit dem Häkchen
-   **Bildschirmansicht erlauben** können Sie es jederzeit ein- und
-   ausschalten.
+6. Bildschirmfotos über RemoteHelp gibt es nur, solange Sie die
+   Bildschirmansicht erlauben. Wenn die Person danach fragt, klicken Sie auf
+   **Erlauben** oder **Ablehnen**. Mit dem Häkchen **Bildschirmansicht
+   erlauben** können Sie sie jederzeit ein- und ausschalten.
+
+   **Wichtig:** Die Person kann auf Ihrem PC Befehle mit Administratorrechten
+   ausführen. Damit kann sie dort alles tun, auch Ihren Bildschirm sehen –
+   im automatischen Modus („automatisch – Änderungen ohne Rückfrage“) sogar,
+   ohne Sie zu fragen. Erlauben Sie die Verbindung nur Menschen, denen Sie
+   vertrauen.
 7. Zum Beenden klicken Sie auf **Sitzung beenden** oder schließen Sie das
    Fenster.
 
 Meldet das Fenster, dass mehrere Verbindungsversuche fehlgeschlagen sind,
 klicken Sie auf **Neuer Code**.
+
+Was während einer Sitzung getan wurde, steht auch später noch in der Datei
+`C:\ProgramData\RemoteHelp\activity.log` (mit Datum und Uhrzeit).
 
 ### English
 
@@ -178,13 +197,21 @@ klicken Sie auf **Neuer Code**.
 5. The window asks whether to allow access. If you know the person, click
    **Allow** (**Deny** declines). The top of the window then says
    "Connected", and the "Activity" list shows what the person does on your PC.
-6. The person can see your screen only if you allow it: when they ask, click
-   **Allow** or **Deny**. The **Allow screen view** checkbox switches it on
-   and off at any time.
+6. RemoteHelp's screenshots work only while you allow screen view: when the
+   person asks, click **Allow** or **Deny**. The **Allow screen view**
+   checkbox switches it on and off at any time.
+
+   **Important:** the person can run commands on your PC with administrator
+   rights. With them they can do anything there, including seeing your
+   screen – in automatic mode ("automatic – changes without asking") even
+   without asking you. Only allow people you trust.
 7. To stop, click **End session** or close the window.
 
 If the window says that several connection attempts failed, click
 **New code**.
+
+What was done during a session stays in the file
+`C:\ProgramData\RemoteHelp\activity.log` (with date and time).
 
 ## Manual smoke test
 
@@ -215,21 +242,34 @@ German Windows). On A, Claude Code has the `remotehelp` MCP server.
    shows all lines and scrolls. Decline it.
 8. Ask Claude for a screenshot: it is refused because screen view is off.
    Ask Claude to request screen view: B shows a question (**Erlauben** /
-   **Ablehnen**); click **Erlauben**. The screenshot now works and shows B's
-   whole desktop. On B, clear the **Bildschirmansicht erlauben** checkbox:
-   the next screenshot is refused again.
+   **Ablehnen**) with Claude's note as the reason; **Erlauben** is greyed
+   out for about a second. Click **Erlauben**. The screenshot now works and
+   shows B's whole desktop. Lock B (Win+L) and ask for a screenshot: it
+   fails with "the screen is black (locked, minimised remote session or
+   secure desktop)" (or "the desktop could not be read"); unlock B. On B,
+   clear the **Bildschirmansicht erlauben** checkbox: the next screenshot is
+   refused again.
+   Ask Claude to request screen view once more and press Esc in Claude Code
+   while B shows the question: the question on B closes within a second or
+   two, and the next tool call (for example reading `C:\Windows\win.ini`)
+   is answered at once.
 9. Ask Claude to write `C:\Users\Public\remotehelp-test.txt`: the approval
    dialog on A shows the destination first, then a preview. Approve it, then
    ask Claude to read the file back.
 10. Ask Claude to run `Start-Sleep 120`. In the activity window on A select
     that line and click **Stop current command**: Claude gets "stopped" at
-    once and B's list shows the stop.
+    once and B's list shows the stop. Close the activity window: it is
+    minimised to the taskbar, not gone.
 11. End the session (**End session** in the activity window), connect again
     with the new code, and choose Auto. Ask Claude to run a change (for example
     `Restart-Service Audiosrv`): it runs without a dialog. Click **Require
     approval (Supervised)** in the activity window; the same request now asks
     for approval.
-12. On B, click **Sitzung beenden** (End session): Claude reports the session
+12. On B, minimise the helper window and click the RemoteHelp icon in the
+    notification area: the (elevated) window comes back. Restart Windows
+    Explorer (Task Manager, *Windows Explorer*, *Restart*): the tray icon
+    comes back too.
+    On B, click **Sitzung beenden** (End session): Claude reports the session
     ended within a few seconds. Connect again, start `Start-Sleep 120`, and
     close B's window instead: Claude reports the session ended within a few
     seconds, and the helper process is gone.
@@ -239,7 +279,10 @@ German Windows). On A, Claude Code has the `remotehelp` MCP server.
     shows a new code.
 15. Check `%APPDATA%\RemoteHelp\audit.log` on A: one line per request,
     including the file tools, the screenshot (also the refused one), the
-    Stop and the switch to Supervised.
+    Stop, the switch to Supervised and the cancel after Esc. On B, open
+    `C:\ProgramData\RemoteHelp\activity.log`: the same lines as B's
+    activity list, in German, with date and time and the start and end of
+    each session.
 
 Test without elevation: `helper.exe --no-admin` (screenshots then cannot see
 elevated windows). The M1 console interface is still available as
@@ -266,6 +309,16 @@ Record the results in the PR description.
   can clear the checkbox at any time. A screenshot is refused while it is
   off. A screenshot shows everything on screen, including passwords on
   display, and goes to the agent's model provider.
+- Screen view governs the `screenshot` tool only. Scripts run as
+  administrator in the helpee's desktop session, so in Auto mode (and in
+  Supervised mode with any script you approve) the supporter's tools can do
+  anything on the PC, including capturing the screen or ticking the screen
+  view checkbox. The helpee instructions say so: allow only people you
+  trust. Running scripts where they cannot read the desktop is planned for
+  M3.
+- The helper keeps the helpee's own record of each session, in plain
+  language and their language, in `%ProgramData%\RemoteHelp\activity.log`
+  (rotated to `activity.log.1` at 1 MB).
 - File tools take full local paths only (such as `C:\Users\Public\a.txt`).
   Relative paths, UNC paths (`\\server\share`), device paths
   (`\\?\...`), alternate data streams and reserved device names are
