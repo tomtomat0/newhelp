@@ -44,6 +44,7 @@ func (fakeUI) Activity(helper.ActivityKind, string)              {}
 func (fakeUI) Ended(string)                                      {}
 func (u fakeUI) ScreenViewOn() bool                              { return u.screenOn }
 func (u fakeUI) AskScreenView(context.Context, string) bool      { return u.screenOn }
+func (fakeUI) ModeChanged(proto.Mode)                            {}
 
 type fakeApprover struct {
 	approve bool

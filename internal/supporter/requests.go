@@ -5,7 +5,6 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
-	"strconv"
 	"time"
 
 	"github.com/tomtomat0/newhelp/internal/proto"
@@ -168,6 +167,7 @@ func exchange[T any](ctx context.Context, s *Session, r request, rec *auditRecor
 	release := func() { <-s.busy }
 	defer func() { release() }() // request may replace release
 
+	s.event(rec.Op, feedDetail(*rec), outcomeRunning, false)
 	rec.Approval = approvalNotNeeded
 	env, err := s.request(ctx, r.typ, r.body, &release)
 	if err != nil {
@@ -177,7 +177,7 @@ func exchange[T any](ctx context.Context, s *Session, r request, rec *auditRecor
 		var ar proto.ApprovalRequired
 		json.Unmarshal(env.Body, &ar)
 		a := r.approval()
-		a.SessionID, a.Computer, a.Reason = s.id, s.hello.Computer, ar.Reason
+		a.SessionID, a.Computer, a.Reason = s.id, s.Hello().Computer, ar.Reason
 		ok := false
 		if ap := s.c.Approver; ap != nil {
 			ok, err = ap.Approve(ctx, a)
@@ -203,31 +203,44 @@ func exchange[T any](ctx context.Context, s *Session, r request, rec *auditRecor
 		}
 		return out, nil
 	case proto.TError:
-		msg := errorMessage(env)
-		if msg == proto.ErrScreenViewOff {
+		switch msg := errorMessage(env); msg {
+		case proto.ErrScreenViewOff:
 			return out, ErrScreenViewOff
+		case proto.ErrStopped:
+			return out, ErrStopped
+		default:
+			return out, fmt.Errorf("helper: %s", msg)
 		}
-		return out, fmt.Errorf("helper: %s", msg)
 	default:
 		return out, fmt.Errorf("unexpected %q answer to %s", env.Type, r.typ)
 	}
 }
 
 // request sends body as a typ message under a new ID and waits for its reply.
-// If ctx ends first, the helper is still working on the request, so the next
-// one must not start before its reply arrives: *release is replaced so the
-// busy token is handed back only then. A message too large for the channel is
-// an error for this request only.
+// Until the reply arrives, the ID is the session's current request, which
+// StopCurrent stops. If ctx ends first, the helper is still working on the
+// request, so the next one must not start before its reply arrives: *release
+// is replaced so the busy token is handed back only then. A message too
+// large for the channel is an error for this request only.
 func (s *Session) request(ctx context.Context, typ string, body any, release *func()) (proto.Envelope, error) {
 	if s.ended() {
 		return proto.Envelope{}, s.endedErr()
 	}
-	s.mu.Lock()
-	s.nextID++
-	id := "r" + strconv.Itoa(s.nextID)
-	s.mu.Unlock()
+	id := s.newID()
 	reply := s.wait(id)
+	s.mu.Lock()
+	s.current = id
+	s.mu.Unlock()
+	// answered ends the request's time as the current one.
+	answered := func() {
+		s.mu.Lock()
+		if s.current == id {
+			s.current = ""
+		}
+		s.mu.Unlock()
+	}
 	if err := s.send(typ, id, body); err != nil {
+		answered()
 		if errors.Is(err, secure.ErrTooLarge) {
 			s.mu.Lock()
 			delete(s.waiters, id)
@@ -239,8 +252,10 @@ func (s *Session) request(ctx context.Context, typ string, body any, release *fu
 	}
 	select {
 	case env := <-reply:
+		answered()
 		return env, nil
 	case <-s.done:
+		answered()
 		return proto.Envelope{}, s.endedErr()
 	case <-ctx.Done():
 		free := *release
@@ -250,6 +265,7 @@ func (s *Session) request(ctx context.Context, typ string, body any, release *fu
 			case <-reply:
 			case <-s.done:
 			}
+			answered()
 			free()
 		}()
 		return proto.Envelope{}, ctx.Err()

@@ -148,3 +148,38 @@ func TestFileDataRoundTrip(t *testing.T) {
 		t.Fatalf("round trip = %s %+v, want %+v", env.Type, out, in)
 	}
 }
+
+func TestEncodeDecodeSetMode(t *testing.T) {
+	for _, c := range []struct {
+		typ  string
+		body any
+	}{
+		{TSetMode, SetMode{Mode: ModeSupervised}},
+		{TModeSet, ModeSet{Mode: ModeSupervised}},
+	} {
+		b, err := Encode(c.typ, "r7", c.body)
+		if err != nil {
+			t.Fatal(err)
+		}
+		env, err := Decode(b)
+		if err != nil || env.Type != c.typ || env.ID != "r7" {
+			t.Fatalf("Decode(%s) = %+v, %v", b, env, err)
+		}
+		if string(env.Body) != `{"mode":"supervised"}` {
+			t.Fatalf("%s body = %s", c.typ, env.Body)
+		}
+	}
+	var sm SetMode
+	if err := json.Unmarshal([]byte(`{"mode":"supervised"}`), &sm); err != nil || sm.Mode != ModeSupervised {
+		t.Fatalf("SetMode = %+v, %v", sm, err)
+	}
+	var ms ModeSet
+	if err := json.Unmarshal([]byte(`{"mode":"supervised"}`), &ms); err != nil || ms.Mode != ModeSupervised {
+		t.Fatalf("ModeSet = %+v, %v", ms, err)
+	}
+	// cancel carries only the ID of the request to stop.
+	b, err := Encode(TCancel, "r3", nil)
+	if err != nil || string(b) != `{"type":"cancel","id":"r3"}` {
+		t.Fatalf("cancel = %s, %v", b, err)
+	}
+}

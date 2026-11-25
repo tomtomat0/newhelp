@@ -512,3 +512,55 @@ func TestWrapTextBoxFontFaceAndTextWidth(t *testing.T) {
 		}
 	})
 }
+
+// TestShowHide: Show shows a hidden window (without taking the focus) and
+// Hide hides it again; the window stays.
+func TestShowHide(t *testing.T) {
+	w := testWindow(t, Options{Title: "test", Width: 300, Height: 200}, nil)
+	onUI(t, w, func() {
+		if w.Visible() {
+			t.Error("hidden window is visible")
+		}
+		w.Show()
+		if !w.Visible() {
+			t.Error("not visible after Show")
+		}
+		w.Hide()
+		if w.Visible() {
+			t.Error("visible after Hide")
+		}
+	})
+	select {
+	case <-w.Destroyed():
+		t.Fatal("Hide destroyed the window")
+	default:
+	}
+}
+
+// TestListBoxSelection: Selected is -1 until a line is selected; Select
+// selects one, -1 none.
+func TestListBoxSelection(t *testing.T) {
+	var lb *Control
+	w := testWindow(t, Options{Title: "test", Width: 300, Height: 200}, func(w *Window) {
+		lb = w.ListBox(0, 0, 300, 200)
+	})
+	onUI(t, w, func() {
+		if got := lb.Selected(); got != -1 {
+			t.Errorf("Selected() = %d on an empty list", got)
+		}
+		for i := range 3 {
+			lb.AddLine(fmt.Sprint("line ", i))
+		}
+		if got := lb.Selected(); got != -1 {
+			t.Errorf("Selected() = %d with nothing selected", got)
+		}
+		lb.Select(1)
+		if got := lb.Selected(); got != 1 {
+			t.Errorf("Selected() = %d after Select(1)", got)
+		}
+		lb.Select(-1)
+		if got := lb.Selected(); got != -1 {
+			t.Errorf("Selected() = %d after Select(-1)", got)
+		}
+	})
+}

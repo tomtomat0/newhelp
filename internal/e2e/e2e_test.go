@@ -57,6 +57,7 @@ func (allowUI) Activity(helper.ActivityKind, string)              {}
 func (allowUI) Ended(string)                                      {}
 func (allowUI) ScreenViewOn() bool                                { return false }
 func (allowUI) AskScreenView(context.Context, string) bool        { return false }
+func (allowUI) ModeChanged(proto.Mode)                            {}
 
 type supervised struct{}
 

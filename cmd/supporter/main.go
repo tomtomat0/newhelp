@@ -1,7 +1,7 @@
 // Command supporter is the supporter side of RemoteHelp.
 //
 //	supporter init --relay URL --token TOKEN
-//	supporter mcp
+//	supporter mcp [--no-window]
 //	supporter shell CODE
 package main
 
@@ -27,9 +27,12 @@ const usage = `RemoteHelp supporter
 Usage:
   supporter init --relay URL --token TOKEN
       Save the relay address and your account token.
-  supporter mcp
+  supporter mcp [--no-window]
       Run the MCP server on stdin/stdout (for Claude Code:
-      claude mcp add remotehelp -- supporter mcp).
+      claude mcp add remotehelp -- supporter mcp). When a session connects,
+      a window shows what the AI agent does, live, with buttons to stop the
+      current command, require approval (Supervised) or end the session;
+      --no-window leaves it out.
   supporter shell CODE
       Connect with the helpee's code and run PowerShell interactively.
 `
@@ -44,7 +47,7 @@ func main() {
 	case "init":
 		err = initCmd(os.Args[2:])
 	case "mcp":
-		err = mcpCmd()
+		err = mcpCmd(os.Args[2:])
 	case "shell":
 		err = shellCmd(os.Args[2:], os.Stdin, os.Stdout)
 	case "-h", "--help", "help":
@@ -105,7 +108,15 @@ func openAudit() (*os.File, error) {
 	return os.OpenFile(path, os.O_APPEND|os.O_CREATE|os.O_WRONLY, 0o600)
 }
 
-func mcpCmd() error {
+func mcpCmd(args []string) error {
+	fs := flag.NewFlagSet("mcp", flag.ContinueOnError)
+	noWindow := fs.Bool("no-window", false, "do not show the live feed window")
+	if err := fs.Parse(args); err != nil {
+		return err
+	}
+	if fs.NArg() != 0 {
+		return errors.New("usage: supporter mcp [--no-window]")
+	}
 	m, closeAudit, err := newManager()
 	if err != nil {
 		return err
@@ -114,6 +125,22 @@ func mcpCmd() error {
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt)
 	defer stop()
 	defer endAll(m)
+	if !*noWindow {
+		// The window is the human's: the agent has no tool for what its
+		// buttons do. It goes when the MCP server stops.
+		wctx, closeWindow := context.WithCancel(ctx)
+		windowDone := make(chan struct{})
+		go func() {
+			defer close(windowDone)
+			if err := supporter.RunFeedWindow(wctx, m); err != nil {
+				fmt.Fprintln(os.Stderr, "supporter: feed window:", err)
+			}
+		}()
+		defer func() {
+			closeWindow()
+			<-windowDone
+		}()
+	}
 	return mcpserver.New(m).Run(ctx, &mcp.StdioTransport{})
 }
 

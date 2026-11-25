@@ -361,3 +361,22 @@ func (s *syncBuffer) String() string {
 	defer s.mu.Unlock()
 	return s.b.String()
 }
+
+// TestConsoleUIModeChanged: after the switch to Supervised, the console
+// prints the line saying so and a change is reported as a change.
+func TestConsoleUIModeChanged(t *testing.T) {
+	var out strings.Builder
+	u := newConsoleUI("en", strings.NewReader("y\n"), &out)
+	if !u.AskAllow(context.Background(), "Tom", proto.ModeAuto) {
+		t.Fatal("not allowed")
+	}
+	u.Activity(ActStopped, "")
+	u.Activity(ActModeSupervised, "")
+	u.ModeChanged(proto.ModeSupervised)
+	u.Activity(ActRanChange, "Restart-Service Spooler")
+	for _, want := range []string{"  Stopped by the supporter\n", "  Changes now need the supporter's approval\n", "  Changed: Restart-Service Spooler\n"} {
+		if !strings.Contains(out.String(), want) {
+			t.Errorf("output %q lacks %q", out.String(), want)
+		}
+	}
+}

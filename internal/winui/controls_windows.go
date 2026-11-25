@@ -36,6 +36,8 @@ const (
 	lbGetText           = 0x0189
 	lbGetTextLen        = 0x018A
 	lbGetCount          = 0x018B
+	lbSetCurSel         = 0x0186
+	lbGetCurSel         = 0x0188
 	lbGetTopIndex       = 0x018E
 	lbSetHorizExtent    = 0x0194
 	lbSetTopIndex       = 0x0197
@@ -323,6 +325,17 @@ func (c *Control) Lines() []string {
 		lines = append(lines, windows.UTF16ToString(buf))
 	}
 	return lines
+}
+
+// Selected returns the index of a list box's selected line, or -1 if none
+// is selected.
+func (c *Control) Selected() int {
+	return int(int32(c.send(lbGetCurSel, 0, 0))) // LB_ERR (-1) for none
+}
+
+// Select selects line i of a list box; -1 selects none.
+func (c *Control) Select(i int) {
+	c.send(lbSetCurSel, uintptr(i), 0)
 }
 
 // widen makes a list box scroll sideways far enough for line s.

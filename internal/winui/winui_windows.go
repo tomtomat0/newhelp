@@ -607,6 +607,23 @@ func (w *Window) Flash() {
 	procFlashWindowEx.Call(uintptr(unsafe.Pointer(&fi)))
 }
 
+// Show shows the window, restoring it if it is minimised, without taking
+// the keyboard focus from the window that has it.
+func (w *Window) Show() {
+	procShowWindow.Call(w.hwnd, swShowNoActivate)
+}
+
+// Hide hides the window; it stays until Destroy, and Show shows it again.
+func (w *Window) Hide() {
+	procShowWindow.Call(w.hwnd, swHide)
+}
+
+// Visible reports whether the window is shown (even if minimised).
+func (w *Window) Visible() bool {
+	v, _, _ := procIsWindowVisible.Call(w.hwnd)
+	return v != 0
+}
+
 // restore shows the window in front again, for a click on the tray icon.
 func (w *Window) restore() {
 	if ic, _, _ := procIsIconic.Call(w.hwnd); ic != 0 {

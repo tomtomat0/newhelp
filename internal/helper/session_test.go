@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"strings"
 	"sync"
 	"testing"
@@ -117,6 +118,7 @@ type fakeUI struct {
 	// its ctx to end.
 	screenHold   bool
 	screenAsking chan struct{}
+	modes        []proto.Mode // ModeChanged calls
 }
 
 func (u *fakeUI) AskAllow(ctx context.Context, supporter string, mode proto.Mode) bool {
@@ -180,6 +182,18 @@ func (u *fakeUI) Ended(reason string) {
 	u.mu.Lock()
 	defer u.mu.Unlock()
 	u.ended = append(u.ended, reason)
+}
+
+func (u *fakeUI) ModeChanged(mode proto.Mode) {
+	u.mu.Lock()
+	defer u.mu.Unlock()
+	u.modes = append(u.modes, mode)
+}
+
+func (u *fakeUI) Modes() []proto.Mode {
+	u.mu.Lock()
+	defer u.mu.Unlock()
+	return append([]proto.Mode(nil), u.modes...)
 }
 
 func (u *fakeUI) Acts() []activity {
@@ -1398,5 +1412,188 @@ func TestSystemInfoErrors(t *testing.T) {
 	h.recvType(proto.TError, "s2", &e)
 	if e.Message != "could not read system information: boom" {
 		t.Fatalf("error = %q", e.Message)
+	}
+}
+
+// blockExec makes the harness's executor wait until it is released or its
+// ctx ends.
+func (h *harness) blockExec() {
+	h.exec.block = make(chan struct{})
+	h.exec.started = make(chan struct{}, 1)
+	h.exec.cancelled = make(chan struct{})
+}
+
+func (h *harness) waitStarted() {
+	h.t.Helper()
+	select {
+	case <-h.exec.started:
+	case <-time.After(2 * time.Second):
+		h.t.Fatal("the command did not start")
+	}
+}
+
+// TestCancelStopsRunningCommand: cancel with the running request's ID stops
+// it; the request is answered "stopped by the supporter", the helpee sees
+// it in the activity list, and the next request runs as usual.
+func TestCancelStopsRunningCommand(t *testing.T) {
+	h := started(t, proto.ModeAuto)
+	h.blockExec()
+	h.run("r1", "Start-Sleep 600", 0, "")
+	h.waitStarted()
+	h.send(proto.TCancel, "r1", nil)
+	var e proto.Error
+	h.recvType(proto.TError, "r1", &e)
+	if e.Message != proto.ErrStopped {
+		t.Fatalf("error %q, want %q", e.Message, proto.ErrStopped)
+	}
+	select {
+	case <-h.exec.cancelled:
+	default:
+		t.Fatal("the command's ctx was not cancelled")
+	}
+	acts := h.ui.Acts()
+	if last := acts[len(acts)-1]; last.kind != ActStopped {
+		t.Fatalf("activity = %+v, want ActStopped last", acts)
+	}
+	if line, ok := activityText("de", proto.ModeAuto, ActStopped, ""); !ok || line != "Vom Helfer gestoppt" {
+		t.Fatalf("German activity line %q, %v", line, ok)
+	}
+	if line, _ := activityText("en", proto.ModeAuto, ActStopped, ""); line != "Stopped by the supporter" {
+		t.Fatalf("English activity line %q", line)
+	}
+
+	h.exec.block = nil
+	h.run("r2", "Get-Date", 0, "")
+	var res proto.Result
+	h.recvType(proto.TResult, "r2", &res)
+	if res.Stdout != "fake output" {
+		t.Fatalf("next run = %+v", res)
+	}
+}
+
+// TestCancelOtherIDIgnored: a cancel for any ID but the running request's,
+// or while nothing runs, is ignored and gets no reply.
+func TestCancelOtherIDIgnored(t *testing.T) {
+	h := started(t, proto.ModeAuto)
+	h.send(proto.TCancel, "r0", nil) // nothing runs
+	h.blockExec()
+	h.run("r1", "Start-Sleep 600", 0, "")
+	h.waitStarted()
+	h.send(proto.TCancel, "r9", nil)
+	h.send(proto.TCancel, "", nil)
+	// The next message's answer comes first: the cancels got none, and r1
+	// still runs.
+	h.run("r2", "Get-Date", 0, "")
+	var e proto.Error
+	h.recvType(proto.TError, "r2", &e)
+	if e.Message != "busy" {
+		t.Fatalf("r2 error %q, want busy", e.Message)
+	}
+	close(h.exec.block)
+	h.recvType(proto.TResult, "r1", nil)
+	select {
+	case <-h.exec.cancelled:
+		t.Fatal("a cancel for another ID stopped the command")
+	default:
+	}
+	for _, a := range h.ui.Acts() {
+		if a.kind == ActStopped {
+			t.Fatalf("activity %+v logs a stop", h.ui.Acts())
+		}
+	}
+}
+
+// TestSetModeSupervised: set_mode supervised in an Auto session is answered
+// at once, even while a command runs (which keeps its mode); every later
+// change needs approval, and the helpee is told.
+func TestSetModeSupervised(t *testing.T) {
+	h := started(t, proto.ModeAuto)
+	h.cls.mu.Lock()
+	h.cls.ok, h.cls.reason = false, "Stop-Service changes the system"
+	h.cls.mu.Unlock()
+
+	h.blockExec()
+	h.run("r1", "Restart-Service Spooler", 0, "")
+	h.waitStarted()
+	h.send(proto.TSetMode, "m1", proto.SetMode{Mode: proto.ModeSupervised})
+	var ms proto.ModeSet
+	h.recvType(proto.TModeSet, "m1", &ms)
+	if ms.Mode != proto.ModeSupervised {
+		t.Fatalf("mode_set %+v", ms)
+	}
+	close(h.exec.block)
+	h.recvType(proto.TResult, "r1", nil) // started in Auto: not affected
+	if n := h.cls.Calls(); n != 0 {
+		t.Fatalf("classifier called %d times for the Auto run", n)
+	}
+	if got := h.ui.Modes(); len(got) != 1 || got[0] != proto.ModeSupervised {
+		t.Fatalf("ModeChanged calls %v", got)
+	}
+	var found bool
+	for _, a := range h.ui.Acts() {
+		found = found || a.kind == ActModeSupervised
+	}
+	if !found {
+		t.Fatalf("activity %+v has no ActModeSupervised", h.ui.Acts())
+	}
+	if line, _ := activityText("de", proto.ModeSupervised, ActModeSupervised, ""); line != "Änderungen brauchen jetzt die Freigabe des Helfers" {
+		t.Fatalf("German activity line %q", line)
+	}
+	if line, _ := activityText("en", proto.ModeSupervised, ActModeSupervised, ""); line != "Changes now need the supporter's approval" {
+		t.Fatalf("English activity line %q", line)
+	}
+
+	h.exec.block = nil
+	h.run("c1", "Stop-Service Spooler", 0, "")
+	var ar proto.ApprovalRequired
+	h.recvType(proto.TApprovalRequired, "c1", &ar)
+	if ar.Reason != "Stop-Service changes the system" {
+		t.Fatalf("reason %q", ar.Reason)
+	}
+	h.send(proto.TWriteFile, "w1", proto.WriteFile{Path: `C:\Users\Public\x.txt`, Data: []byte("x")})
+	h.recvType(proto.TApprovalRequired, "w1", nil)
+	if n := len(h.exec.Calls()); n != 1 {
+		t.Fatalf("executor called %d times", n)
+	}
+
+	// Asking again changes nothing and tells the helpee nothing new.
+	h.send(proto.TSetMode, "m2", proto.SetMode{Mode: proto.ModeSupervised})
+	h.recvType(proto.TModeSet, "m2", nil)
+	if got := h.ui.Modes(); len(got) != 1 {
+		t.Fatalf("ModeChanged calls %v after a second set_mode", got)
+	}
+}
+
+// TestSetModeAutoRejected: only supervised can be set, so a session never
+// becomes Auto after the helpee allowed it.
+func TestSetModeAutoRejected(t *testing.T) {
+	for _, mode := range []proto.Mode{proto.ModeSupervised, proto.ModeAuto} {
+		h := started(t, mode)
+		h.cls.mu.Lock()
+		h.cls.ok = false
+		h.cls.mu.Unlock()
+		for i, body := range []any{proto.SetMode{Mode: proto.ModeAuto}, proto.SetMode{}, map[string]any{"mode": 7}} {
+			id := fmt.Sprintf("m%d", i)
+			h.send(proto.TSetMode, id, body)
+			var e proto.Error
+			h.recvType(proto.TError, id, &e)
+			want := proto.ErrOnlySupervised
+			if i == 2 {
+				want = "invalid set_mode"
+			}
+			if e.Message != want {
+				t.Fatalf("%s session, set_mode %v: error %q, want %q", mode, body, e.Message, want)
+			}
+		}
+		if got := h.ui.Modes(); len(got) != 0 {
+			t.Fatalf("%s session: ModeChanged %v", mode, got)
+		}
+		// The mode is as before.
+		h.run("c1", "Stop-Service Spooler", 0, "")
+		want := proto.TApprovalRequired
+		if mode == proto.ModeAuto {
+			want = proto.TResult
+		}
+		h.recvType(want, "c1", nil)
 	}
 }

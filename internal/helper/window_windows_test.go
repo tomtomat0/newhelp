@@ -553,3 +553,37 @@ func TestWindowUILongPromptFits(t *testing.T) {
 	})
 	waitBool(t, ans)
 }
+
+// TestWindowUIModeChanged: when the supporter switches an Auto session to
+// Supervised, the banner says so and the activity list has a line for it;
+// a stop gets its own line.
+func TestWindowUIModeChanged(t *testing.T) {
+	u := newTestWindowUI(t, "de")
+	ans := make(chan bool, 1)
+	go func() { ans <- u.AskAllow(context.Background(), "Tom", proto.ModeAuto) }()
+	waitUI(t, u, "the Allow prompt", func() bool { return promptOpen(u) })
+	onUI(t, u, func() { u.allow.Click() })
+	waitBool(t, ans)
+	u.Activity(ActConnected, "Tom")
+	u.Activity(ActStopped, "")
+	u.Activity(ActModeSupervised, "")
+	u.ModeChanged(proto.ModeSupervised)
+	onUI(t, u, func() {
+		if got, want := u.bannerText.Text(), "● Verbunden: Tom – Änderungen nur mit Freigabe"; got != want {
+			t.Errorf("banner %q, want %q", got, want)
+		}
+		lines := u.activity.Lines()
+		want := []string{"Vom Helfer gestoppt", "Änderungen brauchen jetzt die Freigabe des Helfers"}
+		if len(lines) != 3 || lines[1][7:] != want[0] || lines[2][7:] != want[1] {
+			t.Errorf("activity %q, want the connected line then %q", lines, want)
+		}
+	})
+	// After the end the banner stays grey.
+	u.Ended("done")
+	u.ModeChanged(proto.ModeSupervised)
+	onUI(t, u, func() {
+		if got := u.bannerText.Text(); got != "Nicht verbunden" {
+			t.Errorf("banner %q after the end", got)
+		}
+	})
+}

@@ -95,6 +95,10 @@ func activityText(lang string, mode proto.Mode, kind ActivityKind, detail string
 		key, inText = "act_system_info", false
 	case ActScreenViewAsked:
 		key, inText = "act_screen_asked", false
+	case ActStopped:
+		key, inText = "act_stopped", false
+	case ActModeSupervised:
+		key, inText = "act_mode_supervised", false
 	default:
 		return "", false
 	}

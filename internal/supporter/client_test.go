@@ -43,11 +43,12 @@ type fakeExec struct {
 func (f *fakeExec) Run(ctx context.Context, script string, timeout time.Duration) (helper.ExecResult, error) {
 	f.mu.Lock()
 	f.scripts = append(f.scripts, script)
+	block := f.block
 	f.mu.Unlock()
 	if f.started != nil {
 		f.started <- struct{}{}
 	}
-	if f.block {
+	if block {
 		<-ctx.Done()
 		return helper.ExecResult{}, ctx.Err()
 	}
@@ -56,6 +57,12 @@ func (f *fakeExec) Run(ctx context.Context, script string, timeout time.Duration
 		return helper.ExecResult{}, f.err
 	}
 	return helper.ExecResult{Stdout: f.stdout, ExitCode: 3}, nil
+}
+
+func (f *fakeExec) setBlock(on bool) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.block = on
 }
 
 func (f *fakeExec) Scripts() []string {
@@ -99,6 +106,7 @@ func (u *fakeUI) Activity(helper.ActivityKind, string)       {}
 func (u *fakeUI) Ended(reason string)                        { u.mu.Lock(); u.ended = append(u.ended, reason); u.mu.Unlock() }
 func (u *fakeUI) ScreenViewOn() bool                         { return u.screenOn }
 func (u *fakeUI) AskScreenView(context.Context, string) bool { return u.screenOn }
+func (u *fakeUI) ModeChanged(proto.Mode)                     {}
 func (u *fakeUI) Endeds() []string {
 	u.mu.Lock()
 	defer u.mu.Unlock()
@@ -1088,6 +1096,7 @@ func (u *askRecorder) Activity(helper.ActivityKind, string)       {}
 func (u *askRecorder) Ended(string)                               {}
 func (u *askRecorder) ScreenViewOn() bool                         { return false }
 func (u *askRecorder) AskScreenView(context.Context, string) bool { return false }
+func (u *askRecorder) ModeChanged(proto.Mode)                     {}
 
 func TestConnectErrorsHaveOnePrefix(t *testing.T) {
 	r := newRig(t)

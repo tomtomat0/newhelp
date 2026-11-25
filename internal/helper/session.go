@@ -9,6 +9,7 @@ import (
 	"errors"
 	"fmt"
 	"strings"
+	"sync"
 	"time"
 	"unicode/utf8"
 
@@ -77,10 +78,14 @@ const (
 	ActScreenshot                          // detail: note, if any
 	ActSystemInfo                          // detail: note, if any
 	ActScreenViewAsked                     // detail: note, if any
+	ActStopped                             // the supporter stopped the running request; no detail
+	ActModeSupervised                      // the supporter switched to Supervised; no detail
 )
 
-// UI is the helpee-facing user interface. Serve never calls it concurrently,
-// except ScreenViewOn.
+// UI is the helpee-facing user interface. Serve never calls Activity, Ended
+// and ModeChanged concurrently with each other, but Activity and ModeChanged
+// may be called while AskScreenView waits; ScreenViewOn may be called at any
+// time.
 type UI interface {
 	// AskAllow asks the helpee whether supporter may connect in mode. It
 	// returns false, closing the question, when ctx ends.
@@ -93,6 +98,35 @@ type UI interface {
 	// AskScreenView asks the helpee to switch screen view on for supporter
 	// and returns whether it is on afterwards; false when ctx ends.
 	AskScreenView(ctx context.Context, supporter string) bool
+	// ModeChanged tells the helpee the session's mode is now mode (only
+	// ever Auto → Supervised).
+	ModeChanged(mode proto.Mode)
+}
+
+// lockedUI makes sure Activity, Ended and ModeChanged are never called
+// concurrently: the session loop calls them for set_mode while a request's
+// worker may call Activity.
+type lockedUI struct {
+	UI
+	mu sync.Mutex
+}
+
+func (u *lockedUI) Activity(kind ActivityKind, detail string) {
+	u.mu.Lock()
+	defer u.mu.Unlock()
+	u.UI.Activity(kind, detail)
+}
+
+func (u *lockedUI) Ended(reason string) {
+	u.mu.Lock()
+	defer u.mu.Unlock()
+	u.UI.Ended(reason)
+}
+
+func (u *lockedUI) ModeChanged(mode proto.Mode) {
+	u.mu.Lock()
+	defer u.mu.Unlock()
+	u.UI.ModeChanged(mode)
 }
 
 // Deps are Serve's collaborators.
@@ -137,6 +171,7 @@ func Serve(ctx context.Context, ch Chan, supporter string, d Deps) error {
 	if d.After == nil {
 		d.After = time.After
 	}
+	d.UI = &lockedUI{UI: d.UI}
 	s := &session{ch: ch, d: d, supporter: supporter, sendCtx: context.WithoutCancel(ctx)}
 
 	// One long-lived reader: cancelling a Recv kills a secure channel, so it
@@ -328,14 +363,19 @@ func (s *session) askAllow(ctx context.Context, msgs <-chan inbound, supporter s
 	}
 }
 
-// loop handles requests and end until the session ends. Requests are
-// handled one at a time on a worker goroutine; one that arrives while another
-// runs is answered "busy".
+// loop handles requests, cancel, set_mode and end until the session ends.
+// Requests are handled one at a time on a worker goroutine; one that arrives
+// while another runs is answered "busy". cancel and set_mode are handled at
+// once, even while a request runs: cancel with the running request's ID
+// stops it, and set_mode switches the mode for the requests after it (each
+// request keeps the mode it was started in).
 func (s *session) loop(ctx context.Context, msgs <-chan inbound, mode proto.Mode, sessionEnd, idleEnd time.Time) error {
 	var (
 		busy       bool
 		cancelWork context.CancelFunc = func() {}
 		workDone                      = make(chan outcome, 1)
+		workID     string             // the running request's ID
+		stopped    bool               // the supporter stopped the running request
 	)
 	// finish stops any running command, then tells the peer (if sendEnd) and the helpee.
 	finish := func(reason string, sendEnd bool) error {
@@ -350,6 +390,20 @@ func (s *session) loop(ctx context.Context, msgs <-chan inbound, mode proto.Mode
 		s.d.UI.Activity(ActEnded, reason)
 		s.d.UI.Ended(reason)
 		return err
+	}
+
+	// done answers the worker's outcome o, or "stopped by the supporter" if
+	// the supporter stopped it.
+	done := func(o outcome) error {
+		busy, workID = false, ""
+		cancelWork()
+		idleEnd = s.d.Now().Add(IdleTimeout)
+		if stopped {
+			stopped = false
+			s.d.UI.Activity(ActStopped, "")
+			o = errorOutcome(o.id, proto.ErrStopped)
+		}
+		return s.reply(o.typ, o.id, o.body)
 	}
 
 	for {
@@ -375,10 +429,7 @@ func (s *session) loop(ctx context.Context, msgs <-chan inbound, mode proto.Mode
 			}
 
 		case o := <-workDone:
-			busy = false
-			cancelWork()
-			idleEnd = s.d.Now().Add(IdleTimeout)
-			if err := s.reply(o.typ, o.id, o.body); err != nil {
+			if err := done(o); err != nil {
 				return s.lost(finish, err)
 			}
 
@@ -392,6 +443,36 @@ func (s *session) loop(ctx context.Context, msgs <-chan inbound, mode proto.Mode
 			}
 			var reply error
 			switch {
+			case env.Type == proto.TCancel:
+				if !busy || env.ID == "" || env.ID != workID {
+					break // not the running request: ignored
+				}
+				// A request that has just finished is answered as it is: it
+				// was not stopped.
+				select {
+				case o := <-workDone:
+					reply = done(o)
+				default:
+					stopped = true
+					cancelWork()
+				}
+			case env.Type == proto.TSetMode:
+				idleEnd = s.d.Now().Add(IdleTimeout)
+				var m proto.SetMode
+				if json.Unmarshal(env.Body, &m) != nil {
+					reply = s.reply(proto.TError, env.ID, proto.Error{Message: "invalid set_mode"})
+					break
+				}
+				if m.Mode != proto.ModeSupervised {
+					reply = s.reply(proto.TError, env.ID, proto.Error{Message: proto.ErrOnlySupervised})
+					break
+				}
+				if mode != proto.ModeSupervised {
+					mode = proto.ModeSupervised
+					s.d.UI.Activity(ActModeSupervised, "")
+					s.d.UI.ModeChanged(mode)
+				}
+				reply = s.reply(proto.TModeSet, env.ID, proto.ModeSet{Mode: mode})
 			case env.Type == proto.TEnd:
 				var e proto.End
 				json.Unmarshal(env.Body, &e)
@@ -409,8 +490,10 @@ func (s *session) loop(ctx context.Context, msgs <-chan inbound, mode proto.Mode
 				}
 				workCtx, cancel := context.WithCancel(ctx)
 				cancelWork = cancel
-				busy = true
-				go func(env proto.Envelope) { workDone <- s.handle(workCtx, mode, env) }(env)
+				busy, workID, stopped = true, env.ID, false
+				// The worker gets the mode as it is now; a later set_mode
+				// does not change it.
+				go func(env proto.Envelope, mode proto.Mode) { workDone <- s.handle(workCtx, mode, env) }(env, mode)
 			default:
 				reply = s.reply(proto.TError, env.ID, proto.Error{Message: "unknown message type"})
 			}

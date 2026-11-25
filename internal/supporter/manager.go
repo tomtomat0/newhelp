@@ -17,9 +17,11 @@ type SessionInfo struct {
 	Started                  time.Time
 }
 
-// Manager keeps the supporter's open sessions under short IDs s1, s2, ….
+// Manager keeps the supporter's open sessions under short IDs s1, s2, …,
+// and their live feed.
 type Manager struct {
-	c *Client
+	c    *Client
+	feed *Feed
 
 	mu       sync.Mutex
 	next     int
@@ -32,10 +34,16 @@ type managed struct {
 	started time.Time
 }
 
-// NewManager returns a Manager that connects with c.
+// NewManager returns a Manager that connects with c, which it then owns:
+// its sessions' events go to the Manager's feed.
 func NewManager(c *Client) *Manager {
-	return &Manager{c: c, sessions: make(map[string]*managed)}
+	c.feed = NewFeed()
+	return &Manager{c: c, feed: c.feed, sessions: make(map[string]*managed)}
 }
+
+// Feed returns the live feed of every session's requests and their
+// outcomes, connects, mode changes and ends, for the supporter to watch.
+func (m *Manager) Feed() *Feed { return m.feed }
 
 // Connect connects to the helpee showing code and returns the new session's ID.
 func (m *Manager) Connect(ctx context.Context, code string) (string, proto.Hello, error) {
@@ -44,12 +52,38 @@ func (m *Manager) Connect(ctx context.Context, code string) (string, proto.Hello
 		return "", proto.Hello{}, err
 	}
 	m.mu.Lock()
-	defer m.mu.Unlock()
 	m.next++
 	id := "s" + strconv.Itoa(m.next)
 	s.id = id
 	m.sessions[id] = &managed{s: s, n: m.next, started: time.Now()}
-	return id, s.Hello(), nil
+	m.mu.Unlock()
+	hello := s.Hello()
+	s.event(opConnect, "", "connected ("+string(hello.Mode)+")", false)
+	go func() {
+		<-s.done
+		s.event(opEnd, "", "ended ("+s.endReason()+")", true)
+	}()
+	return id, hello, nil
+}
+
+// StopCurrent stops the request in flight on session id (see
+// Session.StopCurrent).
+func (m *Manager) StopCurrent(ctx context.Context, id string) error {
+	s, err := m.Get(id)
+	if err != nil {
+		return err
+	}
+	return s.StopCurrent(ctx)
+}
+
+// SetSupervised switches session id to Supervised (see
+// Session.SetSupervised).
+func (m *Manager) SetSupervised(ctx context.Context, id string) error {
+	s, err := m.Get(id)
+	if err != nil {
+		return err
+	}
+	return s.SetSupervised(ctx)
 }
 
 // Get returns the session with ID id, or ErrUnknownSession. A session that

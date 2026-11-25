@@ -42,11 +42,28 @@ const (
 	TSysInfo       = "sys_info"
 	TAskScreenView = "ask_screen_view"
 	TScreenView    = "screen_view"
+
+	// Controls the human supporter uses, added in M2. cancel stops the
+	// request whose ID is the envelope's ID (no body, no reply of its own:
+	// the request is answered with an error saying ErrStopped). set_mode
+	// (body SetMode) is answered mode_set (body ModeSet) with the same ID.
+	TCancel  = "cancel"
+	TSetMode = "set_mode"
+	TModeSet = "mode_set"
 )
 
 // ErrScreenViewOff is the Error.Message the helper sends when a screenshot is
 // asked for while the helpee has not switched screen view on.
 const ErrScreenViewOff = "screen view is off"
+
+// ErrStopped is the Error.Message the helper answers a request with when the
+// supporter stopped it with cancel.
+const ErrStopped = "stopped by the supporter"
+
+// ErrOnlySupervised is the Error.Message the helper answers a set_mode with
+// when it asks for any mode but supervised: the helpee allowed the session
+// in its mode, so it may only become stricter.
+const ErrOnlySupervised = "only supervised can be set"
 
 // Envelope wraps every session message.
 type Envelope struct {
@@ -187,6 +204,17 @@ type Result struct {
 // End terminates the session; either side may send it.
 type End struct {
 	Reason string `json:"reason,omitempty"`
+}
+
+// SetMode asks the helper to switch the session's mode for every later
+// request. Only ModeSupervised is accepted (Auto → Supervised).
+type SetMode struct {
+	Mode Mode `json:"mode"`
+}
+
+// ModeSet is the reply to SetMode: the session's mode now.
+type ModeSet struct {
+	Mode Mode `json:"mode"`
 }
 
 // Error reports a failure handling a message.

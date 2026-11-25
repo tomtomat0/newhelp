@@ -11,6 +11,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"strconv"
 	"strings"
 	"sync"
 	"time"
@@ -35,6 +36,8 @@ var (
 	ErrScreenViewOff = errors.New(proto.ErrScreenViewOff)
 	// ErrUnknownSession means the Manager has no session with that ID.
 	ErrUnknownSession = errors.New("unknown session")
+	// ErrStopped means the supporter stopped the request with StopCurrent.
+	ErrStopped = errors.New(proto.ErrStopped)
 )
 
 // SessionEndedError is ErrSessionEnded with the reason the session ended,
@@ -74,6 +77,9 @@ type Client struct {
 	Audit io.Writer
 
 	auditMu sync.Mutex
+	// feed gets the live feed's events; NewManager sets it, before any
+	// session connects. nil means no feed.
+	feed *Feed
 }
 
 // Session is a connected session with one helpee.
@@ -91,6 +97,7 @@ type Session struct {
 	mu      sync.Mutex
 	nextID  int
 	waiters map[string]chan proto.Envelope
+	current string        // the ID of the request in flight, "" if none
 	ending  bool          // End has been called
 	reason  string        // why the session ended
 	done    chan struct{} // closed when the session has ended
@@ -164,6 +171,7 @@ func (c *Client) Connect(ctx context.Context, code string) (*Session, error) {
 
 	switch env.Type {
 	case proto.THello:
+		// Not shared yet: the hello is written without s.mu.
 		if err := json.Unmarshal(env.Body, &s.hello); err != nil {
 			s.abort()
 			return nil, fmt.Errorf("invalid hello: %w", err)
@@ -273,9 +281,14 @@ func (s *Session) shutdown(reason string) {
 }
 
 func (s *Session) endedErr() error {
+	return &SessionEndedError{Reason: s.endReason()}
+}
+
+// endReason is why the session ended; "" while it has not.
+func (s *Session) endReason() string {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	return &SessionEndedError{Reason: s.reason}
+	return s.reason
 }
 
 func (s *Session) ended() bool {
@@ -287,8 +300,100 @@ func (s *Session) ended() bool {
 	}
 }
 
-// Hello describes the helpee's PC and the session mode.
-func (s *Session) Hello() proto.Hello { return s.hello }
+// Hello describes the helpee's PC and the session mode, which SetSupervised
+// may have changed since the session started.
+func (s *Session) Hello() proto.Hello {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.hello
+}
+
+// StopCurrent stops the request in flight, if any: the helper cancels it
+// and answers it with an error, so its call returns ErrStopped. With nothing
+// in flight it does nothing but say so in the feed. Only the human
+// supporter stops requests; the agent has no tool for it.
+func (s *Session) StopCurrent(ctx context.Context) error {
+	if s.ended() {
+		return s.endedErr()
+	}
+	s.mu.Lock()
+	id := s.current
+	s.mu.Unlock()
+	if id == "" {
+		s.event(opStop, "", outcomeNothingToStop, false)
+		return nil
+	}
+	if err := ctx.Err(); err != nil {
+		return err
+	}
+	// The helper ignores a cancel for a request that has finished meanwhile.
+	if err := s.send(proto.TCancel, id, nil); err != nil {
+		s.shutdown("connection lost")
+		return s.endedErr()
+	}
+	return nil
+}
+
+// SetSupervised switches an Auto session to Supervised: every change after
+// it needs the supporter's approval (a request already in flight keeps its
+// mode). A Supervised session stays as it is; there is no way back to Auto,
+// which only the helpee can allow, when the session starts. Only the human
+// supporter changes the mode; the agent has no tool for it.
+func (s *Session) SetSupervised(ctx context.Context) error {
+	if s.ended() {
+		return s.endedErr()
+	}
+	if s.Hello().Mode == proto.ModeSupervised {
+		return nil
+	}
+	id := s.newID()
+	reply := s.wait(id)
+	forget := func() {
+		s.mu.Lock()
+		delete(s.waiters, id)
+		s.mu.Unlock()
+	}
+	if err := s.send(proto.TSetMode, id, proto.SetMode{Mode: proto.ModeSupervised}); err != nil {
+		s.shutdown("connection lost")
+		return s.endedErr()
+	}
+	var env proto.Envelope
+	select {
+	case env = <-reply:
+	case <-s.done:
+		return s.endedErr()
+	case <-ctx.Done():
+		forget()
+		return ctx.Err()
+	}
+	switch env.Type {
+	case proto.TModeSet:
+		var ms proto.ModeSet
+		if err := json.Unmarshal(env.Body, &ms); err != nil || ms.Mode != proto.ModeSupervised {
+			return fmt.Errorf("unexpected mode_set answer: %s", env.Body)
+		}
+	case proto.TError:
+		return fmt.Errorf("helper: %s", errorMessage(env))
+	default:
+		return fmt.Errorf("unexpected %q answer to set_mode", env.Type)
+	}
+	s.mu.Lock()
+	changed := s.hello.Mode != proto.ModeSupervised
+	s.hello.Mode = proto.ModeSupervised
+	s.mu.Unlock()
+	if changed {
+		s.event(opSetMode, "", outcomeSupervised, false)
+	}
+	return nil
+}
+
+// newID returns a new message ID, "r1", "r2", ….
+func (s *Session) newID() string {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.nextID++
+	return "r" + strconv.Itoa(s.nextID)
+}
 
 // End ends the session, telling the helper, and waits (up to 5 s) for the
 // helper to close the connection. Ending an ended session does nothing.
@@ -374,16 +479,20 @@ type auditJSON struct {
 	*runAudit
 }
 
-// audit writes rec, with err as its error if not nil.
+// audit records a request's outcome: it writes rec, with err as its error if
+// not nil, to the audit log, and the same outcome to the feed, so the two
+// always agree.
 func (s *Session) audit(rec auditRecord, err error) {
+	s.event(rec.Op, feedDetail(rec), feedOutcome(rec, err), false)
 	if s.c.Audit == nil {
 		return
 	}
 	if err != nil {
 		rec.Error = err.Error()
 	}
+	h := s.Hello()
 	rec.Time = time.Now().Format(time.RFC3339)
-	rec.Session, rec.Computer, rec.Mode = s.id, s.hello.Computer, string(s.hello.Mode)
+	rec.Session, rec.Computer, rec.Mode = s.id, h.Computer, string(h.Mode)
 	b, err := json.Marshal(auditJSON{rec, rec.run})
 	if err != nil {
 		return

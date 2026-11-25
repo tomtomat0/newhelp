@@ -28,6 +28,8 @@ func TestSessionErrText(t *testing.T) {
 		{supporter.ErrApprovalDeclined, "The supporter declined this change."},
 		{supporter.ErrScreenViewOff, "Screen view is off. Ask the helpee with request_screen_view."},
 		{fmt.Errorf("screenshot: %w", supporter.ErrScreenViewOff), "Screen view is off. Ask the helpee with request_screen_view."},
+		{supporter.ErrStopped, "The supporter stopped this command."},
+		{fmt.Errorf("run: %w", supporter.ErrStopped), "The supporter stopped this command."},
 		{errors.New("helper: busy"), "helper: busy"},
 	} {
 		if got := sessionErr(tc.err); got != tc.want {

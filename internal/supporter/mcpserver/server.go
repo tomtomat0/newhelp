@@ -178,6 +178,8 @@ func sessionErr(err error) string {
 		return "Session ended."
 	case errors.Is(err, supporter.ErrApprovalDeclined):
 		return "The supporter declined this change."
+	case errors.Is(err, supporter.ErrStopped):
+		return "The supporter stopped this command."
 	case errors.Is(err, supporter.ErrScreenViewOff):
 		return "Screen view is off. Ask the helpee with request_screen_view."
 	}

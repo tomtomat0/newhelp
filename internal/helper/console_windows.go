@@ -151,6 +151,10 @@ func (u *ConsoleUI) Activity(kind ActivityKind, detail string) {
 	fmt.Fprintf(u.out, "%s  %s\n", time.Now().Format("15:04"), line)
 }
 
+// ModeChanged notes the session's new mode, for the activity lines after it;
+// the line saying so comes with Activity(ActModeSupervised).
+func (u *ConsoleUI) ModeChanged(mode proto.Mode) { u.mode = mode }
+
 // Ended tells the helpee the session is over.
 func (u *ConsoleUI) Ended(reason string) {
 	u.ended = true

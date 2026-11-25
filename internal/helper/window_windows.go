@@ -428,6 +428,17 @@ func (u *WindowUI) Activity(kind ActivityKind, detail string) {
 	})
 }
 
+// ModeChanged shows the session's new mode in the banner; the activity line
+// comes with Activity(ActModeSupervised).
+func (u *WindowUI) ModeChanged(mode proto.Mode) {
+	u.post(func() {
+		u.mode = mode
+		if !u.ended && !u.finished {
+			u.setBanner(true)
+		}
+	})
+}
+
 // connected shows the session as connected (UI thread).
 func (u *WindowUI) connected() {
 	u.setBanner(true)
