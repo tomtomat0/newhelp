@@ -164,7 +164,7 @@ func newFeedWindow(ctl feedControls, o feedWindowOpts) (*feedWindow, error) {
 	if fw.notice == nil {
 		fw.notice = func(text string) { winui.MessageBox(w, feedTitle, text, winui.MBOK|winui.MBIconInformation) }
 	}
-	fw.hint = w.Label(0, 0, 0, 0, "What the AI agent does, as it happens. The buttons act on the session of the selected line.")
+	fw.hint = w.Label(0, 0, 0, 0, "What the AI agent does, as it happens. The buttons act on the session of the selected line, or the only open one.")
 	fw.hint.SetSingleLine(true)
 	fw.list = w.ListBox(0, 0, 0, 0)
 	fw.list.SetFontFace("Consolas", 9, false)
@@ -213,18 +213,28 @@ func (fw *feedWindow) add(id, line string) {
 	}
 }
 
-// target is the session the buttons act on: the selected line's, or the
-// only open session. With none open, or several and no line selected, the
-// supporter is told and ok is false (UI thread).
+// target is the session the buttons act on: the selected line's while it is
+// open, else the only open session. With none open, or several and no line
+// of an open one selected, the supporter is told and ok is false (UI
+// thread).
 func (fw *feedWindow) target() (id string, ok bool) {
+	open := fw.ctl.List()
+	selected := ""
 	if i := fw.list.Selected(); i >= 0 && i < len(fw.sessions) {
-		return fw.sessions[i], true
+		selected = fw.sessions[i]
+		for _, s := range open {
+			if s.ID == selected {
+				return selected, true
+			}
+		}
 	}
-	switch open := fw.ctl.List(); len(open) {
-	case 1:
+	switch {
+	case len(open) == 1:
 		return open[0].ID, true
-	case 0:
+	case len(open) == 0:
 		fw.notice("No session is open.")
+	case selected != "":
+		fw.notice("Session " + selected + " has ended. Select a line of an open session.")
 	default:
 		fw.notice("Several sessions are open. Select a line of the session first.")
 	}

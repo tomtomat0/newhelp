@@ -28,12 +28,14 @@ import (
 var testInfo = proto.Hello{Computer: "OMA-PC", User: "oma", OSVersion: "Windows 11", Lang: "de"}
 
 // fakeExec is the helper's executor. If block is set, Run waits until its
-// context ends.
+// context ends; if release is set, it waits until release is closed (or
+// its context ends).
 type fakeExec struct {
-	stdout string
-	err    error
-	block  bool
-	delay  time.Duration
+	stdout  string
+	err     error
+	block   bool
+	delay   time.Duration
+	release chan struct{}
 
 	mu      sync.Mutex
 	scripts []string
@@ -51,6 +53,13 @@ func (f *fakeExec) Run(ctx context.Context, script string, timeout time.Duration
 	if block {
 		<-ctx.Done()
 		return helper.ExecResult{}, ctx.Err()
+	}
+	if f.release != nil {
+		select {
+		case <-f.release:
+		case <-ctx.Done():
+			return helper.ExecResult{}, ctx.Err()
+		}
 	}
 	time.Sleep(f.delay)
 	if f.err != nil {
@@ -675,6 +684,8 @@ type auditLine struct {
 	ExitCode *int   `json:"exit_code"`
 	TimedOut bool   `json:"timed_out"`
 	Error    string `json:"error"`
+	Request  string `json:"request"`
+	Outcome  string `json:"outcome"`
 }
 
 func readAudit(t *testing.T, buf *bytes.Buffer) []auditLine {

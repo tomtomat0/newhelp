@@ -167,7 +167,11 @@ func exchange[T any](ctx context.Context, s *Session, r request, rec *auditRecor
 	release := func() { <-s.busy }
 	defer func() { release() }() // request may replace release
 
-	s.event(rec.Op, feedDetail(*rec), outcomeRunning, false)
+	// The request is recorded in the mode it starts in, even if the
+	// supporter switches to Supervised meanwhile.
+	mode := s.Hello().Mode
+	rec.Mode = string(mode)
+	s.publish(mode, rec.Op, feedDetail(*rec), outcomeRunning, false)
 	rec.Approval = approvalNotNeeded
 	env, err := s.request(ctx, r.typ, r.body, &release)
 	if err != nil {
@@ -178,6 +182,7 @@ func exchange[T any](ctx context.Context, s *Session, r request, rec *auditRecor
 		json.Unmarshal(env.Body, &ar)
 		a := r.approval()
 		a.SessionID, a.Computer, a.Reason = s.id, s.Hello().Computer, ar.Reason
+		s.publish(mode, rec.Op, feedDetail(*rec), outcomeWaiting, false)
 		ok := false
 		if ap := s.c.Approver; ap != nil {
 			ok, err = ap.Approve(ctx, a)
@@ -228,9 +233,6 @@ func (s *Session) request(ctx context.Context, typ string, body any, release *fu
 	}
 	id := s.newID()
 	reply := s.wait(id)
-	s.mu.Lock()
-	s.current = id
-	s.mu.Unlock()
 	// answered ends the request's time as the current one.
 	answered := func() {
 		s.mu.Lock()
@@ -240,7 +242,6 @@ func (s *Session) request(ctx context.Context, typ string, body any, release *fu
 		s.mu.Unlock()
 	}
 	if err := s.send(typ, id, body); err != nil {
-		answered()
 		if errors.Is(err, secure.ErrTooLarge) {
 			s.mu.Lock()
 			delete(s.waiters, id)
@@ -250,6 +251,11 @@ func (s *Session) request(ctx context.Context, typ string, body any, release *fu
 		s.shutdown("connection lost")
 		return proto.Envelope{}, s.endedErr()
 	}
+	// Sent: from now until its reply, StopCurrent stops it. A reply that
+	// came already is taken below, after which answered clears it.
+	s.mu.Lock()
+	s.current = id
+	s.mu.Unlock()
 	select {
 	case env := <-reply:
 		answered()

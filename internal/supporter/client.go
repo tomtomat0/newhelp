@@ -309,50 +309,80 @@ func (s *Session) Hello() proto.Hello {
 }
 
 // StopCurrent stops the request in flight, if any: the helper cancels it
-// and answers it with an error, so its call returns ErrStopped. With nothing
-// in flight it does nothing but say so in the feed. Only the human
-// supporter stops requests; the agent has no tool for it.
+// and answers it with an error, so its call returns ErrStopped. That
+// includes a request whose call was given up (its ctx ended) but which the
+// helper still works on. With nothing in flight it does nothing else. Each
+// press is recorded in the audit log and the feed ("stop sent" with the
+// request's ID, or "nothing to stop"). Only the human supporter stops
+// requests; the agent has no tool for it.
 func (s *Session) StopCurrent(ctx context.Context) error {
 	if s.ended() {
 		return s.endedErr()
 	}
+	mode := s.Hello().Mode
 	s.mu.Lock()
 	id := s.current
 	s.mu.Unlock()
 	if id == "" {
-		s.event(opStop, "", outcomeNothingToStop, false)
+		s.control(opStop, "", outcomeNothingToStop, mode, nil)
 		return nil
 	}
 	if err := ctx.Err(); err != nil {
+		s.control(opStop, id, "", mode, err)
 		return err
 	}
 	// The helper ignores a cancel for a request that has finished meanwhile.
 	if err := s.send(proto.TCancel, id, nil); err != nil {
 		s.shutdown("connection lost")
-		return s.endedErr()
+		err = s.endedErr()
+		s.control(opStop, id, "", mode, err)
+		return err
 	}
+	s.control(opStop, id, outcomeStopSent, mode, nil)
 	return nil
 }
 
 // SetSupervised switches an Auto session to Supervised: every change after
 // it needs the supporter's approval (a request already in flight keeps its
-// mode). A Supervised session stays as it is; there is no way back to Auto,
-// which only the helpee can allow, when the session starts. Only the human
-// supporter changes the mode; the agent has no tool for it.
+// mode). A Supervised session stays as it is ("already supervised"); there is
+// no way back to Auto, which only the helpee can allow, when the session
+// starts. Each call is recorded in the audit log, and the feed shows it
+// unless it failed. Only the human supporter changes the mode; the agent has
+// no tool for it.
 func (s *Session) SetSupervised(ctx context.Context) error {
 	if s.ended() {
 		return s.endedErr()
 	}
-	if s.Hello().Mode == proto.ModeSupervised {
+	mode := s.Hello().Mode
+	if mode == proto.ModeSupervised {
+		s.control(opSetMode, "", outcomeAlreadySupervised, mode, nil)
 		return nil
+	}
+	err := s.setSupervised(ctx)
+	if err != nil {
+		s.control(opSetMode, "", "", mode, err)
+		return err
+	}
+	s.mu.Lock()
+	changed := s.hello.Mode != proto.ModeSupervised
+	s.hello.Mode = proto.ModeSupervised
+	s.mu.Unlock()
+	outcome := outcomeSupervised
+	if !changed {
+		outcome = outcomeAlreadySupervised // another call got there first
+	}
+	s.control(opSetMode, "", outcome, proto.ModeSupervised, nil)
+	return nil
+}
+
+// setSupervised asks the helper to switch to Supervised and waits for its
+// answer.
+func (s *Session) setSupervised(ctx context.Context) error {
+	if err := ctx.Err(); err != nil {
+		return err
 	}
 	id := s.newID()
 	reply := s.wait(id)
-	forget := func() {
-		s.mu.Lock()
-		delete(s.waiters, id)
-		s.mu.Unlock()
-	}
 	if err := s.send(proto.TSetMode, id, proto.SetMode{Mode: proto.ModeSupervised}); err != nil {
 		s.shutdown("connection lost")
 		return s.endedErr()
@@ -363,7 +393,9 @@ func (s *Session) SetSupervised(ctx context.Context) error {
 	case <-s.done:
 		return s.endedErr()
 	case <-ctx.Done():
-		forget()
+		s.mu.Lock()
+		delete(s.waiters, id)
+		s.mu.Unlock()
 		return ctx.Err()
 	}
 	switch env.Type {
@@ -372,19 +404,12 @@ func (s *Session) SetSupervised(ctx context.Context) error {
 		if err := json.Unmarshal(env.Body, &ms); err != nil || ms.Mode != proto.ModeSupervised {
 			return fmt.Errorf("unexpected mode_set answer: %s", env.Body)
 		}
+		return nil
 	case proto.TError:
 		return fmt.Errorf("helper: %s", errorMessage(env))
 	default:
 		return fmt.Errorf("unexpected %q answer to set_mode", env.Type)
 	}
-	s.mu.Lock()
-	changed := s.hello.Mode != proto.ModeSupervised
-	s.hello.Mode = proto.ModeSupervised
-	s.mu.Unlock()
-	if changed {
-		s.event(opSetMode, "", outcomeSupervised, false)
-	}
-	return nil
 }
 
 // newID returns a new message ID, "r1", "r2", ….
@@ -456,8 +481,8 @@ type auditRecord struct {
 	Time     string `json:"time"`
 	Session  string `json:"session"`
 	Computer string `json:"computer"`
-	Mode     string `json:"mode"`
-	Op       string `json:"op"` // "run", "read_file", "list_dir", "write_file", "screenshot", "system_info" or "ask_screen_view"
+	Mode     string `json:"mode"` // the mode the request started in
+	Op       string `json:"op"`   // "run", "read_file", "list_dir", "write_file", "screenshot", "system_info" or "ask_screen_view"
 	Path     string `json:"path,omitempty"`
 	Bytes    *int64 `json:"bytes,omitempty"` // bytes read, written (or asked to be written), or received
 	Approval string `json:"approval"`
@@ -481,19 +506,57 @@ type auditJSON struct {
 
 // audit records a request's outcome: it writes rec, with err as its error if
 // not nil, to the audit log, and the same outcome to the feed, so the two
-// always agree.
+// always agree. Both carry the mode the request started in (rec.Mode, set by
+// exchange), not the session's mode when it ended.
 func (s *Session) audit(rec auditRecord, err error) {
-	s.event(rec.Op, feedDetail(rec), feedOutcome(rec, err), false)
-	if s.c.Audit == nil {
-		return
+	mode := proto.Mode(rec.Mode)
+	if mode == "" { // it never got going
+		mode = s.Hello().Mode
 	}
+	s.publish(mode, rec.Op, feedDetail(rec), feedOutcome(rec, err), false)
 	if err != nil {
 		rec.Error = err.Error()
 	}
-	h := s.Hello()
 	rec.Time = time.Now().Format(time.RFC3339)
-	rec.Session, rec.Computer, rec.Mode = s.id, h.Computer, string(h.Mode)
-	b, err := json.Marshal(auditJSON{rec, rec.run})
+	rec.Session, rec.Computer, rec.Mode = s.id, s.Hello().Computer, string(mode)
+	s.writeAudit(auditJSON{rec, rec.run})
+}
+
+// controlRecord is the audit line of something the human supporter did to a
+// session: a switch to Supervised (op "set_mode") or a press of Stop (op
+// "stop").
+type controlRecord struct {
+	Time     string `json:"time"`
+	Session  string `json:"session"`
+	Computer string `json:"computer"`
+	Mode     string `json:"mode"`              // after a successful switch, "supervised"
+	Op       string `json:"op"`                // "set_mode" or "stop"
+	Request  string `json:"request,omitempty"` // the ID of the request Stop was sent for
+	Outcome  string `json:"outcome,omitempty"` // as in the feed; none if it failed
+	Error    string `json:"error,omitempty"`
+}
+
+// control records something the human supporter did to the session in the
+// audit log and, unless it failed, the feed.
+func (s *Session) control(op, request, outcome string, mode proto.Mode, err error) {
+	rec := controlRecord{
+		Time: time.Now().Format(time.RFC3339), Session: s.id, Computer: s.Hello().Computer,
+		Mode: string(mode), Op: op, Request: request, Outcome: outcome,
+	}
+	if err != nil {
+		rec.Error = err.Error()
+	} else {
+		s.publish(mode, op, "", outcome, false)
+	}
+	s.writeAudit(rec)
+}
+
+// writeAudit writes v as one line of the audit log, if there is one.
+func (s *Session) writeAudit(v any) {
+	if s.c.Audit == nil {
+		return
+	}
+	b, err := json.Marshal(v)
 	if err != nil {
 		return
 	}

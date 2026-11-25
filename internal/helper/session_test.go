@@ -43,6 +43,7 @@ type fakeExec struct {
 	block     chan struct{}
 	started   chan struct{} // receives once per call, if non-nil
 	cancelled chan struct{} // closed when a blocked Run sees ctx done
+	ignoreCtx bool          // a blocked Run waits for block only
 }
 
 func (f *fakeExec) Run(ctx context.Context, script string, timeout time.Duration) (ExecResult, error) {
@@ -52,7 +53,9 @@ func (f *fakeExec) Run(ctx context.Context, script string, timeout time.Duration
 	if f.started != nil {
 		f.started <- struct{}{}
 	}
-	if f.block != nil {
+	if f.block != nil && f.ignoreCtx {
+		<-f.block
+	} else if f.block != nil {
 		select {
 		case <-f.block:
 		case <-ctx.Done():

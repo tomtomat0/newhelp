@@ -393,16 +393,16 @@ func (s *session) loop(ctx context.Context, msgs <-chan inbound, mode proto.Mode
 	}
 
 	// done answers the worker's outcome o, or "stopped by the supporter" if
-	// the supporter stopped it.
+	// the supporter stopped it and that cut the work short.
 	done := func(o outcome) error {
 		busy, workID = false, ""
 		cancelWork()
 		idleEnd = s.d.Now().Add(IdleTimeout)
-		if stopped {
-			stopped = false
+		if stopped && interrupted(o) {
 			s.d.UI.Activity(ActStopped, "")
 			o = errorOutcome(o.id, proto.ErrStopped)
 		}
+		stopped = false
 		return s.reply(o.typ, o.id, o.body)
 	}
 
@@ -502,6 +502,21 @@ func (s *session) loop(ctx context.Context, msgs <-chan inbound, mode proto.Mode
 			}
 		}
 	}
+}
+
+// interrupted reports whether o, the outcome of work whose ctx was
+// cancelled, is the work cut short rather than a real answer: an error (such
+// as the command's ctx error), or a screen view question closed unanswered.
+// Work that finished all the same, with a result, a written file or an
+// answer from the helpee, is answered as it is.
+func interrupted(o outcome) bool {
+	switch b := o.body.(type) {
+	case proto.Error:
+		return true
+	case proto.ScreenView:
+		return !b.On
+	}
+	return false
 }
 
 // lost ends the session after the channel failed.

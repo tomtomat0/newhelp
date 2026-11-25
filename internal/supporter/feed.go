@@ -20,12 +20,15 @@ const (
 
 // Feed outcomes.
 const (
-	outcomeRunning       = "running"
-	outcomeOK            = "ok"
-	outcomeDeclined      = "declined"
-	outcomeStopped       = "stopped"
-	outcomeSupervised    = "now supervised"
-	outcomeNothingToStop = "nothing to stop"
+	outcomeRunning           = "running"
+	outcomeWaiting           = "waiting for approval"
+	outcomeStopSent          = "stop sent"
+	outcomeAlreadySupervised = "already supervised"
+	outcomeOK                = "ok"
+	outcomeDeclined          = "declined"
+	outcomeStopped           = "stopped"
+	outcomeSupervised        = "now supervised"
+	outcomeNothingToStop     = "nothing to stop"
 )
 
 const (
@@ -37,17 +40,20 @@ const (
 )
 
 // FeedEvent is one line of the supporter's live feed: a request starting
-// (Outcome "running") or its outcome ("ok", "exit <n>", "declined",
-// "stopped", "error: <message>"), a session connecting ("connected
-// (<mode>)"), switching to Supervised ("now supervised"), a Stop with nothing
-// to stop ("nothing to stop") or ending ("ended (<reason>)", Ended set).
+// (Outcome "running"), waiting for the supporter's approval ("waiting for
+// approval") or its outcome ("ok", "exit <n>", "declined", "stopped",
+// "error: <message>"), a session connecting ("connected (<mode>)"), the
+// supporter switching it to Supervised ("now supervised", "already
+// supervised") or pressing Stop ("stop sent", "nothing to stop"), or the
+// session ending ("ended (<reason>)", Ended set). Mode is the session's mode
+// when the event happened, for a request the mode it started in.
 // Detail is the script or path as the agent sent it, and Computer is the
 // helper's: neither is escaped (Line does that).
 type FeedEvent struct {
 	Time                time.Time
 	SessionID, Computer string
 	Op, Detail, Outcome string
-	Mode                proto.Mode // the session's mode at the time
+	Mode                proto.Mode // see above
 	Ended               bool       // the session has ended
 }
 
@@ -198,14 +204,18 @@ func feedDetail(rec auditRecord) string {
 	return rec.Path
 }
 
-// event publishes an event of s to its Client's feed (if any). Every feed
-// event comes through here: from record (with the audit line), exchange
-// (running), Manager.Connect (connected), SetSupervised, StopCurrent and
-// the end of the session.
-func (s *Session) event(op, detail, outcome string, ended bool) {
-	h := s.Hello()
+// publish publishes an event of s, in mode, to its Client's feed (if any).
+// Every feed event comes through here: from audit (with a request's audit
+// line), exchange (running, waiting for approval), control (with the audit
+// line of a switch to Supervised or a Stop), and event (connected, ended).
+func (s *Session) publish(mode proto.Mode, op, detail, outcome string, ended bool) {
 	s.c.feed.publish(FeedEvent{
-		Time: time.Now(), SessionID: s.id, Computer: h.Computer,
-		Op: op, Detail: detail, Outcome: outcome, Mode: h.Mode, Ended: ended,
+		Time: time.Now(), SessionID: s.id, Computer: s.Hello().Computer,
+		Op: op, Detail: detail, Outcome: outcome, Mode: mode, Ended: ended,
 	})
+}
+
+// event publishes an event of s in its mode now.
+func (s *Session) event(op, detail, outcome string, ended bool) {
+	s.publish(s.Hello().Mode, op, detail, outcome, ended)
 }

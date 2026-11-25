@@ -3,6 +3,7 @@ package supporter
 import (
 	"context"
 	"errors"
+	"io"
 	"strings"
 	"testing"
 	"time"
@@ -48,11 +49,11 @@ func (r *feedReader) until(outcome string) []FeedEvent {
 	}
 }
 
-// managedSession connects a new Manager with approver a to h, ends its
-// sessions at cleanup and returns it with the session.
-func managedSession(t *testing.T, r *rig, a Approver, h *helpee) (*Manager, *Session) {
+// managedSession connects a new Manager with approver a and audit log audit
+// to h, ends its sessions at cleanup and returns it with the session.
+func managedSession(t *testing.T, r *rig, a Approver, h *helpee, audit io.Writer) (*Manager, *Session) {
 	t.Helper()
-	m := NewManager(r.client(a, nil))
+	m := NewManager(r.client(a, audit))
 	t.Cleanup(func() {
 		for _, s := range m.List() {
 			m.End(context.Background(), s.ID)
@@ -76,7 +77,7 @@ func TestStopCurrent(t *testing.T) {
 	r := newRig(t)
 	exec := &fakeExec{block: true, started: make(chan struct{}, 1), stdout: "done"}
 	h := r.helpee(exec, fakeClassifier{ok: true}, &fakeUI{allow: true})
-	m, s := managedSession(t, r, &fakeApprover{mode: proto.ModeAuto}, h)
+	m, s := managedSession(t, r, &fakeApprover{mode: proto.ModeAuto}, h, nil)
 	feed := subscribe(t, m.Feed())
 	feed.until("connected (auto)")
 
@@ -98,6 +99,9 @@ func TestStopCurrent(t *testing.T) {
 	}
 	if err := s.StopCurrent(ctx5(t)); err != nil {
 		t.Fatalf("StopCurrent: %v", err)
+	}
+	if e := feed.next(); e.Outcome != "stop sent" {
+		t.Fatalf("feed event %+v, want stop sent", e)
 	}
 	select {
 	case err := <-errc:
@@ -136,7 +140,7 @@ func TestSetSupervised(t *testing.T) {
 	exec := &fakeExec{stdout: "restarted"}
 	h := r.helpee(exec, fakeClassifier{ok: false}, &fakeUI{allow: true})
 	a := &fakeApprover{mode: proto.ModeAuto}
-	m, s := managedSession(t, r, a, h)
+	m, s := managedSession(t, r, a, h, nil)
 	feed := subscribe(t, m.Feed())
 
 	if _, err := s.Run(ctx5(t), "Restart-Service Spooler", 0, ""); err != nil {
@@ -167,11 +171,9 @@ func TestSetSupervised(t *testing.T) {
 	if err := s.SetSupervised(ctx5(t)); err != nil {
 		t.Fatalf("second SetSupervised: %v", err)
 	}
-	if err := s.StopCurrent(ctx5(t)); err != nil {
-		t.Fatal(err)
-	}
-	// The next events lead to the stop's, with no other mode change.
-	for _, e := range feed.until("nothing to stop") {
+	// The next events lead to "already supervised", with no other mode
+	// change.
+	for _, e := range feed.until("already supervised") {
 		if e.Outcome == "now supervised" {
 			t.Fatalf("second SetSupervised made a feed event %+v", e)
 		}
@@ -211,6 +213,7 @@ func TestFeedEvents(t *testing.T) {
 		{"list_dir", dir, "running"},
 		{"list_dir", dir, "ok"},
 		{"run", "Restart-Service Spooler\nGet-Service", "running"},
+		{"run", "Restart-Service Spooler\nGet-Service", "waiting for approval"},
 		{"run", "Restart-Service Spooler\nGet-Service", "declined"},
 		{"end", "", "ended (ended by supporter)"},
 	}
@@ -240,7 +243,7 @@ func TestFeedEvents(t *testing.T) {
 func TestFeedEndedByHelper(t *testing.T) {
 	r := newRig(t)
 	h := r.helpee(&fakeExec{}, fakeClassifier{ok: true}, &fakeUI{allow: true})
-	m, _ := managedSession(t, r, &fakeApprover{mode: proto.ModeAuto}, h)
+	m, _ := managedSession(t, r, &fakeApprover{mode: proto.ModeAuto}, h, nil)
 	feed := subscribe(t, m.Feed())
 	h.stop()
 	if e := feed.until("ended (helper closed)"); !e[len(e)-1].Ended {
