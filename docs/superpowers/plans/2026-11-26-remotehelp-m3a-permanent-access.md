@@ -33,7 +33,7 @@
 4. **Device sessions use a fresh WebSocket:** the device's control socket (`/v1/device`) only carries presence and `incoming` tokens; each session opens `/v1/device/session?token=…` (single use, 30 s). Cost if wrong: one extra connection per session.
 5. **Pinned handshake layout** is fixed in Task 1 (supporter speaks first; transcript hash is the HKDF salt; role-labelled signatures). Cost if wrong: a protocol version bump (`RHP2`).
 6. **"Someone else is connected" is sent after the pinned handshake** as an authenticated `error` reply to `start`, so a relay can neither fake nor read it.
-7. **Session lock:** `session.lock`, opened with share mode 0 and DACL SY+BA only. The one-time helper takes it before its first code and holds it until it exits; if busy it shows "Tom is connected right now" and polls every 5 s. `--no-admin` runs skip the lock. Cost if wrong: a client who leaves the helper window open blocks reconnects (the agent is told "someone else is connected").
+7. **Session lock:** `session.lock`, opened with share mode 0 and DACL SY+BA only. The one-time helper takes it when a supporter has joined its code (after the handshake, before the Allow prompt) and releases it when that session ends; it never holds it while only showing a code. If the lock is taken at that moment it refuses the code session with "someone else is connected to this PC", shows `busy_permanent`, and the helpee can get a new code once the other session ends. `--no-admin` runs skip the lock. *(Controller ruling at plan review, replacing "hold from first code until exit": a helper window left open must not block unattended reconnects.)* Cost if wrong: a code read out while a permanent session runs fails once.
 8. **Pipe:** fixed name `\\.\pipe\RemoteHelp.<sessionID>`, overlapped handles wrapped with `os.NewFile`, frames = 4-byte big-endian length + JSON envelope. Service accepts a client only if its process is in that session and its image is the installed `helper.exe`; the session part accepts the server only if the server PID is the RemoteHelp service's PID (SCM). Pipe-name squatting is then denial of service only; the service retries creating it every 30 s.
 9. **Presence facts:** logged-in user and locked state come from WTS (session-change events plus `WTSSessionInfoEx` at start); idle seconds come from the session part (`GetLastInputInfo`, reported every 30 s); `-1` when no session part runs.
 10. **"Wasn't there" rule (5.5):** a summary is kept unless an unlocked session part in the console session was connected for ≥ 75 % of the session *and* at its end. Pending summaries: `summaries.json`, at most 20 sessions × 200 lines (oldest dropped), shown to the first session part with an unlocked console, removed on OK.
@@ -451,16 +451,19 @@ i18n (en / de): `tray_permanent` "RemoteHelp: %s can connect to this PC." / "Rem
 
 **Files:**
 - Modify: `internal/helper/window_windows.go` (+ test), `internal/helper/client.go` (lock wait), `cmd/helper/main.go`, `internal/i18n/i18n.go`
-- Create: `internal/helper/lock.go`, `lock_test.go`
+- Modify: `internal/helper/session.go` (Deps.Lock), `session_test.go`
 
 **Interfaces — Consumes:** Task 4 `Deps.Pair`, Task 7 `install.Pair`/`Install`, Task 2 `device.Lock`. **Produces:**
 ```go
 const PermanentAllowDelay = 2 * time.Second
 func (u *WindowUI) AskPermanent(ctx context.Context, supporter, replaces string) (allow, screenAway bool) // install.PairDeps.Ask
 func (u *WindowUI) SetInstall(f func() error) // shows the "Install RemoteHelp on this PC" link button under the code; nil hides it
-func WaitLock(ctx context.Context, l device.Lock, every time.Duration, busy func()) (release func(), err error) // busy called once when first found taken
+// Deps.Lock (new, optional): called by the helper session after the handshake and before AskAllow;
+// a non-nil error refuses the session with proto error "someone else is connected to this PC"
+// and the UI status `busy_permanent`. release is called when the session ends (any reason).
+Lock func() (release func(), err error)
 ```
-Setup panel (in the prompt area, window flashed and brought to front): bold `perm_q`, `perm_body`, `perm_honest`, `perm_replaces` (if any), check box `perm_screen` (unticked), Allow / Deny (neither default, Allow disabled for 2 s). ctx end → (false, false). `cmd/helper` one-time flow (elevated): `WaitLock(ctx, device.NewFileLock(device.DataDir(), ""), 5*time.Second, func(){ ui.Status("busy_permanent", name) })` before `RunClient` (name from `device.NewFileStore().Load()`, "" → "your supporter"/"Ihr Helfer"); `Deps.Pair` = `install.Pair` with `PairDeps{Sys: install.Windows(), Store: device.NewFileStore(), Self: os.Executable(), Ask: ui.AskPermanent, Forget: <the relay.ForgetDevice closure from Task 7>, …}`; `SetInstall` runs `install.Install` and shows `installed`. `--no-admin`: no lock, no Pair, no install link.
+Setup panel (in the prompt area, window flashed and brought to front): bold `perm_q`, `perm_body`, `perm_honest`, `perm_replaces` (if any), check box `perm_screen` (unticked), Allow / Deny (neither default, Allow disabled for 2 s). ctx end → (false, false). `cmd/helper` one-time flow (elevated): `Deps.Lock` = try `device.NewFileLock(device.DataDir(), "")` once (no waiting); when taken, `ui.Status("busy_permanent", name)` (name from `device.NewFileStore().Load()`, "" → "your supporter"/"Ihr Helfer") and return the error; the helper then offers a new code as after any refused session; `Deps.Pair` = `install.Pair` with `PairDeps{Sys: install.Windows(), Store: device.NewFileStore(), Self: os.Executable(), Ask: ui.AskPermanent, Forget: <the relay.ForgetDevice closure from Task 7>, …}`; `SetInstall` runs `install.Install` and shows `installed`. `--no-admin`: no lock, no Pair, no install link.
 
 i18n (en / de) — exact client text:
 - `perm_q` "Let %s connect to this PC later, even when you're not here?" / "Darf %s sich später mit diesem PC verbinden, auch wenn Sie nicht da sind?"
@@ -469,9 +472,9 @@ i18n (en / de) — exact client text:
 - `perm_screen` "Also allow screen view when I'm not there" / "Bildschirmansicht auch erlauben, wenn ich nicht da bin"
 - `perm_replaces` "This replaces access for %s." / "Das ersetzt den Zugang für %s."
 - `install_link` "Install RemoteHelp on this PC" / "RemoteHelp auf diesem PC installieren"
-- `busy_permanent` "%s is connected right now. A code will appear when that session ends." / "%s ist gerade verbunden. Ein Code erscheint, wenn diese Sitzung endet."
+- `busy_permanent` "%s is connected right now. Try again with a new code when that session has ended." / "%s ist gerade verbunden. Versuchen Sie es mit einem neuen Code, wenn diese Sitzung beendet ist."
 
-- [ ] **Step 1: Tests:** `TestWindowUIAskPermanent` (Allow ignored before 2 s; default unticked → (true,false); ticked → (true,true); Deny → (false,false); ctx cancel → (false,false), panel hidden), `TestWindowUIAskPermanentReplaces` (replaces line shown; absent when ""), `TestWindowUIAskPermanentGerman`, `TestWindowUIInstallLink` (click → f called once, `installed` shown; nil → hidden), `TestWaitLockPolls` (busy then free → busy called once, release returned; ctx cancel → error), `TestWindowUIBusyStatus`.
+- [ ] **Step 1: Tests:** `TestWindowUIAskPermanent` (Allow ignored before 2 s; default unticked → (true,false); ticked → (true,true); Deny → (false,false); ctx cancel → (false,false), panel hidden), `TestWindowUIAskPermanentReplaces` (replaces line shown; absent when ""), `TestWindowUIAskPermanentGerman`, `TestWindowUIInstallLink` (click → f called once, `installed` shown; nil → hidden), `TestSessionLockRefusesBusy` (in `internal/helper` session tests: Lock returns error → supporter gets "someone else is connected to this PC", AskAllow never called, UI status `busy_permanent`; Lock ok → release called exactly once at session end, also when the helpee denies), `TestWindowUIBusyStatus`.
 - [ ] **Step 2–4:** run → FAIL; implement; run `go test ./... && go vet ./...` → PASS; `.\scripts\build.ps1` → `bin\helper.exe` ≤ 12 MB.
 - [ ] **Step 5: Commit** `feat(helper): permanent access setup dialog, install link, one session per PC`
 
