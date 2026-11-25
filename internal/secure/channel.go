@@ -6,6 +6,11 @@
 // active relay gets one online guess per session. Each side then proves it
 // holds the same session key with an HMAC, and traffic is sealed with
 // ChaCha20-Poly1305 under a separate key per direction.
+//
+// PinnedHandshake is the alternative for permanent access: both sides already
+// hold each other's Ed25519 public key from an earlier pairing and
+// authenticate an ephemeral X25519 exchange with signatures instead of a PAKE.
+// Both handshakes end in the same Channel.
 package secure
 
 import (
@@ -137,11 +142,18 @@ func Handshake(ctx context.Context, c transport.MsgConn, role Role, secret strin
 		return nil, ErrWrongCode
 	}
 
-	h2s, err := deriveAEAD(key, infoHelperToSupp)
+	return newChannel(c, role, key, nil)
+}
+
+// newChannel derives one ChaCha20-Poly1305 key per direction from secret with
+// HKDF-SHA256 (salt may be nil) and returns the channel for the given role.
+// Both handshakes use it.
+func newChannel(c transport.MsgConn, role Role, secret, salt []byte) (*Channel, error) {
+	h2s, err := deriveAEAD(secret, salt, infoHelperToSupp)
 	if err != nil {
 		return nil, err
 	}
-	s2h, err := deriveAEAD(key, infoSuppToHelper)
+	s2h, err := deriveAEAD(secret, salt, infoSuppToHelper)
 	if err != nil {
 		return nil, err
 	}
@@ -169,8 +181,8 @@ func confirmMAC(key []byte, r Role) []byte {
 	return m.Sum(nil)
 }
 
-func deriveAEAD(key []byte, info string) (cipher.AEAD, error) {
-	k, err := hkdf.Key(sha256.New, key, nil, info, chacha20poly1305.KeySize)
+func deriveAEAD(key, salt []byte, info string) (cipher.AEAD, error) {
+	k, err := hkdf.Key(sha256.New, key, salt, info, chacha20poly1305.KeySize)
 	if err != nil {
 		return nil, err
 	}
