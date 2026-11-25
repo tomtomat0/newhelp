@@ -80,3 +80,24 @@ func TestBGRAToRGBA(t *testing.T) {
 		}
 	}
 }
+
+// TestBlackFrame: an all-black frame (the unused fourth byte aside) is an
+// error that says why, and counts as no readable desktop; one pixel that
+// is not black is enough for a picture.
+func TestBlackFrame(t *testing.T) {
+	frame := make([]byte, 4*4*4)
+	for i := 3; i < len(frame); i += 4 {
+		frame[i] = 0xff // the unused byte does not count
+	}
+	err := checkFrame(frame)
+	if err == nil || err.Error() != "the screen is black (locked, minimised remote session or secure desktop)" {
+		t.Fatalf("checkFrame(black) = %v", err)
+	}
+	if !errors.Is(err, errNoDesktop) {
+		t.Fatalf("black frame error %v is not errNoDesktop", err)
+	}
+	frame[len(frame)-2] = 1 // the last pixel's green
+	if err := checkFrame(frame); err != nil {
+		t.Fatalf("checkFrame(one pixel not black) = %v", err)
+	}
+}

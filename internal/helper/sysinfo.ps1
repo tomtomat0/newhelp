@@ -7,11 +7,17 @@
 # Targets Windows PowerShell 5.1. Dates are ISO 8601, sizes are GB with one
 # decimal.
 #
-# Time is bounded so the caller's 60 s limit always leaves an answer: every
-# CIM query gets 4 s (10 queries, 40 s at worst) and the Defender job 8 s,
-# so the worst case is about 48 s plus PowerShell's own start-up.
+# Time is bounded so the caller's 60 s limit always leaves an answer: the
+# sections share a budget of 40 s, measured from the start. A section that
+# would start with less than a second left is skipped ("<section>: skipped:
+# time budget" in errors). Every CIM query gets 10 s, but never more than
+# what is left of the budget, and the Defender job waits min(8 s, what is
+# left). So the sections end within about 41 s, and the whole run with
+# PowerShell's own start-up well under 55 s.
 $ErrorActionPreference = 'Stop'
-$cimTimeout = 4
+$cimTimeout = 10
+$budget = 40
+$clock = [System.Diagnostics.Stopwatch]::StartNew()
 $errors = New-Object System.Collections.ArrayList
 
 function Get-Gb($bytes) { [math]::Round([double]$bytes / 1GB, 1) }
@@ -20,10 +26,32 @@ function Add-Err($section, $e) { [void]$script:errors.Add("${section}: " + $e.Ex
 
 function Get-GbOrNull($bytes) { if ($null -eq $bytes) { $null } else { Get-Gb $bytes } }
 
+# Get-Left is how many whole seconds of the budget are left.
+function Get-Left { [int][math]::Floor($script:budget - $script:clock.Elapsed.TotalSeconds) }
+
+# Test-Budget says whether section may start; if not, errors says it was skipped.
+function Test-Budget($section) {
+    if ((Get-Left) -ge 1) { return $true }
+    [void]$script:errors.Add("${section}: skipped: time budget")
+    return $false
+}
+
+# Get-Cim is Get-CimInstance with a timeout of $cimTimeout, cut to what is
+# left of the budget; with nothing left it throws.
+function Get-Cim([string]$ClassName, [string]$Filter) {
+    $t = [math]::Min($script:cimTimeout, (Get-Left))
+    if ($t -lt 1) { throw 'skipped: time budget' }
+    if ($Filter) {
+        Get-CimInstance -OperationTimeoutSec $t -ClassName $ClassName -Filter $Filter
+    } else {
+        Get-CimInstance -OperationTimeoutSec $t -ClassName $ClassName
+    }
+}
+
 $o = $null
 $os = $null
-try {
-    $o = Get-CimInstance -OperationTimeoutSec $cimTimeout -ClassName Win32_OperatingSystem
+if (Test-Budget 'os') { try {
+    $o = Get-Cim -ClassName Win32_OperatingSystem
     $cv = Get-ItemProperty -Path 'HKLM:\SOFTWARE\Microsoft\Windows NT\CurrentVersion'
     $display = $cv.DisplayVersion
     if (-not $display) { $display = $cv.ReleaseId }
@@ -45,23 +73,23 @@ try {
         ui_language     = (Get-UICulture).Name
         architecture    = [string]$o.OSArchitecture
     }
-} catch { Add-Err 'os' $_ }
+} catch { Add-Err 'os' $_ } }
 
 $computer = $null
-try {
-    $cs = Get-CimInstance -OperationTimeoutSec $cimTimeout -ClassName Win32_ComputerSystem
-    $bios = Get-CimInstance -OperationTimeoutSec $cimTimeout -ClassName Win32_BIOS
+if (Test-Budget 'computer') { try {
+    $cs = Get-Cim -ClassName Win32_ComputerSystem
+    $bios = Get-Cim -ClassName Win32_BIOS
     $computer = [ordered]@{
         manufacturer = [string]$cs.Manufacturer
         model        = [string]$cs.Model
         bios_version = [string]$bios.SMBIOSBIOSVersion
         serial       = [string]$bios.SerialNumber
     }
-} catch { Add-Err 'computer' $_ }
+} catch { Add-Err 'computer' $_ } }
 
 $cpu = $null
-try {
-    $procs = @(Get-CimInstance -OperationTimeoutSec $cimTimeout -ClassName Win32_Processor)
+if (Test-Budget 'cpu') { try {
+    $procs = @(Get-Cim -ClassName Win32_Processor)
     $cores = 0
     $logical = 0
     foreach ($p in $procs) {
@@ -73,21 +101,21 @@ try {
         cores   = $cores
         logical = $logical
     }
-} catch { Add-Err 'cpu' $_ }
+} catch { Add-Err 'cpu' $_ } }
 
 $memory = $null
-try {
+if (Test-Budget 'memory') { try {
     if ($null -eq $o) { throw 'operating system query failed' }
     # These two are in KB.
     $memory = [ordered]@{
         total_gb = Get-Gb ([double]$o.TotalVisibleMemorySize * 1KB)
         free_gb  = Get-Gb ([double]$o.FreePhysicalMemory * 1KB)
     }
-} catch { Add-Err 'memory' $_ }
+} catch { Add-Err 'memory' $_ } }
 
 $disks = @()
-try {
-    $disks = @(Get-CimInstance -OperationTimeoutSec $cimTimeout -ClassName Win32_LogicalDisk -Filter 'DriveType=3' | ForEach-Object {
+if (Test-Budget 'disks') { try {
+    $disks = @(Get-Cim -ClassName Win32_LogicalDisk -Filter 'DriveType=3' | ForEach-Object {
         [ordered]@{
             drive      = [string]$_.DeviceID
             filesystem = [string]$_.FileSystem
@@ -95,18 +123,18 @@ try {
             free_gb    = Get-GbOrNull $_.FreeSpace
         }
     })
-} catch { Add-Err 'disks' $_ }
+} catch { Add-Err 'disks' $_ } }
 
 $gpus = @()
-try {
-    $gpus = @(Get-CimInstance -OperationTimeoutSec $cimTimeout -ClassName Win32_VideoController | ForEach-Object {
+if (Test-Budget 'gpus') { try {
+    $gpus = @(Get-Cim -ClassName Win32_VideoController | ForEach-Object {
         [ordered]@{ name = [string]$_.Name; driver_version = [string]$_.DriverVersion }
     })
-} catch { Add-Err 'gpus' $_ }
+} catch { Add-Err 'gpus' $_ } }
 
 $network = @()
-try {
-    $network = @(Get-CimInstance -OperationTimeoutSec $cimTimeout -ClassName Win32_NetworkAdapterConfiguration -Filter 'IPEnabled=TRUE' | ForEach-Object {
+if (Test-Budget 'network') { try {
+    $network = @(Get-Cim -ClassName Win32_NetworkAdapterConfiguration -Filter 'IPEnabled=TRUE' | ForEach-Object {
         $ips = @($_.IPAddress | Where-Object { $_ -match '^\d+\.\d+\.\d+\.\d+$' } | ForEach-Object { [string]$_ })
         [ordered]@{
             description = [string]$_.Description
@@ -116,14 +144,14 @@ try {
             dns         = @($_.DNSServerSearchOrder | Where-Object { $_ } | ForEach-Object { [string]$_ })
         }
     })
-} catch { Add-Err 'network' $_ }
+} catch { Add-Err 'network' $_ } }
 
 # One Win32_PnPEntity query serves both the audio endpoints and the devices
 # with a problem code.
 $audio = $null
 $problems = @()
-try {
-    $pnp = @(Get-CimInstance -OperationTimeoutSec $cimTimeout -ClassName Win32_PnPEntity -Filter "ConfigManagerErrorCode<>0 OR PNPClass='AudioEndpoint'")
+if (Test-Budget 'audio and problem_devices') { try {
+    $pnp = @(Get-Cim -ClassName Win32_PnPEntity -Filter "ConfigManagerErrorCode<>0 OR PNPClass='AudioEndpoint'")
     $endpoints = @($pnp | Where-Object { $_.PNPClass -eq 'AudioEndpoint' } | ForEach-Object {
         [ordered]@{ name = [string]$_.Name; status = [string]$_.Status }
     })
@@ -134,15 +162,15 @@ try {
             error_code = [int]$_.ConfigManagerErrorCode
         }
     })
-    $cards = @(Get-CimInstance -OperationTimeoutSec $cimTimeout -ClassName Win32_SoundDevice | ForEach-Object {
+    $cards = @(Get-Cim -ClassName Win32_SoundDevice | ForEach-Object {
         [ordered]@{ name = [string]$_.Name; status = [string]$_.Status }
     })
     $audio = [ordered]@{ devices = $cards; endpoints = $endpoints }
-} catch { Add-Err 'audio and problem_devices' $_ }
+} catch { Add-Err 'audio and problem_devices' $_ } }
 
 $battery = $null
-try {
-    $b = Get-CimInstance -OperationTimeoutSec $cimTimeout -ClassName Win32_Battery | Select-Object -First 1
+if (Test-Budget 'battery') { try {
+    $b = Get-Cim -ClassName Win32_Battery | Select-Object -First 1
     if ($b) {
         # BatteryStatus is a number, so the names below do not depend on the language.
         $names = @{ 1 = 'discharging'; 2 = 'ac'; 3 = 'fully_charged'; 4 = 'low'; 5 = 'critical'; 6 = 'charging'; 7 = 'charging_high'; 8 = 'charging_low'; 9 = 'charging_critical'; 10 = 'undefined'; 11 = 'partially_charged' }
@@ -154,10 +182,10 @@ try {
             status         = $status
         }
     }
-} catch { Add-Err 'battery' $_ }
+} catch { Add-Err 'battery' $_ } }
 
 $pending = $null
-try {
+if (Test-Budget 'pending_reboot') { try {
     $pending = (Test-Path 'HKLM:\SOFTWARE\Microsoft\Windows\CurrentVersion\Component Based Servicing\RebootPending') -or
         (Test-Path 'HKLM:\SOFTWARE\Microsoft\Windows\CurrentVersion\WindowsUpdate\Auto Update\RebootRequired')
     if (-not $pending) {
@@ -165,12 +193,14 @@ try {
         if ($sm -and $sm.PendingFileRenameOperations) { $pending = $true }
     }
     $pending = [bool]$pending
-} catch { Add-Err 'pending_reboot' $_ }
+} catch { Add-Err 'pending_reboot' $_ } }
 
-# Defender can hang, so it runs as a job with a time limit; it goes last.
+# Defender can hang, so it runs as a job with a time limit (8 s, or what is
+# left of the budget); it goes last.
 $defender = $null
 $job = $null
-try {
+if (Test-Budget 'defender') { try {
+    $wait = [math]::Min(8, (Get-Left))
     $job = Start-Job -ScriptBlock {
         $ErrorActionPreference = 'Stop'
         $mp = Get-MpComputerStatus
@@ -183,7 +213,7 @@ try {
             signature_last_updated = $upd
         }
     }
-    if (Wait-Job -Job $job -Timeout 8) {
+    if (Wait-Job -Job $job -Timeout $wait) {
         $r = Receive-Job -Job $job -ErrorAction Stop
         $defender = [ordered]@{
             antivirus_enabled      = [bool]$r.antivirus_enabled
@@ -192,9 +222,9 @@ try {
             signature_last_updated = $r.signature_last_updated
         }
     } else {
-        [void]$errors.Add('defender: no answer within 8 seconds')
+        [void]$errors.Add("defender: no answer within $wait seconds")
     }
-} catch { Add-Err 'defender' $_ }
+} catch { Add-Err 'defender' $_ } }
 if ($job) {
     try { Stop-Job -Job $job -ErrorAction SilentlyContinue; Remove-Job -Job $job -Force -ErrorAction SilentlyContinue } catch { }
 }

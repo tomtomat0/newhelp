@@ -90,3 +90,36 @@ func TestSystemInfoAcceptsBOM(t *testing.T) {
 		t.Fatalf("timeout = %v", e.timeout)
 	}
 }
+
+// TestSystemInfoTimeBudget: the script's sections share a 40 s budget with
+// 10 s per CIM query; with no budget left, every section is skipped and
+// says so in errors, and the output is still one JSON object with every key.
+func TestSystemInfoTimeBudget(t *testing.T) {
+	script := strings.ReplaceAll(sysinfoScript, "\r\n", "\n")
+	for _, want := range []string{"$cimTimeout = 10\n", "$budget = 40\n", "[math]::Min(8, (Get-Left))"} {
+		if !strings.Contains(script, want) {
+			t.Fatalf("script lacks %q", want)
+		}
+	}
+	script = strings.Replace(script, "$budget = 40\n", "$budget = 0\n", 1)
+	res, err := NewPowerShellExecutor(1<<20).Run(context.Background(), script, 60*time.Second)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var v struct {
+		Errors []string `json:"errors"`
+	}
+	out := strings.TrimSpace(strings.TrimPrefix(res.Stdout, "\xef\xbb\xbf"))
+	if err := json.Unmarshal([]byte(out), &v); err != nil {
+		t.Fatalf("%v: %q (stderr %q)", err, res.Stdout, res.Stderr)
+	}
+	want := []string{"os", "computer", "cpu", "memory", "disks", "gpus", "network", "audio and problem_devices", "battery", "pending_reboot", "defender"}
+	if len(v.Errors) != len(want) {
+		t.Fatalf("errors %q, want one per section", v.Errors)
+	}
+	for i, s := range want {
+		if v.Errors[i] != s+": skipped: time budget" {
+			t.Errorf("errors[%d] = %q, want %q", i, v.Errors[i], s+": skipped: time budget")
+		}
+	}
+}

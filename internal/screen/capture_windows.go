@@ -45,6 +45,17 @@ const (
 // may read: no interactive session, or a locked or secure desktop.
 var errNoDesktop = errors.New("the desktop could not be read")
 
+// blackScreenError is Capture's error for a picture that is all black,
+// which is what reading a locked desktop, a minimised remote session or the
+// secure desktop gives; it wraps errNoDesktop.
+type blackScreenError struct{}
+
+func (blackScreenError) Error() string {
+	return "the screen is black (locked, minimised remote session or secure desktop)"
+}
+
+func (blackScreenError) Unwrap() error { return errNoDesktop }
+
 // bitmapInfo is a BITMAPINFO with a BITMAPINFOHEADER and one (unused) colour.
 type bitmapInfo struct {
 	Size          uint32
@@ -64,8 +75,8 @@ type bitmapInfo struct {
 // Capture takes a picture of the whole virtual desktop (every monitor) of
 // the session the program runs in, at the resolution Windows reports to it.
 // It fails, rather than returning a black picture, when the desktop can't be
-// read (for example while it is locked or a UAC prompt shows), and releases
-// every GDI object it made on all paths.
+// read (for example while it is locked or a UAC prompt shows) or the picture
+// is all black, and releases every GDI object it made on all paths.
 func Capture() (*image.RGBA, error) {
 	x, y := metric(smXVirtualScreen), metric(smYVirtualScreen)
 	w, h := metric(smCXVirtualScreen), metric(smCYVirtualScreen)
@@ -119,7 +130,23 @@ func Capture() (*image.RGBA, error) {
 	}
 	procGdiFlush.Call()
 
-	return bgraToRGBA(unsafe.Slice((*byte)(bits), w*h*4), w, h), nil
+	pixels := unsafe.Slice((*byte)(bits), w*h*4)
+	if err := checkFrame(pixels); err != nil {
+		return nil, err
+	}
+	return bgraToRGBA(pixels, w, h), nil
+}
+
+// checkFrame returns a blackScreenError if every pixel of a bitmap of blue,
+// green, red, unused pixels is black: no picture is better than a black
+// one the agent would take for the helpee's screen.
+func checkFrame(bgra []byte) error {
+	for i := 0; i+2 < len(bgra); i += 4 {
+		if bgra[i]|bgra[i+1]|bgra[i+2] != 0 {
+			return nil
+		}
+	}
+	return blackScreenError{}
 }
 
 // bgraToRGBA copies a top-down w x h bitmap whose pixels are blue, green,

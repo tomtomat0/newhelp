@@ -255,8 +255,11 @@ func ScriptHash(script string) string {
 
 // WriteHash returns the lowercase hex SHA-256 of
 // "write_file\x00" + path + "\x00" + hex(SHA-256(data)), which binds an
-// approval to both the file and its new content. The prefix keeps it apart
-// from any ScriptHash.
+// approval to both the file and its new content. It is not domain-separated
+// from ScriptHash, which hashes the bare script: a script whose text is
+// exactly that string has the same hash. The two never mix because the
+// helper checks a run's approved_sha256 only against ScriptHash and a
+// write's only against WriteHash.
 func WriteHash(path string, data []byte) string {
 	dataSum := sha256.Sum256(data)
 	sum := sha256.Sum256([]byte("write_file\x00" + path + "\x00" + hex.EncodeToString(dataSum[:])))
