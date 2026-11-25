@@ -9,6 +9,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"log"
 	"math/big"
 	"net"
 	"net/http"
@@ -62,6 +63,8 @@ type Options struct {
 	// its session socket; SessionTokenTTL is how long that session token is
 	// valid. Both default to 30s.
 	DeviceAnswerTimeout, SessionTokenTTL time.Duration
+	// Logf reports non-fatal problems (default log.Printf).
+	Logf func(format string, args ...any)
 }
 
 // Server is the relay's HTTP handler state.
@@ -112,6 +115,9 @@ func NewServer(acc *Accounts, opts Options) *Server {
 	}
 	if opts.PingTimeout <= 0 {
 		opts.PingTimeout = 10 * time.Second
+	}
+	if opts.Logf == nil {
+		opts.Logf = log.Printf
 	}
 	if opts.DeviceAnswerTimeout <= 0 {
 		opts.DeviceAnswerTimeout = 30 * time.Second

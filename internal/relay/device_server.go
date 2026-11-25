@@ -246,7 +246,18 @@ func (s *Server) handleForgetDevice(w http.ResponseWriter, r *http.Request) {
 func (s *Server) closeDevice(id string, code websocket.StatusCode, reason string) {
 	s.mu.Lock()
 	dc := s.devConns[id]
+	sess := s.devBusy[id]
+	var ch *channel
+	var sup *websocket.Conn
+	if sess != nil {
+		ch, sup = sess.ch, sess.sup
+	}
 	s.mu.Unlock()
+	if ch != nil {
+		go s.end(ch) // a joined session must not outlive the registration or key
+	} else if sup != nil {
+		go sup.Close(StatusDeviceOffline, reason)
+	}
 	if dc != nil {
 		go dc.c.Close(code, reason)
 	}
@@ -309,12 +320,12 @@ func (s *Server) handleDevice(w http.ResponseWriter, r *http.Request) {
 	}
 	err = wsjson.Write(ctx, c, deviceMsg{Type: "ready"})
 	dc.wmu.Unlock()
-	s.opts.Devices.Seen(rec.ID, s.opts.Now())
+	s.seen(rec.ID)
 
 	done := make(chan struct{})
 	defer func() {
 		close(done)
-		s.opts.Devices.Seen(rec.ID, s.opts.Now()) // before going offline, so "offline" implies a saved LastSeen
+		s.seen(rec.ID) // before going offline, so "offline" implies a saved LastSeen
 		s.deviceGone(dc)
 	}()
 	if err != nil {
@@ -508,7 +519,7 @@ func (s *Server) pairDeviceSession(sess *devSession, c *websocket.Conn) {
 	ch := sess.ch
 	s.mu.Unlock()
 	ctx := context.Background()
-	if err := wsjson.Write(ctx, c, deviceMsg{Type: "paired"}); err != nil {
+	if err := wsjson.Write(ctx, c, deviceMsg{Type: "paired", Supporter: sess.account}); err != nil {
 		s.end(ch)
 		return
 	}
@@ -571,5 +582,12 @@ func (s *Server) handleDeviceSession(w http.ResponseWriter, r *http.Request) {
 		if err := ch.forward(ctx, msg, sess.sup); err != nil {
 			return
 		}
+	}
+}
+
+// seen records that id is connected now. A failure is logged, not fatal.
+func (s *Server) seen(id string) {
+	if err := s.opts.Devices.Seen(id, s.opts.Now()); err != nil {
+		s.opts.Logf("relay: saving last seen of device %s: %v", id, err)
 	}
 }

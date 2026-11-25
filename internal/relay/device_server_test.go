@@ -8,9 +8,12 @@ import (
 	"encoding/hex"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"net/http"
+	"os"
 	"path/filepath"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -587,5 +590,139 @@ func TestDeviceControlRateLimited(t *testing.T) {
 	}
 	if !limited {
 		t.Fatal("device endpoint never rate limited")
+	}
+}
+
+// joinedSession returns the open ends of a session on a fresh device.
+func joinedSession(t *testing.T, ctx context.Context, tr *testRelay) (testDevice, *DeviceConn, transport.MsgConn, transport.MsgConn) {
+	t.Helper()
+	d := registerDevice(t, ctx, tr, "PC")
+	dc := dialDevice(t, ctx, tr, d)
+	sup, dev, _ := startSession(t, ctx, tr, d, dc)
+	return d, dc, sup, dev
+}
+
+func bothEndsClosed(t *testing.T, ctx context.Context, sup, dev transport.MsgConn) {
+	t.Helper()
+	devErr := make(chan error, 1)
+	go func() { _, err := dev.ReadMessage(ctx); devErr <- err }()
+	if _, err := sup.ReadMessage(ctx); err == nil {
+		t.Error("supporter end still open")
+	}
+	if err := <-devErr; err == nil {
+		t.Error("device end still open")
+	}
+}
+
+func TestRemoveEndsJoinedSession(t *testing.T) {
+	tr := newDeviceRelay(t, Options{})
+	ctx := testCtx(t)
+	d, dc, sup, dev := joinedSession(t, ctx, tr)
+	if err := tr.api().RemoveDevice(ctx, d.id); err != nil {
+		t.Fatal(err)
+	}
+	bothEndsClosed(t, ctx, sup, dev)
+	if _, err := dc.Next(ctx); !errors.Is(err, ErrUnknownDevice) {
+		t.Fatalf("Next after remove = %v, want ErrUnknownDevice", err)
+	}
+}
+
+func TestForgetEndsJoinedSession(t *testing.T) {
+	tr := newDeviceRelay(t, Options{Now: time.Now})
+	ctx := testCtx(t)
+	d, _, sup, dev := joinedSession(t, ctx, tr)
+	if err := ForgetDevice(ctx, tr.url, d.id, d.key); err != nil {
+		t.Fatal(err)
+	}
+	bothEndsClosed(t, ctx, sup, dev)
+}
+
+func TestReRegisterWithNewKeyEndsJoinedSession(t *testing.T) {
+	tr := newDeviceRelay(t, Options{})
+	ctx := testCtx(t)
+	d, dc, sup, dev := joinedSession(t, ctx, tr)
+	newPub, _, _ := ed25519.GenerateKey(rand.Reader)
+	if err := tr.api().RegisterDevice(ctx, d.id, newPub, "PC"); err != nil {
+		t.Fatal(err)
+	}
+	bothEndsClosed(t, ctx, sup, dev)
+	if _, err := dc.Next(ctx); !errors.Is(err, ErrBadDeviceKey) {
+		t.Fatalf("Next after key change = %v, want ErrBadDeviceKey (4403)", err)
+	}
+	if _, err := DialDevice(ctx, tr.url, d.id, d.key); !errors.Is(err, ErrBadDeviceKey) {
+		t.Fatalf("old key = %v, want ErrBadDeviceKey", err)
+	}
+}
+
+func TestReRegisterSameKeyKeepsSession(t *testing.T) {
+	tr := newDeviceRelay(t, Options{})
+	ctx := testCtx(t)
+	d, _, sup, dev := joinedSession(t, ctx, tr)
+	if err := tr.api().RegisterDevice(ctx, d.id, d.key.Public().(ed25519.PublicKey), "Renamed"); err != nil {
+		t.Fatal(err)
+	}
+	if err := sup.WriteMessage(ctx, []byte("x")); err != nil {
+		t.Fatal(err)
+	}
+	if got, err := dev.ReadMessage(ctx); err != nil || string(got) != "x" {
+		t.Fatalf("got %q, %v", got, err)
+	}
+}
+
+func TestSupporterSeesPairedName(t *testing.T) {
+	tr := newDeviceRelay(t, Options{})
+	ctx := testCtx(t)
+	d := registerDevice(t, ctx, tr, "PC")
+	dc := dialDevice(t, ctx, tr, d)
+	c, _, err := websocket.Dial(ctx, tr.url+"/v1/supporter?device="+d.id, &websocket.DialOptions{
+		HTTPHeader: http.Header{"Authorization": {"Bearer " + tr.token}},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer c.CloseNow()
+	token, err := dc.Next(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	dev, _, err := DialDeviceSession(ctx, tr.url, token)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer dev.Close()
+	_, raw, err := c.Read(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var m deviceMsg
+	json.Unmarshal(raw, &m)
+	if m.Type != "paired" || m.Supporter != "Tom" {
+		t.Fatalf("supporter got %s, want paired with supporter Tom", raw)
+	}
+}
+
+func TestSeenFailureIsLoggedNotFatal(t *testing.T) {
+	var mu sync.Mutex
+	var logs []string
+	logf := func(f string, a ...any) { mu.Lock(); logs = append(logs, fmt.Sprintf(f, a...)); mu.Unlock() }
+	tr := newDeviceRelay(t, Options{Logf: logf})
+	ctx := testCtx(t)
+	d := registerDevice(t, ctx, tr, "PC")
+	// Make saving fail: the registry's temp file path is taken by a directory.
+	tr.srv.opts.Devices.mu.Lock()
+	tmp := tr.srv.opts.Devices.path + ".tmp"
+	tr.srv.opts.Devices.mu.Unlock()
+	if err := os.Mkdir(tmp, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	dc := dialDevice(t, ctx, tr, d) // must still succeed
+	if _, err := tr.api().ListDevices(ctx); err != nil {
+		t.Fatal(err)
+	}
+	_ = dc
+	mu.Lock()
+	defer mu.Unlock()
+	if len(logs) == 0 {
+		t.Fatal("Seen failure was not logged")
 	}
 }
