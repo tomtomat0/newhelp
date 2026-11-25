@@ -62,6 +62,7 @@ var (
 	procGetSysColorBrush              = user32.NewProc("GetSysColorBrush")
 	procInvalidateRect                = user32.NewProc("InvalidateRect")
 	procRegisterWindowMessageW        = user32.NewProc("RegisterWindowMessageW")
+	procChangeWindowMessageFilterEx   = user32.NewProc("ChangeWindowMessageFilterEx")
 	procGetDC                         = user32.NewProc("GetDC")
 	procReleaseDC                     = user32.NewProc("ReleaseDC")
 
@@ -124,7 +125,9 @@ const (
 	swShowNormal      = 1
 	swShowNoActivate  = 4
 	swShow            = 5
+	swMinimize        = 6
 	swRestore         = 9
+	msgfltAllow       = 1
 	swpNoMove         = 0x0002
 	swpNoZOrder       = 0x0004
 	swpNoActivate     = 0x0010
@@ -246,6 +249,9 @@ type Window struct {
 
 	trayOn  bool
 	trayTip string
+	// taskbarFilterErr is why TaskbarCreated could not be let through
+	// UIPI, if it could not (see allowTaskbarCreated).
+	taskbarFilterErr error
 
 	mu        sync.Mutex
 	queue     []func()
@@ -379,7 +385,25 @@ func NewWindow(o Options) (*Window, error) {
 	w.dpi = dpiForWindow(hwnd)
 	w.font = createFont(messageFont(w.dpi))
 	w.resize()
+	w.taskbarFilterErr = allowTaskbarCreated(hwnd)
 	return w, nil
+}
+
+// allowTaskbarCreated lets Explorer's TaskbarCreated message through to
+// hwnd. UIPI drops it for an elevated window (Explorer runs at a lower
+// integrity level), and without it the tray icon would not come back after
+// Explorer restarts.
+func allowTaskbarCreated(hwnd uintptr) error {
+	if taskbarCreated == 0 {
+		return nil
+	}
+	if r, _, err := procChangeWindowMessageFilterEx.Call(hwnd, taskbarCreated, msgfltAllow, 0); r == 0 {
+		if err == nil || errors.Is(err, windows.ERROR_SUCCESS) {
+			err = errors.New("ChangeWindowMessageFilterEx failed")
+		}
+		return err
+	}
+	return nil
 }
 
 func (w *Window) style() uintptr {
@@ -616,6 +640,18 @@ func (w *Window) Show() {
 // Hide hides the window; it stays until Destroy, and Show shows it again.
 func (w *Window) Hide() {
 	procShowWindow.Call(w.hwnd, swHide)
+}
+
+// Minimize minimises the window (it stays on the taskbar) and activates the
+// next one; Show restores it.
+func (w *Window) Minimize() {
+	procShowWindow.Call(w.hwnd, swMinimize)
+}
+
+// Minimized reports whether the window is minimised.
+func (w *Window) Minimized() bool {
+	ic, _, _ := procIsIconic.Call(w.hwnd)
+	return ic != 0
 }
 
 // Visible reports whether the window is shown (even if minimised).

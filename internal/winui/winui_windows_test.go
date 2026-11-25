@@ -564,3 +564,41 @@ func TestListBoxSelection(t *testing.T) {
 		}
 	})
 }
+
+// TestMinimize: Minimize minimises a shown window, which stays visible (on
+// the taskbar) and is not destroyed; Show restores it.
+func TestMinimize(t *testing.T) {
+	w := testWindow(t, Options{Title: "test", Width: 300, Height: 200}, nil)
+	onUI(t, w, func() {
+		w.Show()
+		if w.Minimized() {
+			t.Error("minimised after Show")
+		}
+		w.Minimize()
+		if !w.Visible() || !w.Minimized() {
+			t.Errorf("after Minimize: visible %v, minimised %v", w.Visible(), w.Minimized())
+		}
+		w.Show()
+		if !w.Visible() || w.Minimized() {
+			t.Errorf("after Show: visible %v, minimised %v", w.Visible(), w.Minimized())
+		}
+	})
+	select {
+	case <-w.Destroyed():
+		t.Fatal("Minimize destroyed the window")
+	default:
+	}
+}
+
+// TestTaskbarCreatedAllowed: every window lets Explorer's TaskbarCreated
+// message through UIPI, so an elevated window gets its tray icon back after
+// Explorer restarts.
+func TestTaskbarCreatedAllowed(t *testing.T) {
+	w := testWindow(t, Options{Title: "test", Width: 300, Height: 200}, nil)
+	if taskbarCreated == 0 {
+		t.Skip("TaskbarCreated is not registered")
+	}
+	if w.taskbarFilterErr != nil {
+		t.Fatalf("ChangeWindowMessageFilterEx: %v", w.taskbarFilterErr)
+	}
+}
