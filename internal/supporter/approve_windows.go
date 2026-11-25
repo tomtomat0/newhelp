@@ -12,11 +12,13 @@ const idYes = 6 // MessageBox return value for the Yes button
 
 var _ Approver = DialogApprover{}
 
-// DialogApprover asks the human supporter with Windows message boxes. A box
-// cannot be cancelled once shown, so ctx is only checked before showing it.
+// DialogApprover asks the human supporter in windows: the mode in a message
+// box, changes in the approval dialog (see showApproval).
 type DialogApprover struct{}
 
 // ChooseMode asks whether to start in Supervised mode (the default button).
+// A message box cannot be cancelled once shown, so ctx is only checked
+// before showing it.
 func (DialogApprover) ChooseMode(ctx context.Context) (proto.Mode, error) {
 	yes, err := messageBox(ctx,
 		"Start this session in Supervised mode?\n\nYes = Supervised (recommended), No = Auto",
@@ -28,9 +30,11 @@ func (DialogApprover) ChooseMode(ctx context.Context) (proto.Mode, error) {
 }
 
 // Approve shows the computer, the action, the reason, the agent's note and
-// the script or file, with No as the default button.
+// the whole script or file in the approval dialog, with Decline as the
+// default button and Approve disabled for approveDelay. The dialog closes,
+// declining, when ctx ends.
 func (DialogApprover) Approve(ctx context.Context, a Approval) (bool, error) {
-	return messageBox(ctx, approvalText(a), windows.MB_DEFBUTTON2)
+	return showApproval(ctx, a, approveDelay)
 }
 
 func messageBox(ctx context.Context, text string, defButton uint32) (bool, error) {

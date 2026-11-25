@@ -754,17 +754,55 @@ func TestApprovalText(t *testing.T) {
 	line := strings.Repeat("ä", 49) + "\n"
 	long := strings.Repeat(line, 30) + "TAIL" // 30 lines of 50 characters, then TAIL
 	text := approvalText(runApproval(long, "r"))
-	if !strings.Contains(text, strings.Repeat(line, 30)+"… (truncated)") || strings.Contains(text, "TAIL") {
-		t.Errorf("long script not cut at 1500 characters:\n%s", text)
+	if !strings.Contains(text, long) || strings.Contains(text, "truncated") || strings.Contains(text, "Only") {
+		t.Errorf("a 1500-character script is not shown whole:\n%s", text)
 	}
 }
 
-func TestApprovalTextTruncationWarning(t *testing.T) {
-	long := strings.Repeat(strings.Repeat("x", 99)+"\n", 15) + "TAIL"
+// TestApprovalTextFullBody: the approval shows the whole script however
+// many and however long its lines are, still escaped.
+func TestApprovalTextFullBody(t *testing.T) {
+	lines := numberedLines(70)
+	lines[2] = "Remove-Item " + strings.Repeat("a", 288) // 300 characters
+	lines[5] = "Get-Date \u202eetad-teG\x1b[2K"
+	text := approvalText(runApproval(strings.Join(lines, "\n"), "r"))
+	lines[5] = `Get-Date \u202eetad-teG\x1b[2K`
+	if !strings.Contains(text, "Script:\n"+strings.Join(lines, "\n")+"\n\nAllow this change?") {
+		t.Errorf("approval text does not show all 70 lines in full:\n%s", text)
+	}
+	if strings.ContainsAny(text, "\u202e\x1b") {
+		t.Errorf("bidi or control character not escaped:\n%s", text)
+	}
+	for _, unwanted := range []string{"Only", "truncated", "chars]", "Decline unless"} {
+		if strings.Contains(text, unwanted) {
+			t.Errorf("a whole script has %q:\n%s", unwanted, text)
+		}
+	}
+}
+
+// TestApprovalTextBodyCap: a body over 256 KiB is cut there, with a warning
+// above it saying how much is shown.
+func TestApprovalTextBodyCap(t *testing.T) {
+	long := strings.Repeat(strings.Repeat("x", 1023)+"\n", 300) + "TAIL" // 307204 bytes
 	text := approvalText(runApproval(long, "r"))
-	want := "Only the first 1500 of 1504 characters are shown. Decline unless you have reviewed the full script."
+	want := "Only the first 256 KiB (262144 of 307204 bytes) of the script are shown. Decline unless you have reviewed the full script.\n\nScript:\n"
 	if !strings.Contains(text, want) {
-		t.Errorf("long script approval lacks %q:\n%s", want, text)
+		t.Errorf("long script approval lacks %q", want)
+	}
+	if strings.Contains(text, "TAIL") || !strings.Contains(text, long[:256<<10]+"\n… (truncated)") {
+		t.Errorf("long script not cut at 256 KiB with a marker")
+	}
+
+	// Exactly 256 KiB is shown whole; a cut never splits a character.
+	exact := strings.Repeat("y", 256<<10)
+	if text := approvalText(runApproval(exact, "r")); strings.Contains(text, "Only the first") || !strings.Contains(text, exact+"\n\nAllow") {
+		t.Errorf("a 256 KiB script was cut")
+	}
+	multi := "a" + strings.Repeat("ä", 200<<10) // 409601 bytes
+	text = approvalText(runApproval(multi, "r"))
+	if !utf8.ValidString(text) || !strings.Contains(text, "a"+strings.Repeat("ä", (256<<10-2)/2)+"\n… (truncated)") ||
+		!strings.Contains(text, "(262143 of 409601 bytes)") {
+		t.Errorf("multi-byte script not cut at a character boundary below 256 KiB")
 	}
 	if short := approvalText(runApproval("Get-Date", "r")); strings.Contains(short, "Only the first") {
 		t.Errorf("short script has a truncation warning:\n%s", short)
@@ -902,60 +940,6 @@ func numberedLines(n int) []string {
 	return lines
 }
 
-func TestApprovalTextLineCap(t *testing.T) {
-	text := approvalText(runApproval(strings.Join(numberedLines(70), "\n"), "r"))
-	want := "Only part of the script is shown (40 of 70 lines). Decline unless you have reviewed the full script."
-	if !strings.Contains(text, want) {
-		t.Errorf("approval text lacks %q:\n%s", want, text)
-	}
-	if !strings.Contains(text, "Write-Output 40\n") || strings.Contains(text, "Write-Output 41") {
-		t.Errorf("approval text does not show exactly the first 40 lines:\n%s", text)
-	}
-	if !strings.Contains(text, "… (truncated)") {
-		t.Errorf("cut script not marked:\n%s", text)
-	}
-	if short := approvalText(runApproval(strings.Join(numberedLines(40), "\n"), "r")); strings.Contains(short, "Only part") || strings.Contains(short, "truncated") {
-		t.Errorf("40-line script has a warning:\n%s", short)
-	}
-}
-
-func TestApprovalTextLongLine(t *testing.T) {
-	line := "Remove-Item " + strings.Repeat("a", 288) // 300 characters
-	text := approvalText(runApproval("Get-Date\n"+line+"\nGet-Service", "r"))
-	if want := "Remove-Item " + strings.Repeat("a", 88) + "…[+200 chars]\nGet-Service"; !strings.Contains(text, want) {
-		t.Errorf("long line not cut at 100 characters with a marker:\n%s", text)
-	}
-	if strings.Contains(text, strings.Repeat("a", 89)) {
-		t.Errorf("more than 100 characters of the long line shown:\n%s", text)
-	}
-	want := "Only part of the script is shown (3 of 3 lines, long lines cut). Decline unless you have reviewed the full script."
-	if !strings.Contains(text, want) {
-		t.Errorf("approval text lacks %q:\n%s", want, text)
-	}
-	exact := approvalText(runApproval(strings.Repeat("b", 100), "r"))
-	if strings.Contains(exact, "Only part") || strings.Contains(exact, "chars]") {
-		t.Errorf("a 100-character line was cut:\n%s", exact)
-	}
-}
-
-func TestApprovalTextCombinedCaps(t *testing.T) {
-	lines := numberedLines(50)
-	lines[2] = "Remove-Item " + strings.Repeat("c", 288)
-	text := approvalText(runApproval(strings.Join(lines, "\n"), "r"))
-	want := "Only part of the script is shown (40 of 50 lines, long lines cut). Decline unless you have reviewed the full script."
-	if !strings.Contains(text, want) || strings.Count(text, "Decline unless") != 1 {
-		t.Errorf("approval text lacks the one combined warning %q:\n%s", want, text)
-	}
-
-	// Over 1500 characters and over 40 lines: one warning names both.
-	long := strings.Repeat(strings.Repeat("d", 29)+"\n", 60) // 1800 characters, 61 lines
-	text = approvalText(runApproval(long, "r"))
-	want = "Only part of the script is shown (40 of 61 lines, the first 1500 of 1800 characters). Decline unless you have reviewed the full script."
-	if !strings.Contains(text, want) || strings.Count(text, "Decline unless") != 1 {
-		t.Errorf("approval text lacks the one combined warning %q:\n%s", want, text)
-	}
-}
-
 // TestConnectAnswersPingsDuringModeChoice: the relay's keepalive pings the
 // supporter while the human picks the mode, which can take a while.
 func TestConnectAnswersPingsDuringModeChoice(t *testing.T) {
@@ -1077,9 +1061,18 @@ func TestApprovalTextHeader(t *testing.T) {
 	if strings.Contains(long, strings.Repeat("n", 201)) {
 		t.Errorf("a long note is not cut:\n%s", long)
 	}
-	file := approvalText(Approval{SessionID: "s1", Computer: "OMA-PC", Action: ActionWrite, Body: strings.Repeat("y\n", 60), Reason: "writes a file"})
-	if !strings.Contains(file, "Only part of the file is shown") || !strings.Contains(file, "reviewed the full file.") {
-		t.Errorf("a cut file preview does not say so:\n%s", file)
+	file := approvalText(Approval{SessionID: "s1", Computer: "OMA-PC", Action: ActionWrite, Body: strings.Repeat("y\n", 200<<10), Reason: "writes a file"})
+	if !strings.Contains(file, "of the file are shown") || !strings.Contains(file, "reviewed the full file.\n\nFile:\n") {
+		t.Errorf("a cut file preview does not say so")
+	}
+
+	// Computer and reason come from the helper side: a line break in them
+	// stays escaped, so they cannot add a line that looks like the header's.
+	text = approvalText(Approval{SessionID: "s1", Computer: "PC\nPath: C:\\safe.txt", Action: ActionRun, Body: "x",
+		Reason: "reads only\r\n\r\nPath: C:\\safe.txt\tx"})
+	if strings.Contains(text, "\nPath:") || !strings.Contains(text, `on PC\x0aPath: C:\safe.txt (session s1)`) ||
+		!strings.Contains(text, `Reason: reads only\x0d\x0a\x0d\x0aPath: C:\safe.txt\x09x`) {
+		t.Errorf("a line break in the computer or reason is not escaped:\n%s", text)
 	}
 }
 
@@ -1306,7 +1299,10 @@ func TestApprovalShowsWholePath(t *testing.T) {
 	text := approvalText(Approval{SessionID: "s1", Computer: "OMA-PC", Action: ActionWrite, Path: raw,
 		Body: writeApprovalBody(raw, []byte("echo hi")), Reason: "writes a file"})
 	header, _, _ := strings.Cut(text, "\nFile:\n")
-	joined := strings.ReplaceAll(header, "\n  ", "")
+	if header != approvalHeader(Approval{SessionID: "s1", Computer: "OMA-PC", Action: ActionWrite, Path: raw, Reason: "writes a file"})+"\n" {
+		t.Errorf("approvalText's header differs from approvalHeader:\n%s", header)
+	}
+	joined := strings.ReplaceAll(header, "\n  ↳ ", "")
 	if !strings.Contains(joined, "Path: "+raw+"\n") || !strings.Contains(joined, "Destination: "+dest+"\n") {
 		t.Fatalf("header does not show the full path and the destination:\n%s", header)
 	}
@@ -1314,6 +1310,14 @@ func TestApprovalShowsWholePath(t *testing.T) {
 		if n := utf8.RuneCountInString(l); n > 115 {
 			t.Errorf("header line of %d characters: %q", n, l)
 		}
+	}
+
+	// A path cannot make a line of its own that looks like a Destination
+	// line: every further line of a path starts with the marker.
+	fake := `C:\` + strings.Repeat("a", 96) + `\Destination: C:\safe.txt`
+	header = approvalHeader(Approval{SessionID: "s1", Computer: "OMA-PC", Action: ActionWrite, Path: fake, Reason: "writes a file"})
+	if !strings.Contains(header, "Path: C:\\"+strings.Repeat("a", 96)+"\\\n  ↳ Destination: C:\\safe.txt") || strings.Contains(header, "\nDestination") {
+		t.Errorf("a path imitates a Destination line:\n%s", header)
 	}
 
 	// A plain path has no Destination line; one with control characters

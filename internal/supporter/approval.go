@@ -15,17 +15,19 @@ const (
 )
 
 const (
-	// An approval shows at most maxApprovalScript characters of a script or
-	// file, in at most maxApprovalLines lines of at most maxApprovalLineLen
-	// characters: a message box does not scroll.
-	maxApprovalScript  = 1500
-	maxApprovalLines   = 40
-	maxApprovalLineLen = 100
+	// maxApprovalBody is how many bytes of a script or file an approval
+	// shows; the rest is cut, with a warning.
+	maxApprovalBody = 256 << 10
 	// maxApprovalNote is how many characters of the agent's note are shown.
 	maxApprovalNote = 200
 	// pathLineLen is how many characters of a path the header shows per
 	// line; a longer path goes on over more lines, always in full.
 	pathLineLen = 100
+	// pathMore starts each further line of a path in the header. Nothing
+	// else in the header starts a line with it, and a path cannot start a
+	// line of its own (its line breaks are escaped), so a path cannot pass
+	// for a Destination line.
+	pathMore = "  ↳ "
 )
 
 // Approval is a change the human supporter is asked to approve.
@@ -53,38 +55,57 @@ func writeApprovalBody(p string, data []byte) string {
 	return body + string(data)
 }
 
-// approvalText is what the supporter reads before approving a change: a
-// header with the computer, session, action, reason, the file a write goes to
-// (in full, and where it ends up once "." and ".." are resolved, if that
-// differs) and the agent's note, then the body. Everything comes from the
-// agent or the helper side, so anything that could make the text look
-// different from what is approved (control characters, bidi and zero-width
-// characters, screens of blank lines) is shown as a visible escape. A body
-// that does not fit is cut, with a warning to decline unless it has been
-// reviewed in full; the path never is.
+// approvalText is what the supporter reads before approving a change (on
+// the terminal; the Windows dialog shows the same parts in its own fields):
+// the header (see approvalHeader), then the body, which is shown whole up to
+// maxApprovalBody bytes and otherwise cut with a warning to decline unless it
+// has been reviewed in full.
 func approvalText(a Approval) string {
-	noun, label := "script", "Script"
-	if a.Action == ActionWrite {
-		noun, label = "file", "File"
-	}
+	noun, label := approvalNoun(a)
 	shown, warning := approvalBody(a.Body, noun)
 	if warning != "" {
-		warning += " Decline unless you have reviewed the full " + noun + ".\n\n"
+		warning += "\n\n"
 	}
-	target := ""
+	return fmt.Sprintf("%s\n\n%s%s:\n%s\n\nAllow this change?", approvalHeader(a), warning, label, shown)
+}
+
+// approvalNoun names an approval's body: "script" or "file", and the same
+// capitalised as its label.
+func approvalNoun(a Approval) (noun, label string) {
+	if a.Action == ActionWrite {
+		return "file", "File"
+	}
+	return "script", "Script"
+}
+
+// approvalHeader says who asks for what: the computer, session, action,
+// reason, the file a write goes to (in full, and where it ends up once "."
+// and ".." are resolved, if that differs) and the agent's note. Everything
+// comes from the agent or the helper side, so anything that could make the
+// text look different from what is approved (control characters, bidi and
+// zero-width characters) is shown as a visible escape, and only the header
+// itself starts lines: line breaks in the computer, reason, path and note
+// are escaped or removed, and each further line of a long path starts with
+// pathMore.
+func approvalHeader(a Approval) string {
+	var b strings.Builder
+	fmt.Fprintf(&b, "The AI agent wants to %s on %s (session %s).\n\nReason: %s",
+		oneLine(a.Action), oneLine(a.Computer), oneLine(a.SessionID), oneLine(a.Reason))
 	if a.Path != "" {
-		target = "Path: " + approvalPath(a.Path) + "\n"
+		b.WriteString("\n\nPath: " + approvalPath(a.Path))
 		if dest := cleanPath(a.Path); dest != a.Path {
-			target += "Destination: " + approvalPath(dest) + "\n"
+			b.WriteString("\nDestination: " + approvalPath(dest))
 		}
-		target += "\n"
 	}
-	note := ""
 	if n := approvalNote(a.Note); n != "" {
-		note = "Agent's note: " + n + "\n\n"
+		b.WriteString("\n\nAgent's note: " + n)
 	}
-	return fmt.Sprintf("The AI agent wants to %s on %s (session %s).\n\nReason: %s\n\n%s%s%s%s:\n%s\n\nAllow this change?",
-		visible(a.Action), visible(a.Computer), a.SessionID, visible(a.Reason), target, note, warning, label, shown)
+	return b.String()
+}
+
+// oneLine is s escaped like visible, with line breaks and tabs escaped too.
+func oneLine(s string) string {
+	return visible(strings.NewReplacer("\r\n", `\x0d\x0a`, "\n", `\x0a`, "\t", `\x09`).Replace(s))
 }
 
 // cleanPath is where the helper writes p: a full local path is cleaned as
@@ -101,8 +122,8 @@ func cleanPath(p string) string {
 
 // approvalPath shows p in full, never cut: escaped (line breaks and tabs
 // too, so it stays one path) and broken into lines of at most pathLineLen
-// characters, preferably after a backslash; each further line is indented
-// by two spaces.
+// characters, preferably after a backslash; each further line starts with
+// pathMore.
 func approvalPath(p string) string {
 	p = strings.NewReplacer("\r", `\x0d`, "\n", `\x0a`, "\t", `\x09`).Replace(p)
 	r := []rune(visible(p))
@@ -119,7 +140,7 @@ func approvalPath(p string) string {
 		r = r[cut:]
 	}
 	lines = append(lines, string(r))
-	return strings.Join(lines, "\n  ")
+	return strings.Join(lines, "\n"+pathMore)
 }
 
 // approvalNote is the agent's note on one line, escaped and cut to
@@ -132,53 +153,26 @@ func approvalNote(note string) string {
 	return n
 }
 
-// approvalBody returns the part of body an approval shows, and what was
-// left out ("" if nothing); noun names the body ("script" or "file"). The
-// body is cut to maxApprovalScript characters, then to maxApprovalLines lines,
-// and each line longer than maxApprovalLineLen characters is cut with a
-// marker saying how much is missing.
+// approvalBody returns body as an approval shows it, escaped (see visible),
+// and a warning ("" if none); noun names the body ("script" or "file"). A
+// body of up to maxApprovalBody bytes is shown whole, however many and
+// however long its lines; a longer one is cut there (at a character
+// boundary), marked, and the warning says how much is shown and to decline
+// unless the supporter has reviewed it in full.
 func approvalBody(body, noun string) (shown, warning string) {
-	allLines := strings.Count(visible(body), "\n") + 1
-	chars := utf8.RuneCountInString(body)
-	charsCut := chars > maxApprovalScript
-	if charsCut {
-		body = string([]rune(body)[:maxApprovalScript])
+	if len(body) <= maxApprovalBody {
+		return visible(body), ""
 	}
-	lines := strings.Split(visible(body), "\n")
-	linesCut := len(lines) > maxApprovalLines
-	if linesCut {
-		lines = lines[:maxApprovalLines]
+	n := maxApprovalBody
+	for n > 0 && !utf8.RuneStart(body[n]) {
+		n--
 	}
-	longCut := false
-	for i, l := range lines {
-		if r := []rune(l); len(r) > maxApprovalLineLen {
-			lines[i] = fmt.Sprintf("%s…[+%d chars]", string(r[:maxApprovalLineLen]), len(r)-maxApprovalLineLen)
-			longCut = true
-		}
+	if body[n-1] == '\r' { // don't show half of a CRLF as \r
+		n--
 	}
-	shown = strings.Join(lines, "\n")
-	switch {
-	case linesCut:
-		shown += "\n… (truncated)"
-	case charsCut:
-		shown += "… (truncated)"
-	}
-
-	if !linesCut && !longCut {
-		if charsCut {
-			warning = fmt.Sprintf("Only the first %d of %d characters are shown.", maxApprovalScript, chars)
-		}
-		return shown, warning
-	}
-	var detail strings.Builder
-	fmt.Fprintf(&detail, "%d of %d lines", len(lines), allLines)
-	if longCut {
-		detail.WriteString(", long lines cut")
-	}
-	if charsCut {
-		fmt.Fprintf(&detail, ", the first %d of %d characters", maxApprovalScript, chars)
-	}
-	return shown, fmt.Sprintf("Only part of the %s is shown (%s).", noun, detail.String())
+	return visible(body[:n]) + "\n… (truncated)",
+		fmt.Sprintf("Only the first %d KiB (%d of %d bytes) of the %s are shown. Decline unless you have reviewed the full %s.",
+			maxApprovalBody>>10, n, len(body), noun, noun)
 }
 
 // visible escapes control and format characters (except newline and tab) and
