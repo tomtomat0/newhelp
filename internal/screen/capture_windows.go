@@ -139,7 +139,7 @@ func bgraToRGBA(src []byte, w, h int) *image.RGBA {
 //
 // maxBytes limits the JPEG itself. In a message the bytes are sent as base64,
 // which is 4/3 as long, so a caller fitting a reply into n bytes should pass
-// well under 3n/4; cmd/helper is to pass about half the helper's reply limit.
+// well under 3n/4; cmd/helper passes (secure.MaxPlaintext-64 KiB)*3/4.
 func Shot(maxBytes int) (proto.Image, error) {
 	img, err := Capture()
 	if err != nil {

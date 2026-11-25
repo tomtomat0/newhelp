@@ -1,9 +1,13 @@
 package helper
 
 import (
+	"fmt"
 	"strings"
 	"unicode"
 	"unicode/utf8"
+
+	"github.com/tomtomat0/newhelp/internal/i18n"
+	"github.com/tomtomat0/newhelp/internal/proto"
 )
 
 // maxNote is the most characters of a note the helpee is shown.
@@ -50,4 +54,56 @@ func pathDetail(p string) string {
 	}
 	r := []rune(p)
 	return "…" + string(r[len(r)-(maxNote-1):])
+}
+
+// supporterName makes the supporter's name fit for the helpee's window or
+// console: printable, trimmed and cut to maxNote characters.
+func supporterName(name string) string {
+	return noteOr(name, "?")
+}
+
+// activityText is the helpee's activity log line for kind, without the
+// time, in lang; mode tells whether a run was approved or automatic. ok is
+// false for ActEnded, which the UI reports through Ended. Texts with a
+// placeholder show detail in it; the others show detail after ": " when
+// there is one.
+func activityText(lang string, mode proto.Mode, kind ActivityKind, detail string) (line string, ok bool) {
+	detail = printable(detail)
+	inText := true // the text has a %s for detail
+	var key string
+	switch kind {
+	case ActConnected:
+		key, detail = "connected", supporterName(detail)
+	case ActRanReadOnly:
+		key = "act_readonly"
+	case ActRanChange:
+		key = "act_change"
+		if mode == proto.ModeAuto {
+			key = "act_ran" // nothing was classified or approved in Auto mode
+		}
+	case ActApprovalAsked:
+		key = "act_approval"
+	case ActReadFile:
+		key = "act_read_file"
+	case ActListDir:
+		key = "act_list_dir"
+	case ActWroteFile:
+		key = "act_wrote_file"
+	case ActScreenshot:
+		key, inText = "act_screenshot", false
+	case ActSystemInfo:
+		key, inText = "act_system_info", false
+	case ActScreenViewAsked:
+		key, inText = "act_screen_asked", false
+	default:
+		return "", false
+	}
+	line = i18n.T(lang, key)
+	if inText {
+		return fmt.Sprintf(line, detail), true
+	}
+	if detail = strings.TrimSpace(detail); detail != "" {
+		line += ": " + detail
+	}
+	return line, true
 }

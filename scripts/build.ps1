@@ -31,7 +31,7 @@ $savedArch = $env:GOARCH
 try {
     $env:GOOS = 'windows'; $env:GOARCH = 'amd64'
     Invoke-Go build -trimpath -o bin\relay.exe ./cmd/relay
-    Invoke-Go build -trimpath -ldflags "-s -w -X main.defaultRelay=$env:REMOTEHELP_RELAY" -o bin\helper.exe ./cmd/helper
+    Invoke-Go build -trimpath -ldflags "-s -w -H windowsgui -X main.defaultRelay=$env:REMOTEHELP_RELAY" -o bin\helper.exe ./cmd/helper
     Invoke-Go build -trimpath -ldflags '-s -w' -o bin\supporter.exe ./cmd/supporter
 
     $env:GOOS = 'linux'; $env:GOARCH = 'amd64'

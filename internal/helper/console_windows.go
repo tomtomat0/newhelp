@@ -79,7 +79,8 @@ func (u *ConsoleUI) ShowCode(code string) {
 // line on stdin, ignoring anything typed before the question. Answers are
 // trimmed and case-insensitive: y or yes allows and n or no denies, and in
 // German also j or ja and nein. Any other answer, including an empty line,
-// asks again; end of input denies, and so does ctx ending.
+// asks again; end of input denies, and so does ctx ending (which also tells
+// the helpee the session has ended).
 func (u *ConsoleUI) AskAllow(ctx context.Context, supporter string, mode proto.Mode) bool {
 	modeKey := "mode_supervised"
 	if mode == proto.ModeAuto {
@@ -92,7 +93,7 @@ func (u *ConsoleUI) AskAllow(ctx context.Context, supporter string, mode proto.M
 		err  error
 	}
 	for {
-		fmt.Fprintf(u.out, "\n%s ", u.text("allow_q", printable(supporter), u.text(modeKey)))
+		fmt.Fprintf(u.out, "\n%s ", u.text("allow_q", supporterName(supporter), u.text(modeKey)))
 		// Each line is read on its own goroutine so ctx can end the question;
 		// a read left waiting goes on until the process exits, like
 		// WaitRetry's, and what it reads is dropped.
@@ -110,6 +111,9 @@ func (u *ConsoleUI) AskAllow(ctx context.Context, supporter string, mode proto.M
 				return false
 			}
 		case <-ctx.Done():
+			// The supporter left, or the helper is closing: say so rather
+			// than leave the question on screen.
+			fmt.Fprintf(u.out, "\n%s\n", u.text("ended"))
 			return false
 		}
 	}
@@ -140,23 +144,11 @@ func (u *ConsoleUI) answer(line string) (allow, ok bool) {
 // Activity logs what happened, with the time. The session ending is shown by
 // Ended, so ActEnded prints nothing.
 func (u *ConsoleUI) Activity(kind ActivityKind, detail string) {
-	var key string
-	switch kind {
-	case ActConnected:
-		key = "connected"
-	case ActRanReadOnly:
-		key = "act_readonly"
-	case ActRanChange:
-		key = "act_change"
-		if u.mode == proto.ModeAuto {
-			key = "act_ran" // nothing was classified or approved in Auto mode
-		}
-	case ActApprovalAsked:
-		key = "act_approval"
-	default:
+	line, ok := activityText(u.lang, u.mode, kind, detail)
+	if !ok {
 		return
 	}
-	fmt.Fprintf(u.out, "%s  %s\n", time.Now().Format("15:04"), u.text(key, printable(detail)))
+	fmt.Fprintf(u.out, "%s  %s\n", time.Now().Format("15:04"), line)
 }
 
 // Ended tells the helpee the session is over.

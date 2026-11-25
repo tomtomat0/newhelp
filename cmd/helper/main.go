@@ -1,10 +1,14 @@
 //go:build windows
 
 // Command helper is helper.exe, the program the helpee runs: it asks once for
-// administrator rights, shows a code to read to the supporter, asks whether
-// to allow them, and then serves the session until the window is closed.
+// administrator rights, shows a window with a code to read to the supporter,
+// asks whether to allow them, and then serves the session until the window
+// is closed.
 //
-//	helper.exe [--relay wss://relay.example] [--lang de|en]
+//	helper.exe [--relay wss://relay.example] [--lang de|en] [--console] [--no-admin]
+//
+// --console uses the console instead of the window (no screen view);
+// --no-admin skips asking for administrator rights, for testing.
 package main
 
 import (
@@ -14,12 +18,19 @@ import (
 	"fmt"
 	"os"
 	"os/signal"
+	"runtime"
+	"strings"
 	"syscall"
+	"time"
 
 	"golang.org/x/sys/windows"
 
 	"github.com/tomtomat0/newhelp/internal/helper"
 	"github.com/tomtomat0/newhelp/internal/i18n"
+	"github.com/tomtomat0/newhelp/internal/proto"
+	"github.com/tomtomat0/newhelp/internal/screen"
+	"github.com/tomtomat0/newhelp/internal/secure"
+	"github.com/tomtomat0/newhelp/internal/winui"
 )
 
 // defaultRelay is set at build time:
@@ -30,6 +41,16 @@ var defaultRelay string
 // maxOutput caps each of a command's stdout and stderr.
 const maxOutput = 1 << 20
 
+// maxShot is the largest JPEG a screenshot may be. It is sent base64-encoded
+// (4/3 as long) in one message, with 64 KiB left for the rest of it.
+const maxShot = (secure.MaxPlaintext - 64*1024) * 3 / 4
+
+// closeWait is how long closing the window waits for the session to tell
+// the supporter it has ended.
+const closeWait = 5 * time.Second
+
+const title = "RemoteHelp"
+
 const noRelay = `This helper.exe has no relay address built in. Start it with --relay URL.
 Diese helper.exe enthält keine Relay-Adresse. Starten Sie sie mit --relay URL.`
 
@@ -38,13 +59,17 @@ func main() {
 }
 
 func run() int {
-	restore := helper.SetupConsole()
-	defer restore()
+	winui.InitDPI()
 
 	fs := flag.NewFlagSet("helper", flag.ContinueOnError)
+	var usage strings.Builder
+	fs.SetOutput(&usage) // a GUI program has no stderr to print to
 	relayURL := fs.String("relay", defaultRelay, "relay URL (wss://, ws://, https:// or http://)")
 	lang := fs.String("lang", "", "language: de or en (default: the Windows display language)")
+	console := fs.Bool("console", false, "use the console instead of the window (no screen view)")
+	noAdmin := fs.Bool("no-admin", false, "do not ask for administrator rights (for testing)")
 	if err := fs.Parse(os.Args[1:]); err != nil {
+		winui.MessageBox(nil, title, usage.String(), winui.MBIconError)
 		return 2
 	}
 	switch *lang {
@@ -52,22 +77,102 @@ func run() int {
 		*lang = i18n.Detect()
 	case "de", "en":
 	default:
-		fmt.Fprintf(os.Stderr, "--lang must be de or en, not %q\n", *lang)
+		winui.MessageBox(nil, title, fmt.Sprintf("--lang must be de or en, not %q", *lang), winui.MBIconError)
 		return 2
 	}
-	ui := helper.NewConsoleUI(*lang)
+	if *console {
+		return runConsole(*relayURL, *lang, *noAdmin)
+	}
+	return runWindow(*relayURL, *lang, *noAdmin)
+}
 
-	if *relayURL == "" {
+// deps are the session's collaborators for ui.
+func deps(ui helper.UI, lang string, waitRetry func(context.Context) error) helper.Deps {
+	exec := helper.NewPowerShellExecutor(maxOutput)
+	return helper.Deps{
+		Exec:       exec,
+		Classify:   helper.NewPowerShellClassifier(),
+		UI:         ui,
+		Info:       helper.HostInfo(lang),
+		Capture:    func(ctx context.Context) (proto.Image, error) { return screen.Shot(maxShot) },
+		SystemInfo: helper.NewSystemInfo(exec),
+		// After several failed handshakes, show no new code until the
+		// helpee asks for one.
+		WaitRetry: waitRetry,
+	}
+}
+
+// runWindow is the normal flow: the helpee's window.
+func runWindow(relayURL, lang string, noAdmin bool) int {
+	if relayURL == "" {
+		winui.MessageBox(nil, title, noRelay, winui.MBIconError)
+		return 2
+	}
+	if !noAdmin && !helper.IsElevated() {
+		err := helper.RelaunchElevated(os.Args[1:])
+		switch {
+		case err == nil:
+			return 0 // the elevated copy takes over with its own window
+		case errors.Is(err, windows.ERROR_CANCELLED):
+			winui.MessageBox(nil, title, i18n.T(lang, "admin_needed")+"\n\n"+i18n.T(lang, "admin_retry"), winui.MBIconWarning)
+		default:
+			winui.MessageBox(nil, title, fmt.Sprintf(i18n.T(lang, "error"), err), winui.MBIconError)
+		}
+		return 1
+	}
+
+	// The window belongs to this thread; Loop must run on it.
+	runtime.LockOSThread()
+	ui, err := helper.NewWindowUI(lang, noAdmin)
+	if err != nil {
+		winui.MessageBox(nil, title, fmt.Sprintf(i18n.T(lang, "error"), err), winui.MBIconError)
+		return 1
+	}
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+
+	clientDone := make(chan struct{})
+	go func() {
+		defer close(clientDone)
+		err := helper.RunClient(ctx, relayURL, deps(ui, lang, ui.WaitRetry), ui.ShowCode)
+		if ctx.Err() == nil {
+			ui.Finished(err) // the window stays until the helpee closes it
+		}
+	}()
+	// End session, Close or closing the window ends the session: the
+	// supporter is told (if RunClient returns in time), then the window goes.
+	go func() {
+		<-ui.Done()
+		cancel()
+		select {
+		case <-clientDone:
+		case <-time.After(closeWait):
+		}
+		ui.Destroy()
+	}()
+	ui.Status("connecting")
+	ui.Loop()
+	return 0
+}
+
+// runConsole is the M1 console flow, behind --console.
+func runConsole(relayURL, lang string, noAdmin bool) int {
+	openConsole()
+	restore := helper.SetupConsole()
+	defer restore()
+	ui := helper.NewConsoleUI(lang)
+
+	if relayURL == "" {
 		fmt.Println(noRelay)
 		ui.WaitEnter()
 		return 2
 	}
 
-	if !helper.IsElevated() {
+	if !noAdmin && !helper.IsElevated() {
 		ui.Say("admin_needed")
 		err := helper.RelaunchElevated(os.Args[1:])
 		if err == nil {
-			return 0 // the elevated copy takes over in its own window
+			return 0 // the elevated copy takes over in its own console
 		}
 		if !errors.Is(err, windows.ERROR_CANCELLED) {
 			ui.Say("error", err)
@@ -76,26 +181,17 @@ func run() int {
 		return 1
 	}
 
-	// Closing the window (CTRL_CLOSE_EVENT, delivered as SIGTERM) or Ctrl+C
+	// Closing the console (CTRL_CLOSE_EVENT, delivered as SIGTERM) or Ctrl+C
 	// cancels ctx, so Serve tells the supporter the session has ended.
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer stop()
 
-	d := helper.Deps{
-		Exec:     helper.NewPowerShellExecutor(maxOutput),
-		Classify: helper.NewPowerShellClassifier(),
-		UI:       ui,
-		Info:     helper.HostInfo(*lang),
-		// After several failed handshakes, show no new code until the helpee
-		// presses Enter.
-		WaitRetry: ui.WaitRetry,
-	}
 	ui.Say("connecting")
-	err := helper.RunClient(ctx, *relayURL, d, ui.ShowCode)
+	err := helper.RunClient(ctx, relayURL, deps(ui, lang, ui.WaitRetry), ui.ShowCode)
 	if ctx.Err() != nil {
-		return 0 // the helpee closed the window
+		return 0 // the helpee closed the console
 	}
-	stop() // let Ctrl+C and closing the window end the process again
+	stop() // let Ctrl+C and closing the console end the process again
 
 	code := 0
 	switch {
@@ -109,4 +205,31 @@ func run() int {
 	}
 	ui.WaitEnter()
 	return code
+}
+
+var (
+	kernel32          = windows.NewLazySystemDLL("kernel32.dll")
+	procAttachConsole = kernel32.NewProc("AttachConsole")
+	procAllocConsole  = kernel32.NewProc("AllocConsole")
+)
+
+// attachParentProcess is ATTACH_PARENT_PROCESS, (DWORD)-1.
+const attachParentProcess = ^uintptr(0) & 0xFFFFFFFF
+
+// openConsole gives this GUI program a console: the console of the program
+// that started it if it has one, else a new one. Standard input and output
+// are then reopened on it, since a GUI program starts without them.
+func openConsole() {
+	if r, _, _ := procAttachConsole.Call(attachParentProcess); r == 0 {
+		procAllocConsole.Call()
+	}
+	if in, err := os.OpenFile("CONIN$", os.O_RDWR, 0); err == nil {
+		os.Stdin = in
+		windows.SetStdHandle(windows.STD_INPUT_HANDLE, windows.Handle(in.Fd()))
+	}
+	if out, err := os.OpenFile("CONOUT$", os.O_RDWR, 0); err == nil {
+		os.Stdout, os.Stderr = out, out
+		windows.SetStdHandle(windows.STD_OUTPUT_HANDLE, windows.Handle(out.Fd()))
+		windows.SetStdHandle(windows.STD_ERROR_HANDLE, windows.Handle(out.Fd()))
+	}
 }

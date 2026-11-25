@@ -67,6 +67,20 @@ func TestBriefStrings(t *testing.T) {
 		"act_screenshot":   {"Took a screenshot", "Bildschirmfoto aufgenommen"},
 		"act_system_info":  {"Read system information", "Systeminformationen gelesen"},
 		"act_screen_asked": {"Asked to see your screen", "Bitte um Bildschirmansicht"},
+		"banner_idle":      {"Not connected", "Nicht verbunden"},
+		"banner_connected": {"Connected: %s – %s", "Verbunden: %s – %s"},
+		"allow_prompt":     {"%s wants to connect to this PC (%s). Allow?", "%s möchte sich mit diesem PC verbinden (%s). Erlauben?"},
+		"screen_prompt":    {"%s asks to see your screen. Allow?", "%s möchte Ihren Bildschirm sehen. Erlauben?"},
+		"btn_allow":        {"Allow", "Erlauben"},
+		"btn_deny":         {"Deny", "Ablehnen"},
+		"screen_toggle":    {"Allow screen view", "Bildschirmansicht erlauben"},
+		"activity":         {"Activity", "Aktivität"},
+		"btn_end":          {"End session", "Sitzung beenden"},
+		"btn_close":        {"Close", "Schließen"},
+		"retry_click": {"Several connection attempts failed. Click \"New code\".",
+			"Mehrere Verbindungsversuche sind fehlgeschlagen. Klicken Sie auf „Neuer Code“."},
+		"btn_new_code": {"New code", "Neuer Code"},
+		"tray_tip":     {"RemoteHelp – connected: %s", "RemoteHelp – verbunden: %s"},
 	}
 	for k, w := range want {
 		if got := T("en", k); got != w[0] {

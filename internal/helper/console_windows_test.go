@@ -7,6 +7,7 @@ import (
 	"io"
 	"regexp"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -280,4 +281,83 @@ func TestConsoleActivityRanInAutoMode(t *testing.T) {
 			t.Errorf("%s %s: output %q, want %q and no %q", tc.lang, tc.mode, got, tc.want, tc.not)
 		}
 	}
+}
+
+func TestConsoleActivityNewKinds(t *testing.T) {
+	ui, out := newTestConsole("de", "")
+	ui.Activity(ActReadFile, `C:\Users\a.txt`)
+	ui.Activity(ActListDir, `C:\Users`)
+	ui.Activity(ActWroteFile, "Einstellungen speichern")
+	ui.Activity(ActScreenshot, "")
+	ui.Activity(ActSystemInfo, "Geräte prüfen")
+	ui.Activity(ActScreenViewAsked, "")
+	got := out.String()
+	for _, want := range []string{
+		`Datei gelesen: C:\Users\a.txt` + "\n",
+		`Ordner angesehen: C:\Users` + "\n",
+		"Datei geändert: Einstellungen speichern\n",
+		"Bildschirmfoto aufgenommen\n",
+		"Systeminformationen gelesen: Geräte prüfen\n",
+		"Bitte um Bildschirmansicht\n",
+	} {
+		if !strings.Contains(got, want) {
+			t.Errorf("output %q lacks %q", got, want)
+		}
+	}
+}
+
+// TestConsoleAskAllowSupporterLeft: when the question is closed because the
+// supporter left (or the helper is closing), the helpee is told the session
+// is over instead of being left at the question.
+func TestConsoleAskAllowSupporterLeft(t *testing.T) {
+	pr, pw := io.Pipe() // nobody answers
+	defer pw.Close()
+	var out syncBuffer
+	ui := newConsoleUI("en", pr, &out)
+	ctx, cancel := context.WithCancel(context.Background())
+	done := make(chan bool, 1)
+	go func() { done <- ui.AskAllow(ctx, "Tom", proto.ModeSupervised) }()
+	cancel()
+	select {
+	case <-done:
+	case <-time.After(2 * time.Second):
+		t.Fatal("AskAllow did not return when ctx ended")
+	}
+	if got := out.String(); !strings.Contains(got, "Session ended.") {
+		t.Fatalf("output %q does not say the session ended", got)
+	}
+}
+
+// TestConsoleSupporterNameCut: the supporter's name is made printable and
+// cut to 80 characters in the question and the activity log.
+func TestConsoleSupporterNameCut(t *testing.T) {
+	name := "Tom\x1b[2J\u202e" + strings.Repeat("x", 200)
+	ui, out := newTestConsole("en", "y\n")
+	ui.AskAllow(context.Background(), name, proto.ModeSupervised)
+	ui.Activity(ActConnected, name)
+	got := out.String()
+	if strings.ContainsAny(got, "\x1b\u202e") {
+		t.Errorf("output has control characters: %q", got)
+	}
+	if strings.Contains(got, strings.Repeat("x", 78)) {
+		t.Errorf("name not cut to 80 characters: %q", got)
+	}
+}
+
+// syncBuffer is a bytes.Buffer safe for one writer and one reader.
+type syncBuffer struct {
+	mu sync.Mutex
+	b  bytes.Buffer
+}
+
+func (s *syncBuffer) Write(p []byte) (int, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.b.Write(p)
+}
+
+func (s *syncBuffer) String() string {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.b.String()
 }
