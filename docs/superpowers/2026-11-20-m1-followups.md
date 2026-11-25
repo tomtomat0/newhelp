@@ -5,16 +5,52 @@ Milestone 1 (core session) is complete: relay, encrypted channel, helper.exe, su
 ## Before M1 counts as done
 - [ ] Owner runs the manual two-PC smoke test in README.md ("Manual smoke test"), including a 70-line approval, typing `ja` at the Allow prompt, a 1 MiB output, and closing the helper window mid-command. Also check Claude Code's MCP tool-call timeout against the 2-minute Allow wait and long approvals.
 
+## Before M2 counts as done
+- [ ] Owner runs the README smoke test ("Manual smoke test", rewritten for M2: helper window, approval dialog, screen view, file tools, live feed with Stop, Require approval, End session, closing the window mid-command, audit.log). Also check Claude Code's MCP tool-call timeout against long approvals and `request_screen_view` waits.
+
 ## M2 (helper window, screen view, file tools)
-- Approval UI: replace MessageBox with a scrollable read-only dialog with delayed-enable buttons (M1 caps display at 40 lines × 100 chars). Escape remaining invisible characters (Mn variation selectors, U+2800, private use); account for display width.
+Items marked "M2:" were resolved in milestone 2; what M2 left open is under "M2 follow-ups" below.
+- ~~Approval UI: replace MessageBox with a scrollable read-only dialog with delayed-enable buttons.~~ M2: scrollable dialog, whole script, Approve after 2 s, Decline default. Still open: escape remaining invisible characters (Mn variation selectors, U+2800, private use); account for display width.
 - Approval proof: a separate approval channel the agent process cannot drive (M1's SHA-256 binds *which* script, not *who* approved; see README trust boundary).
 - Processes started by scripts die when the script ends (job kill-on-close); agent can't leave apps/Settings open for the helpee. Needs breakaway for deliberate launches.
-- Live command feed / stop control for the human in MCP mode (spec §7.5 Auto mode).
-- Helper: expired code says "That code didn't work" (onCode has no reason); English error text in German UI; invalid `--lang` English-only; AskAllow not cancellable (supporter leaving during the prompt is noticed only after the helpee answers); window close during AskAllow sends no `end`.
+- ~~Live command feed / stop control for the human in MCP mode (spec §7.5 Auto mode).~~ M2: live feed window with Stop current command, Require approval and End session.
+- Helper: expired code says "That code didn't work" (onCode has no reason); English error text in German UI; invalid `--lang` English-only. ~~AskAllow not cancellable; window close during AskAllow sends no `end`.~~ M2: Allow prompt is cancellable and closing the window during it ends the session.
 - Supporter: audit write errors ignored, no pre-send audit line, cancelled runs logged without outcome; `Manager.Get` forgets ended sessions inconsistently; `ConfigPath` can be relative; `End` with cancelled ctx drops the end frame.
-- MCP: `isUnknown` string-prefix contract → sentinel error; `end_session` should map ErrSessionEnded; output duplicated in text + structured content; test gaps (approve=true, helper drop, denied, wrong code, timeout forwarding).
+- MCP: ~~`isUnknown` string-prefix contract → sentinel error; `end_session` should map ErrSessionEnded~~ (M2: both done); output duplicated in text + structured content; test gaps (approve=true, helper drop, denied, wrong code, timeout forwarding).
 - Helper session: nil Exec/Classify/UI panics (guard or doc); busy/invalid runs reset the idle timer; helper never pings (only the relay does).
 - Supervised-mode product decisions: read-only commands can reach UNC paths with the helpee's credentials; `Test-Connection -Source/-Credential` authenticates to another host (deny `^Source$`); sensitive read-only data reaches the agent's model provider.
+
+## M2 follow-ups
+Built in milestone 2 and reviewed; each item is deliberately left open, with what it costs.
+
+### Helper
+- Console `AskAllow` (`--console`) leaves one pending read after a cancelled prompt: the helpee presses Enter once more.
+- Peak memory of a screenshot on three 4K monitors is about 200 MB (full-size capture before scaling): possible out-of-memory on a small PC.
+- The "Changed file" activity line is logged before the write finishes: it can show a write that then failed (errs toward disclosure).
+- Mapped network drive letters and links to UNC paths pass `checkPath`: a read-only file tool can reach a share the helpee mapped system-wide (an elevated token usually lacks user drive mappings).
+- `system_info`: gateway/DNS lists include IPv6; `uptime_hours` is misleading with Windows Fast Startup; the real-PowerShell test does not assert array types; `ActSystemInfo` is logged after the run.
+- `system_info`: the 4 s timeout per CIM query can drop sections on a slow PC; plan: 10 to 12 s per call and an overall budget of about 40 s (Stopwatch), Defender at min(8, remaining). Invariant LCID gives "" not null.
+- Audio endpoints come from `Win32_PnPEntity` (connected only), so disconnected endpoints are not listed; the agent can run `Get-PnpDevice` itself.
+- An M1 helper answers a cancel with "unknown message type" under the running ID; versions ship together, but gate on a capability if they stop doing so.
+- Approval proof the agent cannot drive (Decision 11), launching programs that outlive a script, and an app icon resource are not built.
+
+### Supporter
+- `end_session` on an already ended session returns a tool error (brief-mandated); a success text would be friendlier.
+- The "first 1500 of N chars" truncation note counts the header, so the numbers are slightly off.
+- A same-integrity process on the supporter PC can click Approve after the delay (as with MessageBox): the README trust boundary covers it.
+- The rename-based `write_file` drops ACLs and attributes and fails on a read-only target (documented in the README): the agent clears read-only through `run_powershell`.
+- `collapseBlanks` in the approval dialog ignores Unicode blanks (U+2003, U+3000, NBSP, U+3164, U+2800): they push content down through wrapping, not sideways.
+
+### winui (helper window)
+- `CreateWindowExW` failure in winui `add()` is not checked: a rare GDI failure gives a blank control.
+- The "connected" text still says "Close this window to end the session" although an End session button exists: reword to mention it.
+- A tiny work area can still push the End button below the window (`minActivity` floor).
+- The `error` i18n key is console-only and needs a comment.
+- Tests: `TestWindowPostRunsOnUIThread` order claim, and `TestFontsAndColors` is weak.
+
+### Docs
+- The README smoke test is untested on real hardware (UAC, German Windows, high DPI, several monitors) until the owner runs it.
+- No user guide for the activity window beyond the README paragraph; no screenshots.
 
 ## M3 (install + permanent access)
 - Classifier autoloads modules from user-writable PSModulePath while elevated → use a system-only PSModulePath for the classifier.

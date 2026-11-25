@@ -6,6 +6,7 @@ package e2e
 import (
 	"bytes"
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
@@ -156,11 +157,20 @@ type helperRun struct {
 
 func (r *rig) startHelper(exec helper.Executor) *helperRun {
 	r.t.Helper()
+	return r.startHelperWith(exec, nil)
+}
+
+// startHelperWith is startHelper with a chance to change the Deps first.
+func (r *rig) startHelperWith(exec helper.Executor, tweak func(*helper.Deps)) *helperRun {
+	r.t.Helper()
 	ctx, cancel := context.WithCancel(context.Background())
 	h := &helperRun{codes: make(chan string, 10), done: make(chan error, 1), stop: cancel}
 	d := helper.Deps{
 		Exec: exec, Classify: readOnly{}, UI: allowUI{}, Info: info,
 		After: func(time.Duration) <-chan time.Time { return time.After(10 * time.Millisecond) },
+	}
+	if tweak != nil {
+		tweak(&d)
 	}
 	go func() {
 		h.done <- helper.RunClient(ctx, r.helperURL, d, func(c string) { h.codes <- c })
@@ -195,6 +205,36 @@ func (r *rig) manager() *supporter.Manager {
 		}
 	})
 	return m
+}
+
+type auto struct{}
+
+func (auto) ChooseMode(context.Context) (proto.Mode, error) { return proto.ModeAuto, nil }
+func (auto) Approve(context.Context, supporter.Approval) (bool, error) {
+	return false, errors.New("Auto mode must not ask for approval")
+}
+
+func (r *rig) managerWith(a supporter.Approver) *supporter.Manager {
+	m := supporter.NewManager(&supporter.Client{RelayURL: r.URL, Token: r.token, Approver: a})
+	r.t.Cleanup(func() {
+		for _, s := range m.List() {
+			m.End(context.Background(), s.ID)
+		}
+	})
+	return m
+}
+
+// screenUI is an allowing UI whose screen view switch the helpee controls.
+type screenUI struct {
+	allowUI
+	on     atomic.Bool
+	answer bool
+}
+
+func (u *screenUI) ScreenViewOn() bool { return u.on.Load() }
+func (u *screenUI) AskScreenView(context.Context, string) bool {
+	u.on.Store(u.answer)
+	return u.answer
 }
 
 func ctx5(t *testing.T) context.Context {
@@ -532,5 +572,104 @@ func TestE2ESlowUploadIsNotDead(t *testing.T) {
 	}
 	if res, err := s.Run(ctx, "Get-Big", 0, ""); err != nil || len(res.Stdout) != 1<<20 {
 		t.Fatalf("second Run: %d bytes, %v", len(res.Stdout), err)
+	}
+}
+
+// TestE2EFileTools: the real file tools over the relay with encryption, in
+// Auto mode: write, read back, list.
+func TestE2EFileTools(t *testing.T) {
+	r := newRig(t)
+	h := r.startHelper(&echoExec{})
+	m := r.managerWith(auto{})
+	id, hello, err := m.Connect(ctx5(t), h.code(t))
+	if err != nil {
+		t.Fatalf("Connect: %v", err)
+	}
+	if hello.Mode != proto.ModeAuto {
+		t.Fatalf("mode = %v, want auto", hello.Mode)
+	}
+	s, _ := m.Get(id)
+
+	path := filepath.Join(t.TempDir(), "notes.txt")
+	const text = "Grüße vom Agenten\nzweite Zeile"
+	w, err := s.WriteFile(ctx5(t), path, []byte(text), "Notiz anlegen")
+	if err != nil {
+		t.Fatalf("WriteFile: %v", err)
+	}
+	if w.Bytes != int64(len(text)) {
+		t.Fatalf("written = %+v", w)
+	}
+	fd, err := s.ReadFile(ctx5(t), path, 0, 0, "")
+	if err != nil {
+		t.Fatalf("ReadFile: %v", err)
+	}
+	if string(fd.Data) != text || !fd.EOF || fd.Size != int64(len(text)) {
+		t.Fatalf("read = %+v", fd)
+	}
+	dl, err := s.ListDir(ctx5(t), filepath.Dir(path), "")
+	if err != nil {
+		t.Fatalf("ListDir: %v", err)
+	}
+	if len(dl.Entries) != 1 || dl.Entries[0].Name != "notes.txt" || dl.Entries[0].Dir || dl.Entries[0].Size != int64(len(text)) {
+		t.Fatalf("list = %+v", dl)
+	}
+}
+
+// TestE2EScreenshotFlow: with screen view off a screenshot is refused; after
+// the helpee allows the request it works.
+func TestE2EScreenshotFlow(t *testing.T) {
+	r := newRig(t)
+	ui := &screenUI{answer: true}
+	shot := proto.Image{MIME: "image/jpeg", Data: []byte{0xff, 0xd8, 0xff, 0xd9}, Width: 1568, Height: 882}
+	h := r.startHelperWith(&echoExec{}, func(d *helper.Deps) {
+		d.UI = ui
+		d.Capture = func(context.Context) (proto.Image, error) { return shot, nil }
+	})
+	m := r.manager()
+	id, _, err := m.Connect(ctx5(t), h.code(t))
+	if err != nil {
+		t.Fatalf("Connect: %v", err)
+	}
+	s, _ := m.Get(id)
+
+	if _, err := s.Screenshot(ctx5(t), ""); !errors.Is(err, supporter.ErrScreenViewOff) {
+		t.Fatalf("Screenshot with screen view off: err = %v, want ErrScreenViewOff", err)
+	}
+	on, err := s.AskScreenView(ctx5(t), "Ich sehe mir den Fehler an")
+	if err != nil || !on {
+		t.Fatalf("AskScreenView = %v, %v", on, err)
+	}
+	img, err := s.Screenshot(ctx5(t), "")
+	if err != nil {
+		t.Fatalf("Screenshot: %v", err)
+	}
+	if img.MIME != shot.MIME || !bytes.Equal(img.Data, shot.Data) || img.Width != shot.Width || img.Height != shot.Height {
+		t.Fatalf("image = %+v", img)
+	}
+	ui.on.Store(false) // the helpee switches it off again
+	if _, err := s.Screenshot(ctx5(t), ""); !errors.Is(err, supporter.ErrScreenViewOff) {
+		t.Fatalf("Screenshot after switching off: err = %v, want ErrScreenViewOff", err)
+	}
+}
+
+// TestE2ESystemInfo: the helper's system information JSON reaches the supporter unchanged.
+func TestE2ESystemInfo(t *testing.T) {
+	const info = `{"os":{"caption":"Windows 11"},"disks":[{"drive":"C:","free_gb":42}],"errors":[]}`
+	r := newRig(t)
+	h := r.startHelperWith(&echoExec{}, func(d *helper.Deps) {
+		d.SystemInfo = func(context.Context) (json.RawMessage, error) { return json.RawMessage(info), nil }
+	})
+	m := r.manager()
+	id, _, err := m.Connect(ctx5(t), h.code(t))
+	if err != nil {
+		t.Fatalf("Connect: %v", err)
+	}
+	s, _ := m.Get(id)
+	got, err := s.SystemInfo(ctx5(t), "")
+	if err != nil {
+		t.Fatalf("SystemInfo: %v", err)
+	}
+	if string(got) != info {
+		t.Fatalf("system info = %s", got)
 	}
 }

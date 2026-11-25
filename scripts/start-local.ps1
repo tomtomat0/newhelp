@@ -78,7 +78,8 @@ Write-Host $line
 Write-Host ' Helpee PC (same network):'
 Write-Host "   copy $helperExe"
 Write-Host '   to the helpee PC and run it. It connects to this relay automatically'
-Write-Host '   and shows an 8-digit code.'
+Write-Host '   and shows an 8-digit code in its window; click Allow there when the'
+Write-Host '   supporter connects.'
 Write-Host ''
 Write-Host ' Claude Code on this PC (once):'
 Write-Host "   claude mcp add --scope user remotehelp -- `"$supporterExe`" mcp"

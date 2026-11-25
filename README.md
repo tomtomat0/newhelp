@@ -5,7 +5,9 @@ AI-first remote support for Windows. A helpee runs `helper.exe` and reads an
 MCP) then runs PowerShell on the helpee's PC. Three programs:
 
 - `relay` pairs helper and supporter. It only forwards encrypted bytes.
-- `helper.exe` runs on the helpee's PC (needs administrator rights).
+- `helper.exe` runs on the helpee's PC (needs administrator rights). It is a
+  small window with the code, Allow/Deny buttons and a list of what the agent
+  does.
 - `supporter` is the MCP server for AI agents (`supporter mcp`) and a human
   shell (`supporter shell CODE`).
 
@@ -67,20 +69,31 @@ self-signed certificate does not avoid them.
    ```
 
 4. Ask the helpee to start `helper.exe` and read you the code, then tell
-   Claude: "connect to code 1234 5678" (tools: `connect`, `list_sessions`,
-   `run_powershell`, `end_session`). Without an agent: `supporter shell CODE`.
+   Claude: "connect to code 1234 5678" (tools: see "Agent tools" below).
+   Without an agent: `supporter shell CODE`.
 
 **Modes.** When a session starts, a dialog on your PC asks for the mode.
 *Supervised* (default, recommended): scripts the helper classifies as
 read-only run at once; anything that may change the PC needs your approval in
 a dialog showing the script and the reason (the default button is No).
 *Auto*: everything runs without asking you. In both modes the helpee must
-first allow the session in the helper window (by typing J or Y and pressing
-Enter), and can close the window to end the session at any time.
+first allow the session in the helper window (Allow/Erlauben button), and
+can end it at any time with End session or by closing the window.
 
-**Approvals.** Approval dialogs only appear on your PC. A long script is cut
-to 40 lines of at most 100 characters in the dialog, with a warning; decline
-unless you have read the whole script elsewhere. If a dialog cannot be shown,
+**Live feed.** While an agent is connected, `supporter mcp` shows a window
+with one line per thing the agent does, as it happens. Its buttons act on the
+session of the selected line (or the only open one): *Stop current command*
+cancels the running request and kills the script's process tree (the agent
+gets "stopped"); *Require approval (Supervised)* switches an Auto session to
+Supervised; *End session* disconnects. This is how you supervise an Auto
+session. Closing the window hides it until the next session connects.
+`supporter mcp --no-window` leaves it out.
+
+**Approvals.** Approval dialogs only appear on your PC. The dialog is a
+scrollable, read-only text with the whole script (or, for `write_file`, the
+destination first and a preview of the content). Invisible and look-alike
+characters are escaped. Approve is enabled after 2 seconds; Decline is the
+default, and Esc or closing the dialog declines. If a dialog cannot be shown,
 the change is declined.
 
 **Trust boundary.** The mode and approvals are human decisions only as long
@@ -90,8 +103,41 @@ dialogs itself or read the relay token in `supporter.json`, so do not give
 it that unattended. The approval hash binds which script runs, not who
 approved it.
 
-**Audit log.** Every run is recorded as one JSON line in
+**Audit log.** Every request (scripts, file tools, screenshots, system info,
+screen view requests, Stop, mode changes) is recorded as one JSON line in
 `%APPDATA%\RemoteHelp\audit.log` (next to `supporter.json`).
+
+## Agent tools
+
+The MCP server offers ten tools. Every tool except `connect` and
+`list_sessions` takes `session` (optional if only one is open) and `note`.
+
+- `connect`: connect with the helpee's 8-digit code; returns the helpee's
+  language (`lang`).
+- `list_sessions`: list open sessions.
+- `run_powershell`: run a Windows PowerShell 5.1 script as administrator;
+  Supervised mode asks the supporter first unless the script is read-only.
+- `read_file`: read a file (up to 1 MiB per call, `offset` for more); no
+  approval.
+- `list_dir`: list a folder (up to 2000 entries); no approval.
+- `write_file`: create or replace a file (up to 2 MiB, utf-8 or base64,
+  parent folder must exist); in Supervised mode always needs approval.
+- `screenshot`: JPEG of the whole screen (all monitors, longer side at most
+  1568 px); works only while the helpee has screen view on.
+- `system_info`: one JSON object about the PC (Windows, hardware, disks,
+  network, problem devices, Defender); no approval.
+- `request_screen_view`: ask the helpee to switch screen view on; waits for
+  their answer.
+- `end_session`: disconnect.
+
+**`note`.** Pass a short note in plain words, in the helpee's language
+(`connect` says which). The helpee's activity list shows it instead of
+technical details, so they know why you are doing something. It is
+user-facing text: no commands, no jargon.
+
+`write_file` replaces the file in one step (temp file, then rename): ACLs and
+attributes of an existing file are not kept, and a read-only target fails (use
+`run_powershell` to clear the attribute first).
 
 ## Helpee instructions
 
@@ -103,15 +149,21 @@ approved it.
    und dann auf **Trotzdem ausführen**.
 3. Bei der Frage „Möchten Sie zulassen, dass durch diese App Änderungen an
    Ihrem Gerät vorgenommen werden?" klicken Sie auf **Ja**.
-4. Im schwarzen Fenster erscheint ein 8-stelliger Code. Lesen Sie ihn der
+4. Im RemoteHelp-Fenster erscheint ein 8-stelliger Code. Lesen Sie ihn der
    Person vor, die Ihnen hilft.
 5. Im Fenster erscheint die Frage, ob Sie den Zugriff erlauben. Wenn Sie die
-   Person kennen, tippen Sie **J** und drücken Sie die **Eingabetaste**
-   (**N** und Eingabetaste lehnt ab).
-6. Zum Beenden schließen Sie einfach das Fenster.
+   Person kennen, klicken Sie auf **Erlauben** (**Ablehnen** lehnt ab). Oben
+   im Fenster steht dann „Verbunden“, und die Liste „Aktivität“ zeigt, was
+   die Person auf Ihrem PC tut.
+6. Die Person kann Ihren Bildschirm nur sehen, wenn Sie es erlauben: Fragt
+   sie, klicken Sie auf **Erlauben** oder **Ablehnen**. Mit dem Häkchen
+   **Bildschirmansicht erlauben** können Sie es jederzeit ein- und
+   ausschalten.
+7. Zum Beenden klicken Sie auf **Sitzung beenden** oder schließen Sie das
+   Fenster.
 
 Meldet das Fenster, dass mehrere Verbindungsversuche fehlgeschlagen sind,
-drücken Sie die Eingabetaste für einen neuen Code.
+klicken Sie auf **Neuer Code**.
 
 ### English
 
@@ -120,19 +172,23 @@ drücken Sie die Eingabetaste für einen neuen Code.
    click **More info** and then **Run anyway**.
 3. When asked "Do you want to allow this app to make changes to your device?"
    click **Yes**.
-4. An 8-digit code appears in the black window. Read it to the person who is
-   helping you.
-5. The window asks whether to allow access. If you know the person, type
-   **Y** and press **Enter** (**N** and Enter declines).
-6. To stop at any time, close the window.
+4. An 8-digit code appears in the RemoteHelp window. Read it to the person
+   who is helping you.
+5. The window asks whether to allow access. If you know the person, click
+   **Allow** (**Deny** declines). The top of the window then says
+   "Connected", and the "Activity" list shows what the person does on your PC.
+6. The person can see your screen only if you allow it: when they ask, click
+   **Allow** or **Deny**. The **Allow screen view** checkbox switches it on
+   and off at any time.
+7. To stop, click **End session** or close the window.
 
-If the window says that several connection attempts failed, press Enter for
-a new code.
+If the window says that several connection attempts failed, click
+**New code**.
 
 ## Manual smoke test
 
 Two Windows PCs: A (supporter, also runs the relay) and B (helpee, ideally a
-German Windows).
+German Windows). On A, Claude Code has the `remotehelp` MCP server.
 
 1. On A: `relay adduser --db accounts.json --name Tom`, then
    `relay serve --db accounts.json --listen :8080`. Allow port 8080 in the
@@ -140,27 +196,53 @@ German Windows).
 2. On A: `supporter init --relay ws://<A-ip>:8080 --token <token>` and
    `claude mcp add remotehelp -- supporter mcp`.
 3. Copy `helper.exe` to B and run `helper.exe --relay ws://<A-ip>:8080`.
-   Confirm the UAC prompt with Yes. The console shows an 8-digit code, in
-   German on a German Windows.
+   Confirm the UAC prompt with Yes. The helper window shows an 8-digit code,
+   in German on a German Windows.
 4. In Claude Code on A: connect with that code. Choose Supervised in the mode
-   dialog. On B, the Allow question appears (in German); type `ja` (not just
-   J) and press Enter. An empty Enter or another answer asks again.
-5. Ask Claude to run `Get-PnpDevice -Class AudioEndpoint`: it runs without an
-   approval dialog and returns the devices; B's console shows the activity.
+   dialog. On B, the window asks to allow access (German: **Erlauben** /
+   **Ablehnen**); neither button is the default, so Enter alone does
+   nothing. Click **Erlauben**: the banner turns green and says "Verbunden".
+   On A the activity window opens.
+5. Ask Claude to read `C:\Windows\win.ini` and to run
+   `Get-PnpDevice -Class AudioEndpoint`: both run without an approval
+   dialog; B's activity list shows each, with Claude's note.
 6. Ask Claude to run `Restart-Service Audiosrv`: an approval dialog appears on
-   A; approve it; the command succeeds.
+   A with the whole script in a scrollable text. Approve is disabled for
+   about 2 seconds; Esc declines. Approve it; the command succeeds.
 7. Ask Claude to run a change made of 70 short lines (for example 69
-   `Write-Output` lines and then `Restart-Service Audiosrv`): the approval
-   dialog shows 40 lines and says "Only part of the script is shown (40 of
-   70 lines)". Decline it.
-8. Ask Claude to run `'<' * 1MB`: the result arrives marked truncated, and
-   the next command still works.
-9. Repeat the step with a wrong code in `connect`: it fails with "Wrong
-   code", and B's console shows a new code.
-10. Close B's window during a running command (for example
-    `Start-Sleep 120`): Claude reports the session ended within a few
-    seconds.
-11. Check `%APPDATA%\RemoteHelp\audit.log` on A for the runs.
+   `Write-Output` lines and then `Restart-Service Audiosrv`): the dialog
+   shows all lines and scrolls. Decline it.
+8. Ask Claude for a screenshot: it is refused because screen view is off.
+   Ask Claude to request screen view: B shows a question (**Erlauben** /
+   **Ablehnen**); click **Erlauben**. The screenshot now works and shows B's
+   whole desktop. On B, clear the **Bildschirmansicht erlauben** checkbox:
+   the next screenshot is refused again.
+9. Ask Claude to write `C:\Users\Public\remotehelp-test.txt`: the approval
+   dialog on A shows the destination first, then a preview. Approve it, then
+   ask Claude to read the file back.
+10. Ask Claude to run `Start-Sleep 120`. In the activity window on A select
+    that line and click **Stop current command**: Claude gets "stopped" at
+    once and B's list shows the stop.
+11. End the session (**End session** in the activity window), connect again
+    with the new code, and choose Auto. Ask Claude to run a change (for example
+    `Restart-Service Audiosrv`): it runs without a dialog. Click **Require
+    approval (Supervised)** in the activity window; the same request now asks
+    for approval.
+12. On B, click **Sitzung beenden** (End session): Claude reports the session
+    ended within a few seconds. Connect again, start `Start-Sleep 120`, and
+    close B's window instead: Claude reports the session ended within a few
+    seconds, and the helper process is gone.
+13. Ask Claude to run `'<' * 1MB`: the result arrives marked truncated, and
+    the next command still works.
+14. Connect with a wrong code: it fails with "Wrong code", and B's window
+    shows a new code.
+15. Check `%APPDATA%\RemoteHelp\audit.log` on A: one line per request,
+    including the file tools, the screenshot (also the refused one), the
+    Stop and the switch to Supervised.
+
+Test without elevation: `helper.exe --no-admin` (screenshots then cannot see
+elevated windows). The M1 console interface is still available as
+`helper.exe --console` (no screen view there).
 
 Record the results in the PR description.
 
@@ -178,11 +260,25 @@ Record the results in the PR description.
 - "Read-only" means the helpee's PC is not changed. A read-only command can
   still read network paths (such as `\\server\share`) with the helpee's
   Windows credentials, and the server sees that access.
+- Screen view is off by default and only the helpee can switch it on: the
+  agent can ask (`request_screen_view`), the helpee answers in their window and
+  can clear the checkbox at any time. A screenshot is refused while it is
+  off. A screenshot shows everything on screen, including passwords on
+  display, and goes to the agent's model provider.
+- File tools take full local paths only (such as `C:\Users\Public\a.txt`).
+  Relative paths, UNC paths (`\\server\share`), device paths
+  (`\\?\...`), alternate data streams and reserved device names are
+  refused. A mapped drive letter, or a link that points to a network path, is
+  not recognised and can reach a share; the elevated helper usually does not
+  have the user's drive mappings. `write_file` needs approval in Supervised
+  mode.
+- *Stop current command* kills the script's whole process tree, not just
+  PowerShell.
 - Sessions end after 30 minutes without a command or 8 hours in total.
 - The relay pings both sides every 15 seconds; a session whose connection
   silently went away ends within about 25 seconds.
 
-Known limitations in milestone 1:
+Known limitations:
 
 - Processes started by a script are killed when the script ends, so scripts
   cannot start long-running background programs.
