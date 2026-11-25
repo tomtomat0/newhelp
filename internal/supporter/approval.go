@@ -3,6 +3,7 @@ package supporter
 import (
 	"fmt"
 	"path"
+	"sort"
 	"strings"
 	"unicode"
 	"unicode/utf8"
@@ -20,14 +21,21 @@ const (
 	maxApprovalBody = 256 << 10
 	// maxApprovalNote is how many characters of the agent's note are shown.
 	maxApprovalNote = 200
-	// pathLineLen is how many characters of a path the header shows per
-	// line; a longer path goes on over more lines, always in full.
+	// pathLineLen is how many characters a line of a path has at most in
+	// the terminal's header (label included); a longer path goes on over
+	// more lines, always in full.
 	pathLineLen = 100
-	// pathMore starts each further line of a path in the header. Nothing
-	// else in the header starts a line with it, and a path cannot start a
-	// line of its own (its line breaks are escaped), so a path cannot pass
-	// for a Destination line.
-	pathMore = "  ↳ "
+	// headerMore starts each further line of a wrapped header field. No
+	// value can start a line of its own (its line breaks are escaped), so a
+	// path cannot pass for a Destination line or any other field.
+	headerMore = "  ↳ "
+
+	// A run of at least minBlankRun spaces and tabs inside a line of a body,
+	// or indentation wider than maxIndent columns (a tab counts as 8), is
+	// shown as a marker like "[3000 spaces]", so it cannot push the rest of
+	// the line out of view.
+	minBlankRun = 8
+	maxIndent   = 32
 )
 
 // Approval is a change the human supporter is asked to approve.
@@ -38,17 +46,17 @@ type Approval struct {
 	// Path is the file a write goes to, exactly as the agent gave it; ""
 	// for a run.
 	Path string
-	// Body is the script, or for a write the path, size and content (see
+	// Body is the script, or for a write the size and content (see
 	// writeApprovalBody).
 	Body string
 	// Reason is why the helper asks; Note is the agent's note for the helpee.
 	Reason, Note string
 }
 
-// writeApprovalBody is the Body of a write approval: the path and size, then
-// the content if it is UTF-8 text.
-func writeApprovalBody(p string, data []byte) string {
-	body := fmt.Sprintf("Path: %s\nSize: %d bytes\n\n", p, len(data))
+// writeApprovalBody is the Body of a write approval: the size, then the
+// content if it is UTF-8 text. The path is in the header.
+func writeApprovalBody(data []byte) string {
+	body := fmt.Sprintf("Size: %d bytes\n\n", len(data))
 	if !utf8.Valid(data) {
 		return body + "(binary data, not shown)"
 	}
@@ -57,16 +65,17 @@ func writeApprovalBody(p string, data []byte) string {
 
 // approvalText is what the supporter reads before approving a change (on
 // the terminal; the Windows dialog shows the same parts in its own fields):
-// the header (see approvalHeader), then the body, which is shown whole up to
-// maxApprovalBody bytes and otherwise cut with a warning to decline unless it
-// has been reviewed in full.
+// the header (see approvalHeader), then the body under its title (see
+// approvalTitle), which is shown whole up to maxApprovalBody bytes and
+// otherwise cut with a warning to decline unless it has been reviewed in
+// full.
 func approvalText(a Approval) string {
-	noun, label := approvalNoun(a)
+	noun, _ := approvalNoun(a)
 	shown, warning := approvalBody(a.Body, noun)
 	if warning != "" {
 		warning += "\n\n"
 	}
-	return fmt.Sprintf("%s\n\n%s%s:\n%s\n\nAllow this change?", approvalHeader(a), warning, label, shown)
+	return fmt.Sprintf("%s\n\n%s%s\n%s\n\nAllow this change?", approvalHeader(a), warning, approvalTitle(a), shown)
 }
 
 // approvalNoun names an approval's body: "script" or "file", and the same
@@ -78,29 +87,116 @@ func approvalNoun(a Approval) (noun, label string) {
 	return "script", "Script"
 }
 
-// approvalHeader says who asks for what: the computer, session, action,
-// reason, the file a write goes to (in full, and where it ends up once "."
-// and ".." are resolved, if that differs) and the agent's note. Everything
-// comes from the agent or the helper side, so anything that could make the
-// text look different from what is approved (control characters, bidi and
-// zero-width characters) is shown as a visible escape, and only the header
-// itself starts lines: line breaks in the computer, reason, path and note
-// are escaped or removed, and each further line of a long path starts with
-// pathMore.
-func approvalHeader(a Approval) string {
-	var b strings.Builder
-	fmt.Fprintf(&b, "The AI agent wants to %s on %s (session %s).\n\nReason: %s",
-		oneLine(a.Action), oneLine(a.Computer), oneLine(a.SessionID), oneLine(a.Reason))
+// approvalTitle is the line above the body: its label with how many lines
+// and bytes the whole body has, as "Script (72 lines, 6.3 KB):".
+func approvalTitle(a Approval) string {
+	_, label := approvalNoun(a)
+	lines := strings.Count(a.Body, "\n") + 1
+	unit := "lines"
+	if lines == 1 {
+		unit = "line"
+	}
+	return fmt.Sprintf("%s (%d %s, %s):", label, lines, unit, formatSize(len(a.Body)))
+}
+
+// formatSize is n bytes for people: "512 bytes", "6.3 KB", "1.5 MB"
+// (1 KB = 1024 bytes).
+func formatSize(n int) string {
+	switch {
+	case n < 1<<10:
+		return fmt.Sprintf("%d bytes", n)
+	case n < 1<<20:
+		return fmt.Sprintf("%.1f KB", float64(n)/(1<<10))
+	}
+	return fmt.Sprintf("%.1f MB", float64(n)/(1<<20))
+}
+
+// headerField is one labelled line of an approval's header, before it is
+// wrapped. path marks a path, which the terminal header wraps; other fields
+// stay on one line there.
+type headerField struct {
+	label, value string
+	path         bool
+}
+
+// approvalFields are the parts of a's header, in groups: who asks for what,
+// the reason, the file a write goes to and the agent's note. A write whose
+// path ends up elsewhere once "." and ".." are resolved shows first that
+// Destination and then the path as the agent sent it; otherwise just the
+// Path. Everything comes from the agent or the helper side, so anything that
+// could make the text look different from what is approved (control
+// characters, bidi and zero-width characters) is a visible escape, and no
+// value can start a line of its own: line breaks are escaped (the note's
+// are removed).
+func approvalFields(a Approval) [][]headerField {
+	groups := [][]headerField{
+		{{value: fmt.Sprintf("The AI agent wants to %s on %s (session %s).",
+			oneLine(a.Action), oneLine(a.Computer), oneLine(a.SessionID))}},
+		{{label: "Reason: ", value: oneLine(a.Reason)}},
+	}
 	if a.Path != "" {
-		b.WriteString("\n\nPath: " + approvalPath(a.Path))
 		if dest := cleanPath(a.Path); dest != a.Path {
-			b.WriteString("\nDestination: " + approvalPath(dest))
+			groups = append(groups, []headerField{
+				{label: "Destination: ", value: pathText(dest), path: true},
+				{label: "As sent: ", value: pathText(a.Path), path: true},
+			})
+		} else {
+			groups = append(groups, []headerField{{label: "Path: ", value: pathText(a.Path), path: true}})
 		}
 	}
 	if n := approvalNote(a.Note); n != "" {
-		b.WriteString("\n\nAgent's note: " + n)
+		groups = append(groups, []headerField{{label: "Agent's note: ", value: n}})
 	}
-	return b.String()
+	return groups
+}
+
+// approvalHeader is the header as the terminal shows it: the groups of
+// approvalFields with a blank line between them, and paths wrapped into
+// lines of at most pathLineLen characters (see wrapField).
+func approvalHeader(a Approval) string {
+	fits := func(s string) bool { return utf8.RuneCountInString(s) <= pathLineLen }
+	var groups []string
+	for _, g := range approvalFields(a) {
+		var lines []string
+		for _, f := range g {
+			if f.path {
+				lines = append(lines, wrapField(f, fits)...)
+			} else {
+				lines = append(lines, f.label+f.value)
+			}
+		}
+		groups = append(groups, strings.Join(lines, "\n"))
+	}
+	return strings.Join(groups, "\n\n")
+}
+
+// wrapField breaks the field's label and value into lines for which fits is
+// true, never cutting anything off: a line is broken preferably after a
+// backslash or a space in its second half, and each further line starts
+// with headerMore. A line holds at least one character even if it does not
+// fit. fits must be true for every prefix of a string it is true for.
+func wrapField(f headerField, fits func(string) bool) []string {
+	var lines []string
+	prefix := f.label
+	r := []rune(f.value)
+	for len(r) > 0 && !fits(prefix+string(r)) {
+		// n is how many characters fit after prefix (r as a whole does not).
+		n := max(sort.Search(len(r), func(i int) bool { return !fits(prefix + string(r[:i+1])) }), 1)
+		cut := n
+		for i := n; i > n/2; i-- {
+			if r[i-1] == '\\' || r[i-1] == ' ' {
+				cut = i
+				break
+			}
+		}
+		lines = append(lines, prefix+string(r[:cut]))
+		r = r[cut:]
+		prefix = headerMore
+	}
+	if len(r) > 0 || len(lines) == 0 {
+		lines = append(lines, prefix+string(r))
+	}
+	return lines
 }
 
 // oneLine is s escaped like visible, with line breaks and tabs escaped too.
@@ -120,27 +216,10 @@ func cleanPath(p string) string {
 	return s[:2] + strings.ReplaceAll(path.Clean(s[2:]), "/", `\`)
 }
 
-// approvalPath shows p in full, never cut: escaped (line breaks and tabs
-// too, so it stays one path) and broken into lines of at most pathLineLen
-// characters, preferably after a backslash; each further line starts with
-// pathMore.
-func approvalPath(p string) string {
-	p = strings.NewReplacer("\r", `\x0d`, "\n", `\x0a`, "\t", `\x09`).Replace(p)
-	r := []rune(visible(p))
-	var lines []string
-	for len(r) > pathLineLen {
-		cut := pathLineLen
-		for i := pathLineLen; i > pathLineLen/2; i-- {
-			if r[i-1] == '\\' {
-				cut = i
-				break
-			}
-		}
-		lines = append(lines, string(r[:cut]))
-		r = r[cut:]
-	}
-	lines = append(lines, string(r))
-	return strings.Join(lines, "\n"+pathMore)
+// pathText is p in full, never cut, escaped (line breaks and tabs too, so it
+// stays one path).
+func pathText(p string) string {
+	return visible(strings.NewReplacer("\r", `\x0d`, "\n", `\x0a`, "\t", `\x09`).Replace(p))
 }
 
 // approvalNote is the agent's note on one line, escaped and cut to
@@ -153,26 +232,80 @@ func approvalNote(note string) string {
 	return n
 }
 
-// approvalBody returns body as an approval shows it, escaped (see visible),
-// and a warning ("" if none); noun names the body ("script" or "file"). A
-// body of up to maxApprovalBody bytes is shown whole, however many and
-// however long its lines; a longer one is cut there (at a character
-// boundary), marked, and the warning says how much is shown and to decline
-// unless the supporter has reviewed it in full.
+// approvalBody returns body as an approval shows it, escaped (see visible)
+// with long runs of spaces and tabs collapsed (see collapseBlanks), and a
+// warning ("" if none); noun names the body ("script" or "file"). A body of
+// up to maxApprovalBody bytes is shown whole, however many and however long
+// its lines; a longer one is cut there (at a character boundary), marked,
+// and the warning says how much is shown and to decline unless the
+// supporter has reviewed it in full.
 func approvalBody(body, noun string) (shown, warning string) {
 	if len(body) <= maxApprovalBody {
-		return visible(body), ""
+		return collapseBlanks(visible(body)), ""
 	}
 	n := maxApprovalBody
 	for n > 0 && !utf8.RuneStart(body[n]) {
 		n--
 	}
-	if body[n-1] == '\r' { // don't show half of a CRLF as \r
+	if n > 0 && body[n-1] == '\r' { // don't show half of a CRLF as \r
 		n--
 	}
-	return visible(body[:n]) + "\n… (truncated)",
+	return collapseBlanks(visible(body[:n])) + "\n… (truncated)",
 		fmt.Sprintf("Only the first %d KiB (%d of %d bytes) of the %s are shown. Decline unless you have reviewed the full %s.",
 			maxApprovalBody>>10, n, len(body), noun, noun)
+}
+
+// collapseBlanks replaces each run of at least minBlankRun spaces and tabs
+// within a line of s, and indentation wider than maxIndent columns, with a
+// marker saying what it was ("[3000 spaces]", "[12 tabs]", "[9 spaces and
+// tabs]"), so text after it cannot be pushed out of view. Shorter runs and
+// indentation stay as they are.
+func collapseBlanks(s string) string {
+	if !strings.Contains(s, "        ") && !strings.Contains(s, "\t") {
+		return s // the common case: nothing to collapse
+	}
+	var b strings.Builder
+	b.Grow(len(s))
+	lineStart := true
+	for i := 0; i < len(s); {
+		c := s[i]
+		if c != ' ' && c != '\t' {
+			b.WriteByte(c)
+			lineStart = c == '\n'
+			i++
+			continue
+		}
+		j, spaces, tabs := i, 0, 0
+		for ; j < len(s) && (s[j] == ' ' || s[j] == '\t'); j++ {
+			if s[j] == ' ' {
+				spaces++
+			} else {
+				tabs++
+			}
+		}
+		keep := spaces+tabs < minBlankRun
+		if lineStart {
+			keep = spaces+8*tabs <= maxIndent
+		}
+		if keep {
+			b.WriteString(s[i:j])
+		} else {
+			b.WriteString(blankMarker(spaces, tabs))
+		}
+		lineStart = false
+		i = j
+	}
+	return b.String()
+}
+
+func blankMarker(spaces, tabs int) string {
+	switch {
+	case tabs == 0:
+		return fmt.Sprintf("[%d spaces]", spaces)
+	case spaces == 0:
+		return fmt.Sprintf("[%d tabs]", tabs)
+	}
+	return fmt.Sprintf("[%d spaces and tabs]", spaces+tabs)
 }
 
 // visible escapes control and format characters (except newline and tab) and

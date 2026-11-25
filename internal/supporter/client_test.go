@@ -767,7 +767,7 @@ func TestApprovalTextFullBody(t *testing.T) {
 	lines[5] = "Get-Date \u202eetad-teG\x1b[2K"
 	text := approvalText(runApproval(strings.Join(lines, "\n"), "r"))
 	lines[5] = `Get-Date \u202eetad-teG\x1b[2K`
-	if !strings.Contains(text, "Script:\n"+strings.Join(lines, "\n")+"\n\nAllow this change?") {
+	if !strings.Contains(text, "Script (70 lines, 1.4 KB):\n"+strings.Join(lines, "\n")+"\n\nAllow this change?") {
 		t.Errorf("approval text does not show all 70 lines in full:\n%s", text)
 	}
 	if strings.ContainsAny(text, "\u202e\x1b") {
@@ -780,12 +780,86 @@ func TestApprovalTextFullBody(t *testing.T) {
 	}
 }
 
+// TestApprovalTextCollapsesLongBlanks: a long run of spaces or tabs cannot
+// push the rest of a line out of view: it is shown as a marker.
+func TestApprovalTextCollapsesLongBlanks(t *testing.T) {
+	script := `Write-Output "ok"` + strings.Repeat(" ", 3000) + `; Remove-Item C:\ -Recurse -Force`
+	text := approvalText(runApproval(script, "r"))
+	if !strings.Contains(text, `Write-Output "ok"[3000 spaces]; Remove-Item C:\ -Recurse -Force`) || strings.Contains(text, "        ") {
+		t.Errorf("3000 spaces not collapsed:\n%s", text)
+	}
+	if !strings.Contains(text, "Script (1 line, 3.0 KB):\n") {
+		t.Errorf("title of a 3050-byte, one-line script:\n%s", text)
+	}
+	for in, want := range map[string]string{
+		"a\t\t\t\t\t\t\t\tb":          "a[8 tabs]b",
+		"a \t \t \t \t b":             "a[9 spaces and tabs]b",
+		"a       b":                   "a       b", // 7 spaces stay
+		"x = 1;       # seven\ny":     "x = 1;       # seven\ny",
+		"        indented":            "        indented", // indentation up to 32 columns stays
+		"\t\t\t\tindented":            "\t\t\t\tindented",
+		strings.Repeat(" ", 32) + "x": strings.Repeat(" ", 32) + "x",
+		strings.Repeat(" ", 33) + "x": "[33 spaces]x",
+		"\t\t\t\t\tx":                 "[5 tabs]x",
+		"a\n" + strings.Repeat(" ", 40) + "b\nc        d": "a\n[40 spaces]b\nc[8 spaces]d",
+		"ok": "ok",
+	} {
+		if got := collapseBlanks(in); got != want {
+			t.Errorf("collapseBlanks(%q) = %q, want %q", in, got, want)
+		}
+	}
+}
+
+func TestApprovalTitle(t *testing.T) {
+	for _, tc := range []struct {
+		a    Approval
+		want string
+	}{
+		{runApproval("Get-Date", "r"), "Script (1 line, 8 bytes):"},
+		{runApproval("a\r\nb\nc", "r"), "Script (3 lines, 6 bytes):"},
+		{runApproval(strings.Repeat("x", 1023), "r"), "Script (1 line, 1023 bytes):"},
+		{runApproval(strings.Repeat("x\n", 3226), "r"), "Script (3227 lines, 6.3 KB):"},
+		{Approval{Action: ActionWrite, Body: strings.Repeat("x", 3<<20)}, "File (1 line, 3.0 MB):"},
+	} {
+		if got := approvalTitle(tc.a); got != tc.want {
+			t.Errorf("approvalTitle = %q, want %q", got, tc.want)
+		}
+	}
+}
+
+// TestWrapField: a field is broken where fits says, preferably after a
+// backslash or space, never losing a character, and each further line
+// starts with the marker.
+func TestWrapField(t *testing.T) {
+	fits := func(n int) func(string) bool {
+		return func(s string) bool { return utf8.RuneCountInString(s) <= n }
+	}
+	got := wrapField(headerField{label: "Path: ", value: `C:\abc\defghij\klm`}, fits(13))
+	want := []string{`Path: C:\abc\`, `  ↳ defghij\`, `  ↳ klm`}
+	if strings.Join(got, "|") != strings.Join(want, "|") {
+		t.Errorf("wrapField = %q, want %q", got, want)
+	}
+	// No break character in the second half: cut where it stops fitting.
+	got = wrapField(headerField{label: "Reason: ", value: "abcdefghijkl"}, fits(12))
+	if want := []string{"Reason: abcd", "  ↳ efghijkl"}; strings.Join(got, "|") != strings.Join(want, "|") {
+		t.Errorf("wrapField = %q, want %q", got, want)
+	}
+	// Nothing fits: one character a line, still all of it.
+	got = wrapField(headerField{label: "Note: ", value: "xyz"}, fits(2))
+	if strings.Join(got, "") != "Note: x  ↳ y  ↳ z" {
+		t.Errorf("wrapField with no room = %q", got)
+	}
+	if got := wrapField(headerField{label: "Path: ", value: ""}, fits(2)); len(got) != 1 || got[0] != "Path: " {
+		t.Errorf("wrapField of an empty value = %q", got)
+	}
+}
+
 // TestApprovalTextBodyCap: a body over 256 KiB is cut there, with a warning
 // above it saying how much is shown.
 func TestApprovalTextBodyCap(t *testing.T) {
 	long := strings.Repeat(strings.Repeat("x", 1023)+"\n", 300) + "TAIL" // 307204 bytes
 	text := approvalText(runApproval(long, "r"))
-	want := "Only the first 256 KiB (262144 of 307204 bytes) of the script are shown. Decline unless you have reviewed the full script.\n\nScript:\n"
+	want := "Only the first 256 KiB (262144 of 307204 bytes) of the script are shown. Decline unless you have reviewed the full script.\n\nScript (301 lines, 300.0 KB):\n"
 	if !strings.Contains(text, want) {
 		t.Errorf("long script approval lacks %q", want)
 	}
@@ -1047,9 +1121,9 @@ func runApproval(script, reason string) Approval {
 
 func TestApprovalTextHeader(t *testing.T) {
 	text := approvalText(Approval{SessionID: "s2", Computer: "OMA-PC", Action: ActionWrite,
-		Body: "Path: C:\\x.txt\nSize: 2 bytes\n\nhi", Reason: "writes a file", Note: "Drucker  \n reparieren"})
+		Body: "Size: 2 bytes\n\nhi", Reason: "writes a file", Note: "Drucker  \n reparieren"})
 	for _, want := range []string{"write a file on OMA-PC (session s2)", "Reason: writes a file",
-		"Agent's note: Drucker reparieren", "Path: C:\\x.txt\nSize: 2 bytes\n\nhi"} {
+		"Agent's note: Drucker reparieren", "File (3 lines, 17 bytes):\nSize: 2 bytes\n\nhi"} {
 		if !strings.Contains(text, want) {
 			t.Errorf("approval text lacks %q:\n%s", want, text)
 		}
@@ -1062,7 +1136,7 @@ func TestApprovalTextHeader(t *testing.T) {
 		t.Errorf("a long note is not cut:\n%s", long)
 	}
 	file := approvalText(Approval{SessionID: "s1", Computer: "OMA-PC", Action: ActionWrite, Body: strings.Repeat("y\n", 200<<10), Reason: "writes a file"})
-	if !strings.Contains(file, "of the file are shown") || !strings.Contains(file, "reviewed the full file.\n\nFile:\n") {
+	if !strings.Contains(file, "of the file are shown") || !strings.Contains(file, "reviewed the full file.\n\nFile (204801 lines, 400.0 KB):\n") {
 		t.Errorf("a cut file preview does not say so")
 	}
 
@@ -1114,7 +1188,7 @@ func TestWriteFileApprovalFlow(t *testing.T) {
 	if c.Action != "write a file" || c.Reason != "writes a file" || c.Note != "Hosts-Datei" || c.Computer != "OMA-PC" || c.SessionID != s.id {
 		t.Fatalf("Approve(%+v)", c)
 	}
-	if want := "Path: " + path + "\nSize: 12 bytes\n\n127.0.0.1 ü"; c.Body != want {
+	if want := "Size: 12 bytes\n\n127.0.0.1 ü"; c.Body != want {
 		t.Fatalf("approval body = %q, want %q", c.Body, want)
 	}
 
@@ -1125,7 +1199,7 @@ func TestWriteFileApprovalFlow(t *testing.T) {
 	if _, err := s.WriteFile(ctx5(t), path, []byte{0xff, 0xfe, 0x00}, ""); !errors.Is(err, ErrApprovalDeclined) {
 		t.Fatalf("binary WriteFile error = %v, want ErrApprovalDeclined", err)
 	}
-	if c := a.Calls()[1]; c.Body != "Path: "+path+"\nSize: 3 bytes\n\n(binary data, not shown)" {
+	if c := a.Calls()[1]; c.Body != "Size: 3 bytes\n\n(binary data, not shown)" {
 		t.Fatalf("binary approval body = %q", c.Body)
 	}
 }
@@ -1297,26 +1371,40 @@ func TestApprovalShowsWholePath(t *testing.T) {
 		strings.Repeat(`..\`, 9) + `ProgramData\Microsoft\Windows\Start Menu\Programs\StartUp\x.bat`
 	dest := `C:\ProgramData\Microsoft\Windows\Start Menu\Programs\StartUp\x.bat`
 	text := approvalText(Approval{SessionID: "s1", Computer: "OMA-PC", Action: ActionWrite, Path: raw,
-		Body: writeApprovalBody(raw, []byte("echo hi")), Reason: "writes a file"})
-	header, _, _ := strings.Cut(text, "\nFile:\n")
+		Body: writeApprovalBody([]byte("echo hi")), Reason: "writes a file"})
+	header, body, _ := strings.Cut(text, "\nFile (3 lines, 22 bytes):\n")
 	if header != approvalHeader(Approval{SessionID: "s1", Computer: "OMA-PC", Action: ActionWrite, Path: raw, Reason: "writes a file"})+"\n" {
 		t.Errorf("approvalText's header differs from approvalHeader:\n%s", header)
 	}
+	if !strings.HasPrefix(body, "Size: 7 bytes\n\necho hi\n") {
+		t.Errorf("write body %q, want the size and the content (the path is in the header)", body)
+	}
 	joined := strings.ReplaceAll(header, "\n  ↳ ", "")
-	if !strings.Contains(joined, "Path: "+raw+"\n") || !strings.Contains(joined, "Destination: "+dest+"\n") {
-		t.Fatalf("header does not show the full path and the destination:\n%s", header)
+	if !strings.Contains(joined, "\n\nDestination: "+dest+"\nAs sent: "+raw+"\n") {
+		t.Fatalf("header does not show the destination, then the full path as sent:\n%s", header)
 	}
 	for _, l := range strings.Split(header, "\n") {
-		if n := utf8.RuneCountInString(l); n > 115 {
+		if n := utf8.RuneCountInString(l); n > pathLineLen {
 			t.Errorf("header line of %d characters: %q", n, l)
 		}
 	}
 
+	// However long the path, the destination comes right after the action
+	// and the reason.
+	huge := `C:\Users\Public\` + strings.Repeat(`Ordner-mit-einem-sehr-langen-Namen\`, 30) + strings.Repeat(`..\`, 32) + `Windows\System32\drivers\etc\hosts`
+	if len(huge) <= 1000 || cleanPath(huge) != `C:\Windows\System32\drivers\etc\hosts` {
+		t.Fatalf("bad test path %d %q", len(huge), cleanPath(huge))
+	}
+	lines := strings.Split(strings.ReplaceAll(approvalHeader(Approval{SessionID: "s1", Computer: "OMA-PC", Action: ActionWrite, Path: huge, Reason: "writes a file"}), "\n\n", "\n"), "\n")
+	if lines[2] != `Destination: C:\Windows\System32\drivers\etc\hosts` || !strings.HasPrefix(lines[3], "As sent: ") {
+		t.Errorf("destination not among the first 3 header lines: %q", lines[:4])
+	}
+
 	// A path cannot make a line of its own that looks like a Destination
 	// line: every further line of a path starts with the marker.
-	fake := `C:\` + strings.Repeat("a", 96) + `\Destination: C:\safe.txt`
+	fake := `C:\` + strings.Repeat("a", 90) + `\Destination: C:\safe.txt`
 	header = approvalHeader(Approval{SessionID: "s1", Computer: "OMA-PC", Action: ActionWrite, Path: fake, Reason: "writes a file"})
-	if !strings.Contains(header, "Path: C:\\"+strings.Repeat("a", 96)+"\\\n  ↳ Destination: C:\\safe.txt") || strings.Contains(header, "\nDestination") {
+	if !strings.Contains(header, "Path: C:\\"+strings.Repeat("a", 90)+"\\\n  ↳ Destination: C:\\safe.txt") || strings.Contains(header, "\nDestination") {
 		t.Errorf("a path imitates a Destination line:\n%s", header)
 	}
 

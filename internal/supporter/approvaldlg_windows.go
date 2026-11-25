@@ -26,6 +26,10 @@ const (
 	// dlgScrollH room for a scroll bar and the box's edges.
 	dlgLineH   = 17
 	dlgScrollH = 26
+	// dlgHeaderPad is how much narrower than the header box its lines are
+	// wrapped: the vertical scroll bar, the edges and the margins, and some
+	// room to spare.
+	dlgHeaderPad = 40
 	// dlgMinBody is the least height the body gets.
 	dlgMinBody = 120
 )
@@ -33,10 +37,16 @@ const (
 // approvalDialog is the window that asks the supporter to approve a change:
 // the header in a small read-only text box, the body (script or file) in a
 // large one, both scrollable, and Decline (the default) and Approve.
+//
+// The header box does not wrap lines itself: a line it wrapped would start
+// without a marker, and a path could then make a line that reads like a
+// Destination line. Instead layout wraps each field to the box's measured
+// width with wrapField, so every further line of a field starts with
+// headerMore and nothing is out of view to the right.
 type approvalDialog struct {
 	w *winui.Window
-	// headerLines is how many lines the header has.
-	headerLines                  int
+	// fields are the header's fields, unwrapped.
+	fields                       []headerField
 	header, title, warning, body *winui.Control
 	question, decline, approve   *winui.Control
 	answer                       chan bool // buffered; gets the first answer
@@ -135,20 +145,25 @@ func newApprovalDialog(a Approval, hidden bool) (*approvalDialog, error) {
 	}
 	d.w = w
 
-	noun, label := approvalNoun(a)
+	noun, _ := approvalNoun(a)
 	shown, warning := approvalBody(a.Body, noun)
-	header := dialogHeader(a)
-	d.headerLines = strings.Count(header, "\n") + 1
+	for _, g := range approvalFields(a) {
+		d.fields = append(d.fields, g...)
+	}
 
 	// Controls are made in Tab order: Decline before Approve.
+	// The header box does not wrap by itself: layout wraps its fields to
+	// its width, marking each further line (see the approvalDialog type).
 	d.header = w.TextBox(0, 0, 0, 0, true, true)
-	d.header.SetText(header)
-	d.title = w.Label(0, 0, 0, 0, label+":")
+	d.title = w.Label(0, 0, 0, 0, approvalTitle(a))
 	d.title.SetFont(9, true)
 	d.warning = w.Label(0, 0, 0, 0, warning)
 	d.warning.SetFont(9, true)
 	d.warning.Show(warning != "")
-	d.body = w.TextBox(0, 0, 0, 0, true, true)
+	// The body box wraps long lines, so nothing is out of view to the
+	// right; long runs of blanks are already collapsed (see approvalBody).
+	d.body = w.WrapTextBox(0, 0, 0, 0, true)
+	d.body.SetFontFace("Consolas", 10, false)
 	d.body.SetText(shown)
 	d.question = w.Label(0, 0, 0, 0, "Allow this change?")
 	d.question.SetFont(10, true)
@@ -161,16 +176,23 @@ func newApprovalDialog(a Approval, hidden bool) (*approvalDialog, error) {
 	return d, nil
 }
 
-// dialogHeader is a's header without the blank lines between its parts:
-// each part is labelled and on lines of its own, and the header box has
-// little room.
-func dialogHeader(a Approval) string {
-	return strings.ReplaceAll(approvalHeader(a), "\n\n", "\n")
+// headerLines wraps the header's fields into lines that fit in width DIPs
+// in the header box's font, without blank lines between them: each field
+// is labelled, and the box has little room. Each further line of a field
+// starts with headerMore (see wrapField).
+func (d *approvalDialog) headerLines(width int) []string {
+	fits := func(s string) bool { return d.header.TextWidth(s) <= width }
+	var lines []string
+	for _, f := range d.fields {
+		lines = append(lines, wrapField(f, fits)...)
+	}
+	return lines
 }
 
 // layout places the controls in the client area: the header as high as its
-// lines need (at most two fifths of the window; it scrolls), the body below it taking the
-// rest, the question and the buttons at the bottom (UI thread).
+// lines need (at most two fifths of the window; it scrolls), the body below
+// it taking the rest, the question and the buttons at the bottom (UI
+// thread).
 func (d *approvalDialog) layout() {
 	if d.approve == nil {
 		return // still being made
@@ -179,13 +201,21 @@ func (d *approvalDialog) layout() {
 	inner := cx - 2*dlgMargin
 	buttonsY := cy - dlgMargin - dlgButtonH
 
+	// The header's lines are wrapped to the box's width less its scroll
+	// bar, edges and margins, with some room to spare.
+	lines := d.headerLines(inner - dlgHeaderPad)
+	if text := strings.Join(lines, "\n"); text != d.header.Text() {
+		d.header.SetText(text)
+	}
 	y := dlgMargin
-	headerH := min(d.headerLines*dlgLineH+dlgScrollH, max(cy*2/5, 3*dlgLineH+dlgScrollH))
+	headerH := min(len(lines)*dlgLineH+dlgScrollH, max(cy*2/5, 3*dlgLineH+dlgScrollH))
 	d.header.Move(dlgMargin, y, inner, headerH)
 	y += headerH + 10
 	d.title.Move(dlgMargin, y, inner, 20)
 	y += 20
 	if d.warning.Visible() {
+		// The first Move sets the width TextHeight wraps the text at; the
+		// second gives the label the height that needs.
 		d.warning.Move(dlgMargin, y, inner, 20)
 		d.warning.Move(dlgMargin, y, inner, max(d.warning.TextHeight(), 20))
 		_, _, _, h := d.warning.Rect()

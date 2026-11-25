@@ -74,6 +74,7 @@ type Control struct {
 
 	multiline bool
 
+	face   string  // own font's face; "" for the message font's
 	points int     // own font size in points; 0 uses the window's font
 	bold   bool    // own font is bold
 	font   uintptr // own font, or 0
@@ -146,6 +147,23 @@ func (w *Window) TextBox(x, y, cx, cy int, multiline, readOnly bool) *Control {
 	}
 	c := w.add(kindTextBox, "EDIT", style, wsExClientEdge, x, y, cx, cy, "")
 	c.multiline = multiline
+	c.send(emSetLimit, 0, 0) // no 32K limit
+	return c
+}
+
+// WrapTextBox adds an empty multiline text box that wraps long lines at
+// its right edge instead of scrolling sideways, so no text is out of view
+// to the right; it has a vertical scroll bar. A read-only one can be
+// selected and copied from but not changed.
+func (w *Window) WrapTextBox(x, y, cx, cy int, readOnly bool) *Control {
+	style := uintptr(wsTabStop | esMultiline | esAutoVScroll | wsVScroll)
+	if readOnly {
+		style |= esReadOnly
+	} else {
+		style |= esWantReturn
+	}
+	c := w.add(kindTextBox, "EDIT", style, wsExClientEdge, x, y, cx, cy, "")
+	c.multiline = true
 	c.send(emSetLimit, 0, 0) // no 32K limit
 	return c
 }
@@ -315,6 +333,12 @@ func (c *Control) widen(s string) {
 	}
 }
 
+// TextWidth returns the width in DIPs of s on one line in the control's
+// font, rounded up.
+func (c *Control) TextWidth(s string) int {
+	return (c.textWidth(s)*96 + int(c.w.dpi) - 1) / int(c.w.dpi)
+}
+
 // textWidth measures s in pixels in the control's font.
 func (c *Control) textWidth(s string) int {
 	hdc, _, _ := procGetDC.Call(c.hwnd)
@@ -336,7 +360,15 @@ func (c *Control) textWidth(s string) int {
 // SetFont gives the control its own font: the message font's face at
 // points, bold or not.
 func (c *Control) SetFont(points int, bold bool) {
-	c.points, c.bold = points, bold
+	c.face, c.points, c.bold = "", points, bold
+	c.applyFont()
+}
+
+// SetFontFace gives the control its own font: face (for example
+// "Consolas") at points (more than 0), bold or not. If Windows has no such
+// face, it picks a similar one.
+func (c *Control) SetFontFace(face string, points int, bold bool) {
+	c.face, c.points, c.bold = face, max(points, 1), bold
 	c.applyFont()
 }
 
@@ -357,6 +389,11 @@ func (c *Control) applyFont() {
 		lf.Weight = 400
 		if c.bold {
 			lf.Weight = 700
+		}
+		if c.face != "" {
+			lf.FaceName = [32]uint16{}
+			copy(lf.FaceName[:31], windows.StringToUTF16(c.face))
+			lf.PitchAndFamily = 0 // let the face decide
 		}
 		c.font = createFont(lf)
 	}

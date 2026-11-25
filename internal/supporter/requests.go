@@ -90,7 +90,7 @@ func (s *Session) WriteFile(ctx context.Context, path string, data []byte, note 
 	written, err := exchange[proto.Written](ctx, s, request{
 		typ: proto.TWriteFile, body: w, reply: proto.TWritten,
 		approval: func() Approval {
-			return Approval{Action: ActionWrite, Path: path, Body: writeApprovalBody(path, data), Note: note}
+			return Approval{Action: ActionWrite, Path: path, Body: writeApprovalBody(data), Note: note}
 		},
 		approved: func() any {
 			// The helper binds the approval to the path exactly as sent.

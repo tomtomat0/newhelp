@@ -463,3 +463,52 @@ func TestTextHeightAndRect(t *testing.T) {
 		}
 	})
 }
+
+func TestWrapTextBoxFontFaceAndTextWidth(t *testing.T) {
+	var wrap, plain *Control
+	w := testWindow(t, Options{Title: "test", Width: 400, Height: 400}, func(w *Window) {
+		wrap = w.WrapTextBox(10, 10, 200, 100, true)
+		plain = w.TextBox(10, 120, 200, 100, true, true)
+	})
+	onUI(t, w, func() {
+		if w.Handle() != w.hwnd || w.Handle() == 0 {
+			t.Errorf("Handle = %#x, want %#x", w.Handle(), w.hwnd)
+		}
+		style, _, _ := procGetWindowLongPtrW.Call(wrap.hwnd, gwlStyle)
+		if style&(esAutoHScroll|wsHScroll) != 0 || style&(esMultiline|esReadOnly|wsVScroll) != esMultiline|esReadOnly|wsVScroll {
+			t.Errorf("wrap text box style %#x", style)
+		}
+		wrap.SetText("line 1\r\nline 2\nline 3")
+		if got := wrap.Text(); got != "line 1\nline 2\nline 3" {
+			t.Errorf("wrap text box text = %q", got)
+		}
+		// A long line goes on over several lines in the wrap box, on one in
+		// the plain box.
+		long := strings.Repeat("word ", 100)
+		wrap.SetText(long)
+		plain.SetText(long)
+		const emGetLineCount = 0x00BA
+		if n := wrap.send(emGetLineCount, 0, 0); n < 5 {
+			t.Errorf("wrap text box shows a 500-character line on %d lines", n)
+		}
+		if n := plain.send(emGetLineCount, 0, 0); n != 1 {
+			t.Errorf("plain text box shows a 500-character line on %d lines", n)
+		}
+
+		// Consolas is monospace: i and W are as wide.
+		wrap.SetFontFace("Consolas", 10, false)
+		if a, b := wrap.TextWidth("iiiiiiiiii"), wrap.TextWidth("WWWWWWWWWW"); a != b || a == 0 {
+			t.Errorf("Consolas widths %d and %d", a, b)
+		}
+		if a, b := plain.TextWidth("iiiiiiiiii"), plain.TextWidth("WWWWWWWWWW"); a >= b {
+			t.Errorf("message font widths %d and %d", a, b)
+		}
+		if wrap.font == 0 {
+			t.Error("no font")
+		}
+		wrap.SetFont(9, false) // back to the message font's face
+		if a, b := wrap.TextWidth("iiiiiiiiii"), wrap.TextWidth("WWWWWWWWWW"); a >= b {
+			t.Errorf("SetFont kept the face: widths %d and %d", a, b)
+		}
+	})
+}

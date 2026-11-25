@@ -582,6 +582,10 @@ func (w *Window) Destroy() {
 // It may be used from any goroutine.
 func (w *Window) Destroyed() <-chan struct{} { return w.gone }
 
+// Handle returns the window's HWND, for Win32 calls winui does not wrap
+// (and for tests that send it messages).
+func (w *Window) Handle() uintptr { return w.hwnd }
+
 // SetTitle sets the window's title.
 func (w *Window) SetTitle(s string) {
 	procSetWindowTextW.Call(w.hwnd, uintptr(unsafe.Pointer(utf16Ptr(s))))
