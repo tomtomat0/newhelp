@@ -3,6 +3,7 @@
 Milestone 1 (core session) is complete: relay, encrypted channel, helper.exe, supporter + MCP, e2e tests, build script, README. All items below are known, reviewed, and deliberately left for later milestones. Nothing here blocks M1, except the owner's manual smoke test.
 
 ## Before M1 counts as done
+Note: the README's M2 smoke test replaces the M1 console smoke test described here (it covers the same checks with the helper window).
 - [ ] Owner runs the manual two-PC smoke test in README.md ("Manual smoke test"), including a 70-line approval, typing `ja` at the Allow prompt, a 1 MiB output, and closing the helper window mid-command. Also check Claude Code's MCP tool-call timeout against the 2-minute Allow wait and long approvals.
 
 ## Before M2 counts as done

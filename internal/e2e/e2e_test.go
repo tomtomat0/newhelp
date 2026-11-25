@@ -197,15 +197,7 @@ func (h *helperRun) code(t *testing.T) string {
 	}
 }
 
-func (r *rig) manager() *supporter.Manager {
-	m := supporter.NewManager(&supporter.Client{RelayURL: r.URL, Token: r.token, Approver: supervised{}})
-	r.t.Cleanup(func() {
-		for _, s := range m.List() {
-			m.End(context.Background(), s.ID)
-		}
-	})
-	return m
-}
+func (r *rig) manager() *supporter.Manager { return r.managerWith(supervised{}) }
 
 type auto struct{}
 

@@ -110,7 +110,8 @@ screen view requests, Stop, mode changes) is recorded as one JSON line in
 ## Agent tools
 
 The MCP server offers ten tools. Every tool except `connect` and
-`list_sessions` takes `session` (optional if only one is open) and `note`.
+`list_sessions` takes `session` (the ID from `connect`); all of them except
+`end_session` also take an optional `note`.
 
 - `connect`: connect with the helpee's 8-digit code; returns the helpee's
   language (`lang`).
@@ -155,8 +156,8 @@ attributes of an existing file are not kept, and a read-only target fails (use
    Person kennen, klicken Sie auf **Erlauben** (**Ablehnen** lehnt ab). Oben
    im Fenster steht dann „Verbunden“, und die Liste „Aktivität“ zeigt, was
    die Person auf Ihrem PC tut.
-6. Die Person kann Ihren Bildschirm nur sehen, wenn Sie es erlauben: Fragt
-   sie, klicken Sie auf **Erlauben** oder **Ablehnen**. Mit dem Häkchen
+6. Die Person kann Ihren Bildschirm nur sehen, wenn Sie es erlauben. Wenn
+   die Person danach fragt, klicken Sie auf **Erlauben** oder **Ablehnen**. Mit dem Häkchen
    **Bildschirmansicht erlauben** können Sie es jederzeit ein- und
    ausschalten.
 7. Zum Beenden klicken Sie auf **Sitzung beenden** oder schließen Sie das
