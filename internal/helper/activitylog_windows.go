@@ -2,7 +2,6 @@ package helper
 
 import (
 	"errors"
-	"unsafe"
 
 	"golang.org/x/sys/windows"
 
@@ -38,25 +37,10 @@ func closeLogDir(l *ActivityLog) {
 	l.ready = false
 }
 
-// trustedOwner reports whether the object h is owned by a trusted owner.
-func trustedOwner(l *ActivityLog, h windows.Handle) bool {
-	return device.OwnerTrusted(h, l.trusted)
-}
-
 // openInLogDir opens name in the held folder, never following a reparse
-// point: a junction or symbolic link is opened as itself.
+// point: a junction or symbolic link is opened as itself (device.OpenRel).
 func openInLogDir(l *ActivityLog, name string, access, disposition, options uint32) (windows.Handle, error) {
-	us, err := windows.NewNTUnicodeString(name)
-	if err != nil {
-		return 0, err
-	}
-	oa := windows.OBJECT_ATTRIBUTES{RootDirectory: windows.Handle(l.dirH), ObjectName: us, Attributes: windows.OBJ_CASE_INSENSITIVE}
-	oa.Length = uint32(unsafe.Sizeof(oa))
-	var h windows.Handle
-	var iosb windows.IO_STATUS_BLOCK
-	err = windows.NtCreateFile(&h, access|windows.SYNCHRONIZE, &oa, &iosb, nil, windows.FILE_ATTRIBUTE_NORMAL,
-		windows.FILE_SHARE_READ, disposition, options|windows.FILE_SYNCHRONOUS_IO_NONALERT|windows.FILE_OPEN_REPARSE_POINT, 0, 0)
-	return h, err
+	return device.OpenRel(windows.Handle(l.dirH), name, access, windows.FILE_SHARE_READ, disposition, options, nil)
 }
 
 // openLogFile opens activity.log in the held folder to append to it,
@@ -73,15 +57,14 @@ func openLogFile(l *ActivityLog) (logFile, int64, error) {
 	if err != nil {
 		return nil, 0, err
 	}
-	var info windows.ByHandleFileInformation
-	if err := windows.GetFileInformationByHandle(h, &info); err != nil {
-		windows.CloseHandle(h)
-		return nil, 0, err
-	}
-	if info.FileAttributes&(windows.FILE_ATTRIBUTE_REPARSE_POINT|windows.FILE_ATTRIBUTE_DIRECTORY) != 0 ||
-		info.NumberOfLinks != 1 || !trustedOwner(l, h) {
+	info, err := device.CheckPlainFile(h, logName, l.trusted)
+	if errors.Is(err, device.ErrUnsafe) {
 		windows.CloseHandle(h)
 		return nil, 0, errUnsafeLog
+	}
+	if err != nil {
+		windows.CloseHandle(h)
+		return nil, 0, err
 	}
 	return winLogFile{h, windows.Handle(l.dirH)}, int64(info.FileSizeHigh)<<32 | int64(info.FileSizeLow), nil
 }
@@ -119,33 +102,6 @@ func (f winLogFile) Write(b []byte) (int, error) {
 
 func (f winLogFile) Close() error { return windows.CloseHandle(f.h) }
 
-// fileRenameInfo is FILE_RENAME_INFORMATION with room for a short name.
-type fileRenameInfo struct {
-	ReplaceIfExists uint32 // a BOOLEAN, in a union with DWORD Flags
-	RootDirectory   windows.Handle
-	FileNameLength  uint32 // in bytes
-	FileName        [32]uint16
-}
-
-// rename renames the open file to name in the held folder (name relative to
-// its handle, so the path is not looked up again), replacing a file of that
-// name; a reparse point of that name is replaced as itself, not followed.
-// It calls NtSetInformationFile: kernel32's SetFileInformationByHandle
-// would take a bare name as relative to the current directory.
-func (f winLogFile) rename(name string) error {
-	u, err := windows.UTF16FromString(name)
-	if err != nil {
-		return err
-	}
-	u = u[:len(u)-1] // no terminating NUL
-	var info fileRenameInfo
-	if len(u) > len(info.FileName) {
-		return errors.New("name too long")
-	}
-	info.ReplaceIfExists = 1
-	info.RootDirectory = f.dir
-	info.FileNameLength = uint32(2 * len(u))
-	copy(info.FileName[:], u)
-	var iosb windows.IO_STATUS_BLOCK
-	return windows.NtSetInformationFile(f.h, &iosb, (*byte)(unsafe.Pointer(&info)), uint32(unsafe.Sizeof(info)), windows.FileRenameInformation)
-}
+// rename renames the open file to name in the held folder, replacing a file
+// of that name (see device.RenameInto).
+func (f winLogFile) rename(name string) error { return device.RenameInto(f.h, f.dir, name) }

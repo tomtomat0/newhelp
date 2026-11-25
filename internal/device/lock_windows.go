@@ -21,14 +21,14 @@ func (l *FileLock) TryLock() (release func(), ok bool, err error) {
 	if err != nil {
 		return nil, false, err
 	}
-	h, err := openRel(dir, lockName, windows.FILE_WRITE_DATA|windows.FILE_READ_ATTRIBUTES|windows.READ_CONTROL, 0,
+	h, err := OpenRel(dir, lockName, windows.FILE_WRITE_DATA|windows.FILE_READ_ATTRIBUTES|windows.READ_CONTROL, 0,
 		windows.FILE_OPEN_IF, windows.FILE_NON_DIRECTORY_FILE, sd)
 	if errors.Is(err, windows.STATUS_SHARING_VIOLATION) {
 		windows.CloseHandle(dir)
 		return nil, false, nil
 	}
 	if err == nil {
-		_, err = checkPlainFile(h, lockName, l.trusted())
+		_, err = CheckPlainFile(h, lockName, l.trusted())
 		if err != nil {
 			windows.CloseHandle(h)
 		}

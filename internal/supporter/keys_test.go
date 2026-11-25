@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"crypto/ed25519"
 	"errors"
+	"os"
 	"strings"
 	"testing"
 	"time"
@@ -183,5 +184,24 @@ func TestCleanPCName(t *testing.T) {
 	}
 	if _, err := CleanPCName("   "); err == nil {
 		t.Fatal("blank name accepted")
+	}
+}
+
+// TestExportDeviceReadError: if the device list can't be read, the export
+// fails instead of leaving the devices out.
+func TestExportDeviceReadError(t *testing.T) {
+	appdata(t)
+	LoadOrCreateKey()
+	l, _ := LoadDevices()
+	l.Put(testDevice("aa", "Mum"))
+	if err := os.WriteFile(DevicesPath(), []byte("{nope"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	var buf bytes.Buffer
+	if err := ExportKey(&buf, []byte("correct horse battery")); err == nil {
+		t.Fatal("export succeeded although the devices could not be read")
+	}
+	if buf.Len() != 0 {
+		t.Fatal("something was written")
 	}
 }

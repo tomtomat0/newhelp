@@ -77,10 +77,10 @@ func OwnerTrusted(h windows.Handle, trusted func(sid string) bool) bool {
 	return err == nil && owner != nil && trusted(owner.String())
 }
 
-// openRel opens name in the folder dir (a held handle), never following a
+// OpenRel opens name in the folder dir (a held handle), never following a
 // reparse point: a junction or symbolic link is opened as itself. sd, if
 // not nil, is the access a new file gets.
-func openRel(dir windows.Handle, name string, access, share, disposition, options uint32, sd *windows.SECURITY_DESCRIPTOR) (windows.Handle, error) {
+func OpenRel(dir windows.Handle, name string, access, share, disposition, options uint32, sd *windows.SECURITY_DESCRIPTOR) (windows.Handle, error) {
 	us, err := windows.NewNTUnicodeString(name)
 	if err != nil {
 		return 0, err
@@ -94,9 +94,9 @@ func openRel(dir windows.Handle, name string, access, share, disposition, option
 	return h, err
 }
 
-// checkPlainFile returns ErrUnsafe unless the open file h is a plain file
+// CheckPlainFile returns ErrUnsafe unless the open file h is a plain file
 // with one name and a trusted owner.
-func checkPlainFile(h windows.Handle, name string, trusted func(sid string) bool) (windows.ByHandleFileInformation, error) {
+func CheckPlainFile(h windows.Handle, name string, trusted func(sid string) bool) (windows.ByHandleFileInformation, error) {
 	var info windows.ByHandleFileInformation
 	if err := windows.GetFileInformationByHandle(h, &info); err != nil {
 		return info, err
@@ -122,7 +122,7 @@ func openStoreDir(dir, sddl string, create bool, trusted func(string) bool) (sto
 func (d *winDir) Close() { windows.CloseHandle(d.h) }
 
 func (d *winDir) ReadFile(name string, trusted func(string) bool) ([]byte, error) {
-	h, err := openRel(d.h, name, windows.FILE_READ_DATA|windows.FILE_READ_ATTRIBUTES|windows.READ_CONTROL,
+	h, err := OpenRel(d.h, name, windows.FILE_READ_DATA|windows.FILE_READ_ATTRIBUTES|windows.READ_CONTROL,
 		windows.FILE_SHARE_READ|windows.FILE_SHARE_WRITE|windows.FILE_SHARE_DELETE, windows.FILE_OPEN, windows.FILE_NON_DIRECTORY_FILE, nil)
 	if errors.Is(err, windows.STATUS_OBJECT_NAME_NOT_FOUND) {
 		return nil, fmt.Errorf("device: %s: %w", name, fs.ErrNotExist)
@@ -134,7 +134,7 @@ func (d *winDir) ReadFile(name string, trusted func(string) bool) ([]byte, error
 		return nil, err
 	}
 	defer windows.CloseHandle(h)
-	info, err := checkPlainFile(h, name, trusted)
+	info, err := CheckPlainFile(h, name, trusted)
 	if err != nil {
 		return nil, err
 	}
@@ -164,13 +164,13 @@ type fileRenameInfo struct {
 	FileName        [64]uint16
 }
 
-// renameInto renames the open file f (opened with DELETE access) to name in
+// RenameInto renames the open file f (opened with DELETE access) to name in
 // the folder dir (relative to its handle, so the path is not looked up
 // again), replacing a file of that name; a reparse point of that name is
 // replaced as itself, not followed. It calls NtSetInformationFile:
 // kernel32's SetFileInformationByHandle would take a bare name as relative
 // to the current directory.
-func renameInto(f, dir windows.Handle, name string) error {
+func RenameInto(f, dir windows.Handle, name string) error {
 	u, err := windows.UTF16FromString(name)
 	if err != nil {
 		return err
@@ -202,7 +202,7 @@ func (d *winDir) WriteFile(name string, data []byte, sddl string) error {
 		return err
 	}
 	tmp := fmt.Sprintf("%s.%016x.tmp", name, rand.Uint64())
-	h, err := openRel(d.h, tmp, windows.FILE_WRITE_DATA|windows.FILE_READ_ATTRIBUTES|windows.DELETE, 0,
+	h, err := OpenRel(d.h, tmp, windows.FILE_WRITE_DATA|windows.FILE_READ_ATTRIBUTES|windows.DELETE, 0,
 		windows.FILE_CREATE, windows.FILE_NON_DIRECTORY_FILE, sd)
 	if err != nil {
 		return err
@@ -220,7 +220,7 @@ func (d *winDir) WriteFile(name string, data []byte, sddl string) error {
 		markDelete(h)
 		return err
 	}
-	if err := renameInto(h, d.h, name); err != nil {
+	if err := RenameInto(h, d.h, name); err != nil {
 		markDelete(h)
 		return err
 	}
@@ -228,7 +228,7 @@ func (d *winDir) WriteFile(name string, data []byte, sddl string) error {
 }
 
 func (d *winDir) Remove(name string) error {
-	h, err := openRel(d.h, name, windows.DELETE|windows.FILE_READ_ATTRIBUTES,
+	h, err := OpenRel(d.h, name, windows.DELETE|windows.FILE_READ_ATTRIBUTES,
 		windows.FILE_SHARE_READ|windows.FILE_SHARE_WRITE|windows.FILE_SHARE_DELETE, windows.FILE_OPEN, 0, nil)
 	if errors.Is(err, windows.STATUS_OBJECT_NAME_NOT_FOUND) {
 		return nil

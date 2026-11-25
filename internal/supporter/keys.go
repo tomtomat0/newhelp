@@ -181,7 +181,11 @@ func ExportKey(w io.Writer, pass []byte) error {
 	if err != nil {
 		return err
 	}
-	plain, err := json.Marshal(exportBundle{Seed: base64.StdEncoding.EncodeToString(key.Seed()), Devices: devs.All()})
+	devList, err := devs.List()
+	if err != nil {
+		return fmt.Errorf("read the paired devices: %w", err)
+	}
+	plain, err := json.Marshal(exportBundle{Seed: base64.StdEncoding.EncodeToString(key.Seed()), Devices: devList})
 	if err != nil {
 		return err
 	}

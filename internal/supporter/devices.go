@@ -175,3 +175,7 @@ func (l *DeviceList) readLocked() ([]Device, error) {
 	defer devicesMu.Unlock()
 	return l.read()
 }
+
+// List returns the devices, or the error if the file can't be read (All
+// hides it). Use it where an empty result must not be taken for a real one.
+func (l *DeviceList) List() ([]Device, error) { return l.readLocked() }
