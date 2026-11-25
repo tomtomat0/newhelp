@@ -354,8 +354,8 @@ func TestRunClientGivesUpAfterDialFailures(t *testing.T) {
 	codes := 0
 	d := Deps{Exec: &fakeExec{}, Classify: &fakeClassifier{}, UI: &fakeUI{}, Info: testInfo, After: sleeps.After}
 	err := RunClient(clientCtx(t), url, d, func(string) { codes++ })
-	if err == nil {
-		t.Fatal("RunClient succeeded without a relay")
+	if !errors.Is(err, ErrRelayUnreachable) {
+		t.Fatalf("RunClient = %v without a relay, want ErrRelayUnreachable", err)
 	}
 	if codes != 0 {
 		t.Fatalf("onCode called %d times", codes)

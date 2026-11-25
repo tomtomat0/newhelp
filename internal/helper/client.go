@@ -28,6 +28,10 @@ const (
 	maxHandshakeFailures = 5
 )
 
+// ErrRelayUnreachable is wrapped by RunClient's error when it gives up
+// because the relay could not be reached.
+var ErrRelayUnreachable = errors.New("helper: could not connect to the relay")
+
 // RunClient connects to the relay at relayURL, shows a code through onCode,
 // and serves the first supporter who proves they know it, returning Serve's
 // result. Any failure before that while ctx is alive burns the code and a
@@ -41,7 +45,8 @@ const (
 //   - After maxHandshakeFailures failed handshakes in a row, RunClient shows
 //     no more codes until d.WaitRetry returns (and gives up if it returns an
 //     error or is nil); the count and backoff then start over.
-//   - After maxDialFailures failed relay connections in a row it gives up.
+//   - After maxDialFailures failed relay connections in a row it gives up
+//     with an error wrapping ErrRelayUnreachable.
 //
 // The backoff waits on d.After (time.After if nil).
 func RunClient(ctx context.Context, relayURL string, d Deps, onCode func(code string)) error {
@@ -72,7 +77,7 @@ func RunClient(ctx context.Context, relayURL string, d Deps, onCode func(code st
 				return ctx.Err()
 			}
 			if dialFailures++; dialFailures >= maxDialFailures {
-				return fmt.Errorf("helper: connect to relay: %w", err)
+				return fmt.Errorf("%w: %w", ErrRelayUnreachable, err)
 			}
 			failed()
 			continue

@@ -116,7 +116,7 @@ func runWindow(relayURL, lang string, noAdmin bool) int {
 		case errors.Is(err, windows.ERROR_CANCELLED):
 			winui.MessageBox(nil, title, i18n.T(lang, "admin_needed")+"\n\n"+i18n.T(lang, "admin_retry"), winui.MBIconWarning)
 		default:
-			winui.MessageBox(nil, title, fmt.Sprintf(i18n.T(lang, "error"), err), winui.MBIconError)
+			winui.MessageBox(nil, title, i18n.T(lang, "error_generic"), winui.MBIconError)
 		}
 		return 1
 	}
@@ -125,7 +125,7 @@ func runWindow(relayURL, lang string, noAdmin bool) int {
 	runtime.LockOSThread()
 	ui, err := helper.NewWindowUI(lang, noAdmin)
 	if err != nil {
-		winui.MessageBox(nil, title, fmt.Sprintf(i18n.T(lang, "error"), err), winui.MBIconError)
+		winui.MessageBox(nil, title, i18n.T(lang, "error_generic"), winui.MBIconError)
 		return 1
 	}
 	ctx, cancel := context.WithCancel(context.Background())

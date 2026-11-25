@@ -81,6 +81,11 @@ func TestBriefStrings(t *testing.T) {
 			"Mehrere Verbindungsversuche sind fehlgeschlagen. Klicken Sie auf „Neuer Code“."},
 		"btn_new_code": {"New code", "Neuer Code"},
 		"tray_tip":     {"RemoteHelp – connected: %s", "RemoteHelp – verbunden: %s"},
+		"relay_unreachable": {"RemoteHelp could not reach its server. Please check the internet connection and try again.",
+			"RemoteHelp konnte seinen Server nicht erreichen. Bitte prüfen Sie die Internetverbindung und versuchen Sie es erneut."},
+		"error_generic": {"Something went wrong. Please close RemoteHelp and start it again.",
+			"Es ist ein Fehler aufgetreten. Bitte schließen Sie RemoteHelp und starten Sie es erneut."},
+		"ending": {"Ending the session…", "Sitzung wird beendet…"},
 	}
 	for k, w := range want {
 		if got := T("en", k); got != w[0] {

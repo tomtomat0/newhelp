@@ -4,7 +4,6 @@ import (
 	"context"
 	"errors"
 	"fmt"
-	"strings"
 	"sync"
 	"sync/atomic"
 	"time"
@@ -20,8 +19,12 @@ const (
 	winHeight = 546
 	margin    = 16
 	inner     = winWidth - 2*margin
-	// activityBottom is where the activity list ends; End session is below.
-	activityBottom = 486
+	bannerH   = 44
+	endW      = 170
+	endH      = 34
+	// minActivity is the least height the activity list gets on a screen
+	// too small for the whole window.
+	minActivity = 40
 )
 
 // Banner colours, as 0x00BBGGRR.
@@ -55,7 +58,8 @@ type WindowUI struct {
 	doneOnce sync.Once
 
 	// The rest is used on the UI thread only.
-	bannerBG, bannerText  *winui.Control
+	bannerText            *winui.Control
+	bannerEdges           [2]*winui.Control // coloured strips left and right of bannerText
 	codeTitle, code, hint *winui.Control
 	newCode               *winui.Control
 	prompt, allow, deny   *winui.Control
@@ -68,6 +72,7 @@ type WindowUI struct {
 	ask                   *question     // the open question, if any
 	retry                 chan struct{} // waiting for New code, if not nil
 	ended                 bool          // Ended has been called
+	finished              bool          // Finished has been called
 }
 
 // question is an open Allow/Deny question.
@@ -95,14 +100,19 @@ func newWindowUI(lang string, noAdmin, hidden bool) (*WindowUI, error) {
 		Height:  winHeight,
 		OnClose: u.close,
 		Hidden:  hidden,
+		// After a DPI change the client area may have a new height.
+		OnResize: func(int, int) { u.layout() },
 	})
 	if err != nil {
 		return nil, err
 	}
 	u.w = w
 
-	u.bannerBG = w.Label(0, 0, winWidth, 44, "")
-	u.bannerText = w.Label(margin, 0, inner, 44, "")
+	// The banner: text with coloured strips beside it (no overlapping
+	// controls).
+	u.bannerEdges[0] = w.Label(0, 0, margin, bannerH, "")
+	u.bannerText = w.Label(margin, 0, inner, bannerH, "")
+	u.bannerEdges[1] = w.Label(winWidth-margin, 0, margin, bannerH, "")
 	u.bannerText.SetSingleLine(true)
 	u.bannerText.SetFont(11, true)
 	u.setBanner(false)
@@ -115,9 +125,10 @@ func newWindowUI(lang string, noAdmin, hidden bool) (*WindowUI, error) {
 	u.newCode = w.Button(margin, 0, 150, 30, u.text("btn_new_code"), u.newCodeClicked)
 	u.prompt = w.Label(margin, 0, inner, 68, "")
 	u.prompt.SetFont(11, false)
-	// Neither button is the default: Enter answers nothing.
-	u.allow = w.Button(margin, 0, 130, 34, u.text("btn_allow"), func() { u.answer(true) })
+	// Neither button is the default: Enter answers nothing. Deny is made
+	// first so it is the first Tab stop.
 	u.deny = w.Button(margin+142, 0, 130, 34, u.text("btn_deny"), func() { u.answer(false) })
+	u.allow = w.Button(margin, 0, 130, 34, u.text("btn_allow"), func() { u.answer(true) })
 	u.status = w.Label(margin, 0, inner, 36, "")
 	for _, c := range []*winui.Control{u.codeTitle, u.code, u.hint, u.newCode, u.prompt, u.allow, u.deny, u.status} {
 		c.Show(false)
@@ -128,7 +139,7 @@ func newWindowUI(lang string, noAdmin, hidden bool) (*WindowUI, error) {
 	u.actTitle = w.Label(margin, 0, inner, 20, u.text("activity"))
 	u.actTitle.SetFont(9, true)
 	u.activity = w.ListBox(margin, 0, inner, 100)
-	u.end = w.Button(winWidth-margin-170, activityBottom+12, 170, 34, u.text("btn_end"), u.close)
+	u.end = w.Button(winWidth-margin-endW, winHeight-12-endH, endW, endH, u.text("btn_end"), u.close)
 	u.layout()
 	return u, nil
 }
@@ -147,10 +158,21 @@ func (u *WindowUI) Destroy() { u.w.Destroy() }
 func (u *WindowUI) Done() <-chan struct{} { return u.done }
 
 // layout stacks the shown parts of the window below the banner: the code
-// (or New code), the question, the status line, the screen view check box
-// and the activity list, which takes the rest of the room (UI thread).
+// (or New code), the question and the status line (as high as their text
+// needs), the screen view check box and the activity list, which takes the
+// rest of the room above End session. It works from the actual client
+// height, which is less than winHeight on a screen too small for it (UI
+// thread).
 func (u *WindowUI) layout() {
-	y := 56
+	if u.end == nil {
+		return // still being made
+	}
+	_, height := u.w.ClientSize()
+	endY := height - 12 - endH
+	u.end.Move(winWidth-margin-endW, endY, endW, endH)
+	activityBottom := endY - 12
+
+	y := bannerH + 12
 	place := func(c *winui.Control, x, cx, cy, gap int) {
 		if c.Visible() {
 			c.Move(x, y, cx, cy)
@@ -161,15 +183,15 @@ func (u *WindowUI) layout() {
 	place(u.code, margin, inner, 52, 2)
 	place(u.hint, margin, inner, 36, 2)
 	place(u.newCode, margin, 150, 30, 12)
-	place(u.prompt, margin, inner, 68, 6)
+	place(u.prompt, margin, inner, max(u.prompt.TextHeight(), 20), 6)
 	if u.deny.Visible() {
 		u.deny.Move(margin+142, y, 130, 34)
 	}
 	place(u.allow, margin, 130, 34, 12)
-	place(u.status, margin, inner, 36, 6)
+	place(u.status, margin, inner, max(u.status.TextHeight(), 20), 6)
 	place(u.screen, margin, inner, 24, 10)
 	place(u.actTitle, margin, inner, 20, 2)
-	u.activity.Move(margin, y, inner, activityBottom-y)
+	u.activity.Move(margin, y, inner, max(activityBottom-y, minActivity))
 }
 
 // post runs f on the UI thread, then lays the window out again.
@@ -215,6 +237,11 @@ func (u *WindowUI) modeText(mode proto.Mode) string {
 // close handles End session, Close and the window's close box (UI thread).
 func (u *WindowUI) close() {
 	u.end.Enable(false)
+	if !u.finished {
+		// Ending can take a few seconds: say so.
+		u.setStatus(u.text("ending"))
+		u.layout()
+	}
 	u.doneOnce.Do(func() { close(u.done) })
 }
 
@@ -225,7 +252,9 @@ func (u *WindowUI) setBanner(connected bool) {
 		fg, bg = connectedFG, connectedBG
 		text = "● " + u.text("banner_connected", u.supporter, u.modeText(u.mode))
 	}
-	u.bannerBG.SetColors(fg, bg)
+	for _, c := range u.bannerEdges {
+		c.SetColors(fg, bg)
+	}
 	u.bannerText.SetColors(fg, bg)
 	u.bannerText.SetText(text)
 }
@@ -319,7 +348,7 @@ func (u *WindowUI) answer(allow bool) {
 // askQuestion runs open (which shows q) on the UI thread and waits for the
 // answer; false when ctx ends (closing the question) or the window is gone.
 func (u *WindowUI) askQuestion(ctx context.Context, q *question, open func()) bool {
-	if !u.call(open) {
+	if ctx.Err() != nil || !u.call(open) {
 		return false
 	}
 	select {
@@ -474,24 +503,29 @@ func (u *WindowUI) newCodeClicked() {
 	r <- struct{}{}
 }
 
-// Finished shows how the session ended, given RunClient's result, and
-// turns End session into Close; the window stays until the helpee closes
-// it.
+// Finished shows how the session ended, given RunClient's result, in plain
+// words (an unreachable relay gets its own message, any other error a
+// general one), and turns End session into Close; the window stays until
+// the helpee closes it.
 func (u *WindowUI) Finished(err error) {
 	u.post(func() {
+		u.finished = true
 		u.disconnected()
 		u.retry = nil
 		u.showCodePanel(false)
+		// Plain words only: the technical error is for the console and logs.
 		var status string
 		switch {
 		case errors.Is(err, ErrDenied):
 			status = u.text("denied")
 		case err == nil || u.ended:
 			status = u.text("ended")
+		case errors.Is(err, ErrRelayUnreachable):
+			status = u.text("relay_unreachable")
 		default:
-			status = u.text("error", err)
+			status = u.text("error_generic")
 		}
-		u.setStatus(strings.TrimSpace(status))
+		u.setStatus(status)
 		u.end.SetText(u.text("btn_close"))
 		u.end.Enable(true)
 	})

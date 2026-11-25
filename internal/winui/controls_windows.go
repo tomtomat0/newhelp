@@ -40,6 +40,11 @@ const (
 	lbSetHorizExtent    = 0x0194
 	lbSetTopIndex       = 0x0197
 
+	dtWordBreak   = 0x0010
+	dtCalcRect    = 0x0400
+	dtNoPrefix    = 0x0800
+	dtEditControl = 0x2000
+
 	// maxLines is how many lines a list box keeps.
 	maxLines = 500
 )
@@ -88,7 +93,7 @@ func (w *Window) add(kind controlKind, class string, style, exStyle uintptr, x, 
 	c.hwnd, _, _ = procCreateWindowExW.Call(exStyle,
 		uintptr(unsafe.Pointer(utf16Ptr(class))),
 		uintptr(unsafe.Pointer(utf16Ptr(text))),
-		wsChild|wsVisible|style,
+		wsChild|wsVisible|wsClipSiblings|style,
 		uintptr(w.px(x)), uintptr(w.px(y)), uintptr(w.px(cx)), uintptr(w.px(cy)),
 		w.hwnd, uintptr(c.id), inst, 0)
 	c.send(wmSetFont, w.font, 0)
@@ -392,6 +397,34 @@ func (c *Control) SetSingleLine(on bool) {
 	}
 	procSetWindowLongPtrW.Call(c.hwnd, gwlStyle, s)
 	procInvalidateRect.Call(c.hwnd, 0, 1)
+}
+
+// Rect returns the control's position and size in DIPs.
+func (c *Control) Rect() (x, y, cx, cy int) { return c.x, c.y, c.cx, c.cy }
+
+// ID returns the control's ID. Controls get rising IDs in the order they
+// are made, which is also their Tab order.
+func (c *Control) ID() int { return int(c.id) }
+
+// TextHeight returns the height in DIPs the control's text needs when it
+// wraps at the control's width, as a label draws it.
+func (c *Control) TextHeight() int {
+	hdc, _, _ := procGetDC.Call(c.hwnd)
+	if hdc == 0 {
+		return 0
+	}
+	defer procReleaseDC.Call(c.hwnd, hdc)
+	old, _, _ := procSelectObject.Call(hdc, c.currentFont())
+	defer procSelectObject.Call(hdc, old)
+	text := c.Text()
+	if text == "" {
+		text = " " // one line
+	}
+	r := rect{Right: int32(c.w.px(c.cx))}
+	procDrawTextW.Call(hdc, uintptr(unsafe.Pointer(utf16Ptr(text))), ^uintptr(0), uintptr(unsafe.Pointer(&r)),
+		dtCalcRect|dtWordBreak|dtEditControl|dtNoPrefix)
+	px := int(r.Bottom - r.Top)
+	return (px*96 + int(c.w.dpi) - 1) / int(c.w.dpi) // round up
 }
 
 // Move moves the control to x, y and resizes it to cx x cy (DIPs).

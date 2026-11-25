@@ -37,6 +37,9 @@ var (
 	procMoveWindow                    = user32.NewProc("MoveWindow")
 	procGetClientRect                 = user32.NewProc("GetClientRect")
 	procGetWindowRect                 = user32.NewProc("GetWindowRect")
+	procMonitorFromWindow             = user32.NewProc("MonitorFromWindow")
+	procGetMonitorInfoW               = user32.NewProc("GetMonitorInfoW")
+	procDrawTextW                     = user32.NewProc("DrawTextW")
 	procMapWindowPoints               = user32.NewProc("MapWindowPoints")
 	procAdjustWindowRectEx            = user32.NewProc("AdjustWindowRectEx")
 	procAdjustWindowRectExForDpi      = user32.NewProc("AdjustWindowRectExForDpi")
@@ -89,6 +92,9 @@ const (
 	wsVScroll      = 0x00200000
 	wsHScroll      = 0x00100000
 	wsClipChildren = 0x02000000
+	wsClipSiblings = 0x04000000
+
+	monitorDefaultToNearest = 2
 
 	wsExTopmost    = 0x00000008
 	wsExClientEdge = 0x00000200
@@ -216,6 +222,11 @@ type Options struct {
 	EscCloses bool
 	// Hidden keeps the window hidden when Loop starts (for tests).
 	Hidden bool
+	// OnResize is called on the UI thread with the new client size in DIPs
+	// when it changes after NewWindow (a DPI change). The client area can
+	// be smaller than Width x Height when the screen's work area is (see
+	// ClientSize), so lay out from ClientSize.
+	OnResize func(cx, cy int)
 }
 
 // Window is a top-level window and its controls. Its methods, except Post,
@@ -383,7 +394,8 @@ func (w *Window) exStyle() uintptr {
 }
 
 // resize sets the window's size so its client area is Width x Height DIPs
-// at the current DPI.
+// at the current DPI, shrunk if needed so the window fits in its monitor's
+// work area (the screen less the taskbar), and moves it inside that area.
 func (w *Window) resize() {
 	r := rect{Right: int32(w.px(w.opts.Width)), Bottom: int32(w.px(w.opts.Height))}
 	if procAdjustWindowRectExForDpi.Find() == nil {
@@ -392,9 +404,52 @@ func (w *Window) resize() {
 	} else {
 		procAdjustWindowRectEx.Call(uintptr(unsafe.Pointer(&r)), w.style(), 0, w.exStyle())
 	}
-	procSetWindowPos.Call(w.hwnd, 0, 0, 0, uintptr(r.Right-r.Left), uintptr(r.Bottom-r.Top),
-		swpNoMove|swpNoZOrder|swpNoActivate)
+	cx, cy := r.Right-r.Left, r.Bottom-r.Top
+	var at rect
+	procGetWindowRect.Call(w.hwnd, uintptr(unsafe.Pointer(&at)))
+	x, y := at.Left, at.Top
+	if work, ok := workAreaOf(w.hwnd); ok {
+		cx = min(cx, work.Right-work.Left)
+		cy = min(cy, work.Bottom-work.Top)
+		x = max(work.Left, min(x, work.Right-cx))
+		y = max(work.Top, min(y, work.Bottom-cy))
+	}
+	procSetWindowPos.Call(w.hwnd, 0, uintptr(x), uintptr(y), uintptr(cx), uintptr(cy),
+		swpNoZOrder|swpNoActivate)
 }
+
+// monitorInfo is MONITORINFO.
+type monitorInfo struct {
+	Size    uint32
+	Monitor rect
+	Work    rect
+	Flags   uint32
+}
+
+// workAreaOf returns the work area of the monitor nearest to the window, in
+// pixels. Tests replace it.
+var workAreaOf = func(hwnd uintptr) (rect, bool) {
+	mon, _, _ := procMonitorFromWindow.Call(hwnd, monitorDefaultToNearest)
+	if mon == 0 {
+		return rect{}, false
+	}
+	mi := monitorInfo{}
+	mi.Size = uint32(unsafe.Sizeof(mi))
+	if r, _, _ := procGetMonitorInfoW.Call(mon, uintptr(unsafe.Pointer(&mi))); r == 0 {
+		return rect{}, false
+	}
+	return mi.Work, true
+}
+
+// ClientSize returns the size of the client area in DIPs. It is Width x
+// Height unless the window had to be made smaller to fit the screen.
+func (w *Window) ClientSize() (cx, cy int) {
+	px, py := w.clientSizePx()
+	return w.dips(px), w.dips(py)
+}
+
+// dips converts pixels to DIPs at the window's DPI, rounding down.
+func (w *Window) dips(px int) int { return px * 96 / int(w.dpi) }
 
 // clientSizePx returns the client area's size in pixels.
 func (w *Window) clientSizePx() (int, int) {
@@ -431,12 +486,13 @@ func dpiForWindow(hwnd uintptr) uint32 {
 func (w *Window) setDPI(dpi uint32, suggested *rect) {
 	w.dpi = dpi
 	if suggested != nil {
+		// Move to where Windows suggests (the new monitor), then size from
+		// Width and Height and fit that monitor's work area.
 		procSetWindowPos.Call(w.hwnd, 0, uintptr(suggested.Left), uintptr(suggested.Top),
 			uintptr(suggested.Right-suggested.Left), uintptr(suggested.Bottom-suggested.Top),
 			swpNoZOrder|swpNoActivate)
-	} else {
-		w.resize()
 	}
+	w.resize()
 	old := w.font
 	w.font = createFont(messageFont(dpi))
 	for _, c := range w.controls {
@@ -444,6 +500,9 @@ func (w *Window) setDPI(dpi uint32, suggested *rect) {
 	}
 	if old != 0 {
 		procDeleteObject.Call(old)
+	}
+	if w.opts.OnResize != nil {
+		w.opts.OnResize(w.ClientSize())
 	}
 }
 

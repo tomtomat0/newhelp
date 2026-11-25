@@ -3,6 +3,7 @@ package helper
 import (
 	"context"
 	"errors"
+	"fmt"
 	"regexp"
 	"runtime"
 	"strings"
@@ -421,7 +422,10 @@ func TestWindowUIFinished(t *testing.T) {
 	}{
 		{"denied", ErrDenied, "You did not allow the connection."},
 		{"ended", nil, "Session ended."},
-		{"relay down", errors.New("helper: connect to relay: refused"), "Something went wrong: helper: connect to relay: refused"},
+		{"relay down", fmt.Errorf("%w: dial tcp: refused", ErrRelayUnreachable),
+			"RemoteHelp could not reach its server. Please check the internet connection and try again."},
+		{"other error", errors.New("helper: first message was not start"),
+			"Something went wrong. Please close RemoteHelp and start it again."},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			u := newTestWindowUI(t, "en")
@@ -472,4 +476,80 @@ func TestWindowUIEndBeforeConnect(t *testing.T) {
 	case <-time.After(3 * time.Second):
 		t.Fatal("Done not closed by closing the window")
 	}
+}
+
+func TestWindowUIFinishedGerman(t *testing.T) {
+	u := newTestWindowUI(t, "de")
+	u.Finished(fmt.Errorf("%w: x", ErrRelayUnreachable))
+	onUI(t, u, func() {
+		if got, want := u.status.Text(), "RemoteHelp konnte seinen Server nicht erreichen. Bitte prüfen Sie die Internetverbindung und versuchen Sie es erneut."; got != want {
+			t.Errorf("status %q, want %q", got, want)
+		}
+		if got := u.end.Text(); got != "Schließen" {
+			t.Errorf("button %q", got)
+		}
+	})
+}
+
+// TestWindowUIClosingShowsStatus: while the session ends after End session,
+// the window says so.
+func TestWindowUIClosingShowsStatus(t *testing.T) {
+	u := newTestWindowUI(t, "de")
+	u.Activity(ActConnected, "Tom")
+	onUI(t, u, func() { u.end.Click() })
+	onUI(t, u, func() {
+		if got := u.status.Text(); got != "Sitzung wird beendet…" {
+			t.Errorf("status %q while closing", got)
+		}
+		if !u.status.Visible() {
+			t.Error("status hidden while closing")
+		}
+	})
+}
+
+// TestWindowUIAskAfterCtxDone: a question whose ctx has already ended is
+// not shown.
+func TestWindowUIAskAfterCtxDone(t *testing.T) {
+	u := newTestWindowUI(t, "en")
+	ctx, cancel := context.WithCancel(context.Background())
+	cancel()
+	if u.AskAllow(ctx, "Tom", proto.ModeSupervised) || u.AskScreenView(ctx, "Tom") {
+		t.Fatal("answer true with ctx done")
+	}
+	onUI(t, u, func() {
+		if !promptClosed(u) {
+			t.Error("prompt shown although ctx had ended")
+		}
+	})
+}
+
+// TestWindowUILongPromptFits: a long supporter name with the German text
+// fits the question label (nothing is cut), Deny comes before Allow in the
+// Tab order, and End stays inside the client area.
+func TestWindowUILongPromptFits(t *testing.T) {
+	u := newTestWindowUI(t, "de")
+	name := strings.Repeat("Wolfgang ", 9) // 80 characters after cutting
+	ans := make(chan bool, 1)
+	go func() { ans <- u.AskAllow(context.Background(), name, proto.ModeSupervised) }()
+	waitUI(t, u, "the Allow prompt", func() bool { return promptOpen(u) })
+	onUI(t, u, func() {
+		_, _, _, h := u.prompt.Rect()
+		if need := u.prompt.TextHeight(); h < need {
+			t.Errorf("prompt label %d DIPs high, text needs %d", h, need)
+		}
+		_, ay, _, _ := u.allow.Rect()
+		_, py, _, _ := u.prompt.Rect()
+		if ay < py+h {
+			t.Errorf("Allow at y=%d overlaps the prompt ending at %d", ay, py+h)
+		}
+		if u.deny.ID() > u.allow.ID() {
+			t.Error("Allow is created before Deny, so it is the first Tab stop")
+		}
+		_, ey, _, eh := u.end.Rect()
+		if _, ch := u.w.ClientSize(); ey+eh > ch {
+			t.Errorf("End ends at %d, below the client area (%d)", ey+eh, ch)
+		}
+		u.deny.Click()
+	})
+	waitBool(t, ans)
 }

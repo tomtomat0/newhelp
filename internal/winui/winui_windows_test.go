@@ -371,9 +371,95 @@ func TestStructSizes(t *testing.T) {
 		{"WNDCLASSEXW", unsafe.Sizeof(wndClassEx{}), 80},
 		{"ACTCTXW", unsafe.Sizeof(actCtx{}), 56},
 		{"FLASHWINFO", unsafe.Sizeof(flashWInfo{}), 32},
+		{"MONITORINFO", unsafe.Sizeof(monitorInfo{}), 40},
 	} {
 		if unsafe.Sizeof(uintptr(0)) == 8 && tc.got != tc.want {
 			t.Errorf("%s is %d bytes, want %d", tc.name, tc.got, tc.want)
 		}
 	}
+}
+
+// TestFitsWorkArea: a window taller than the monitor's work area (high
+// scaling on a small screen) is shrunk and moved inside it, also after a
+// DPI change, and OnResize reports the new client size.
+func TestFitsWorkArea(t *testing.T) {
+	old := workAreaOf
+	t.Cleanup(func() { workAreaOf = old })
+	small := rect{Left: 100, Top: 50, Right: 900, Bottom: 450} // 800x400 px
+	workAreaOf = func(uintptr) (rect, bool) { return small, true }
+
+	resized := make(chan [2]int, 10)
+	w := testWindow(t, Options{Title: "test", Width: 460, Height: 546,
+		OnResize: func(cx, cy int) { resized <- [2]int{cx, cy} }}, nil)
+	check := func(when string) {
+		var r rect
+		procGetWindowRect.Call(w.hwnd, uintptr(unsafe.Pointer(&r)))
+		if r.Top < small.Top || r.Bottom > small.Bottom || r.Left < small.Left || r.Right > small.Right {
+			t.Errorf("%s: window %+v outside the work area %+v", when, r, small)
+		}
+		_, cy := w.ClientSize()
+		if cy >= 546 && scale(546, w.dpi) > int(small.Bottom-small.Top) {
+			t.Errorf("%s: client height %d DIPs not shrunk", when, cy)
+		}
+	}
+	onUI(t, w, func() { check("at creation") })
+	onUI(t, w, func() {
+		w.setDPI(w.dpi*2, nil)
+		check("after a DPI change")
+	})
+	select {
+	case got := <-resized:
+		_, cy := 0, 0
+		onUI(t, w, func() { _, cy = w.ClientSize() })
+		if got[1] != cy {
+			t.Errorf("OnResize got height %d, ClientSize says %d", got[1], cy)
+		}
+	case <-time.After(2 * time.Second):
+		t.Fatal("OnResize not called after the DPI change")
+	}
+}
+
+func TestFullSizeWhenItFits(t *testing.T) {
+	old := workAreaOf
+	t.Cleanup(func() { workAreaOf = old })
+	workAreaOf = func(uintptr) (rect, bool) { return rect{0, 0, 4000, 3000}, true }
+	w := testWindow(t, Options{Title: "test", Width: 300, Height: 200}, nil)
+	onUI(t, w, func() {
+		if cx, cy := w.ClientSize(); cx != 300 || cy != 200 {
+			t.Errorf("client %dx%d DIPs, want 300x200", cx, cy)
+		}
+	})
+}
+
+func TestTrayClickRestores(t *testing.T) {
+	w := testWindow(t, Options{Title: "test", Width: 300, Height: 200}, nil)
+	onUI(t, w, func() {
+		procShowWindow.Call(w.hwnd, 7) // SW_SHOWMINNOACTIVE
+		if ic, _, _ := procIsIconic.Call(w.hwnd); ic == 0 {
+			t.Skip("window could not be minimised")
+		}
+		procSendMessageW.Call(w.hwnd, wmTray, trayID, wmLButtonUp)
+		if ic, _, _ := procIsIconic.Call(w.hwnd); ic != 0 {
+			t.Error("window still minimised after a tray click")
+		}
+		procShowWindow.Call(w.hwnd, swHide)
+	})
+}
+
+func TestTextHeightAndRect(t *testing.T) {
+	var l *Control
+	w := testWindow(t, Options{Title: "test", Width: 300, Height: 200}, func(w *Window) {
+		l = w.Label(10, 20, 200, 30, "short")
+	})
+	onUI(t, w, func() {
+		if x, y, cx, cy := l.Rect(); x != 10 || y != 20 || cx != 200 || cy != 30 {
+			t.Errorf("Rect = %d,%d %dx%d", x, y, cx, cy)
+		}
+		one := l.TextHeight()
+		l.SetText(strings.Repeat("word ", 60))
+		many := l.TextHeight()
+		if one <= 0 || many < 3*one {
+			t.Errorf("TextHeight: one line %d, wrapped text %d", one, many)
+		}
+	})
 }
