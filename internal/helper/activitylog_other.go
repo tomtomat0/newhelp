@@ -7,11 +7,13 @@ import (
 	"io/fs"
 	"os"
 	"path/filepath"
+
+	"github.com/tomtomat0/newhelp/internal/device"
 )
 
 // ActivityLogDir is where the helper would keep the activity log. (The
 // helper runs on Windows; this keeps the package building elsewhere.)
-func ActivityLogDir() string { return "/var/lib/remotehelp" }
+func ActivityLogDir() string { return device.DataDir() }
 
 // prepareLogDir makes l.dir, readable by everyone and writable by its owner;
 // an existing one must be a real folder, not a link.

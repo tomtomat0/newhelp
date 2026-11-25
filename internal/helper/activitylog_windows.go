@@ -2,63 +2,28 @@ package helper
 
 import (
 	"errors"
-	"path/filepath"
 	"unsafe"
 
 	"golang.org/x/sys/windows"
+
+	"github.com/tomtomat0/newhelp/internal/device"
 )
 
-// ActivityLogDir is where the helper keeps the activity log:
-// <system drive>\ProgramData\RemoteHelp. The system drive comes from
-// GetSystemWindowsDirectory, not from the environment (the ProgramData and
-// SystemDrive variables, which the ProgramData known folder also expands),
-// since the helpee's account could point those at a folder it controls.
-func ActivityLogDir() string {
-	vol := `C:`
-	if win, err := windows.GetSystemWindowsDirectory(); err == nil && filepath.VolumeName(win) != "" {
-		vol = filepath.VolumeName(win)
-	}
-	return vol + `\ProgramData\RemoteHelp`
-}
+// ActivityLogDir is where the helper keeps the activity log, the data
+// folder it shares with the service: device.DataDir().
+func ActivityLogDir() string { return device.DataDir() }
 
 // prepareLogDir makes l.dir with l.sddl as its access, or finds it there,
 // and opens it without following links, keeping the handle in l.dirH for
-// the whole run. The handle does not share delete access, so the folder
-// cannot be renamed, deleted or swapped for a junction while it is held.
-// The folder must be a real folder (not a junction or link) owned by a
-// trusted owner, or errUnsafeLog is returned; its access is then (re)set to
-// l.sddl on the folder alone (not passed on to what is in it, which could
-// be links). All checks are made on the held handle.
+// the whole run (see device.OpenTrustedDir: the folder must be a real folder
+// owned by a trusted owner, or errUnsafeLog is returned).
 func prepareLogDir(l *ActivityLog) error {
-	sd, err := windows.SecurityDescriptorFromString(l.sddl)
-	if err != nil {
-		return err
-	}
-	p, err := windows.UTF16PtrFromString(l.dir)
-	if err != nil {
-		return err
-	}
-	sa := &windows.SecurityAttributes{SecurityDescriptor: sd}
-	sa.Length = uint32(unsafe.Sizeof(*sa))
-	if err := windows.CreateDirectory(p, sa); err != nil && !errors.Is(err, windows.ERROR_ALREADY_EXISTS) {
-		return err
-	}
-	h, err := windows.CreateFile(p,
-		windows.READ_CONTROL|windows.WRITE_DAC|windows.FILE_READ_ATTRIBUTES|windows.FILE_LIST_DIRECTORY|windows.FILE_TRAVERSE|windows.SYNCHRONIZE,
-		windows.FILE_SHARE_READ|windows.FILE_SHARE_WRITE, // no FILE_SHARE_DELETE: it stays where it is
-		nil, windows.OPEN_EXISTING, windows.FILE_FLAG_BACKUP_SEMANTICS|windows.FILE_FLAG_OPEN_REPARSE_POINT, 0)
-	if err != nil {
-		return errUnsafeLog // can't check it: don't use it
-	}
-	var info windows.ByHandleFileInformation
-	if err := windows.GetFileInformationByHandle(h, &info); err != nil ||
-		info.FileAttributes&windows.FILE_ATTRIBUTE_REPARSE_POINT != 0 || info.FileAttributes&windows.FILE_ATTRIBUTE_DIRECTORY == 0 ||
-		!trustedOwner(l, h) ||
-		// SetKernelObjectSecurity, unlike SetSecurityInfo, does not pass
-		// the new access on to what is in the folder.
-		windows.SetKernelObjectSecurity(h, windows.DACL_SECURITY_INFORMATION|windows.PROTECTED_DACL_SECURITY_INFORMATION, sd) != nil {
-		windows.CloseHandle(h)
+	h, err := device.OpenTrustedDir(l.dir, l.sddl, true, l.trusted)
+	if errors.Is(err, device.ErrUnsafe) {
 		return errUnsafeLog
+	}
+	if err != nil {
+		return err
 	}
 	l.dirH = uintptr(h)
 	return nil
@@ -75,12 +40,7 @@ func closeLogDir(l *ActivityLog) {
 
 // trustedOwner reports whether the object h is owned by a trusted owner.
 func trustedOwner(l *ActivityLog, h windows.Handle) bool {
-	sd, err := windows.GetSecurityInfo(h, windows.SE_FILE_OBJECT, windows.OWNER_SECURITY_INFORMATION)
-	if err != nil {
-		return false
-	}
-	owner, _, err := sd.Owner()
-	return err == nil && owner != nil && l.trusted(owner.String())
+	return device.OwnerTrusted(h, l.trusted)
 }
 
 // openInLogDir opens name in the held folder, never following a reparse

@@ -12,6 +12,7 @@ import (
 
 	"golang.org/x/sys/windows"
 
+	"github.com/tomtomat0/newhelp/internal/device"
 	"github.com/tomtomat0/newhelp/internal/proto"
 )
 
@@ -36,9 +37,9 @@ func testActivityLog(t *testing.T, base string, userFull bool) *ActivityLog {
 	l := NewActivityLog(filepath.Join(base, "RemoteHelp"), "de")
 	l.now = func() time.Time { return time.Date(2026, 11, 25, 9, 30, 5, 0, time.Local) }
 	if userFull {
-		l.sddl = logDirSDDL + "(A;OICI;FA;;;" + user + ")"
+		l.sddl = device.DataDirSDDL + "(A;OICI;FA;;;" + user + ")"
 	}
-	l.trusted = func(sid string) bool { return sid == user || sid == sidAdministrators || sid == sidSystem }
+	l.trusted = func(sid string) bool { return sid == user || device.TrustedSID(sid) }
 	t.Cleanup(func() {
 		sd, err := windows.SecurityDescriptorFromString("D:P(A;OICI;FA;;;" + user + ")")
 		if err != nil {
@@ -118,7 +119,7 @@ func checkProtectedDACL(t *testing.T, dir, allowed string) {
 		if sid == "S-1-5-32-545" {
 			sawUsers = true
 		}
-		if sid == sidSystem || sid == sidAdministrators || sid == allowed {
+		if sid == device.SIDSystem || sid == device.SIDAdministrators || sid == allowed {
 			continue
 		}
 		if ace.Header.AceType == windows.ACCESS_ALLOWED_ACE_TYPE && ace.Mask&writeAccess != 0 {
@@ -208,7 +209,7 @@ func TestActivityLogExistingFolder(t *testing.T) {
 		t.Fatal(err)
 	}
 	l = testActivityLog(t, base, true)
-	l.trusted = func(sid string) bool { return sid == sidAdministrators || sid == sidSystem } // as in the helper
+	l.trusted = func(sid string) bool { return device.TrustedSID(sid) } // as in the helper
 	logLines(l, "line")
 	if !l.off.Load() {
 		t.Fatal("the log is on for a folder owned by a user")

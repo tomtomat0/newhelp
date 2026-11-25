@@ -8,6 +8,7 @@ import (
 	"sync/atomic"
 	"time"
 
+	"github.com/tomtomat0/newhelp/internal/device"
 	"github.com/tomtomat0/newhelp/internal/i18n"
 )
 
@@ -20,19 +21,6 @@ const (
 	limitActivityLog = 2 << 20
 	// logQueue is how many lines wait for the writer; more are dropped.
 	logQueue = 256
-)
-
-// logDirSDDL is the access the log folder gets: full control for SYSTEM and
-// Administrators, inherited by what is in it, and read only for Users. The
-// folder sits in %ProgramData%, where every user may create folders, and
-// the helper writes it with administrator rights: users must not be able to
-// put links in it.
-const logDirSDDL = "D:P(A;OICI;FA;;;SY)(A;OICI;FA;;;BA)(A;OICI;0x1200a9;;;BU)"
-
-// Trusted owners of the log folder and files: Administrators and SYSTEM.
-const (
-	sidAdministrators = "S-1-5-32-544"
-	sidSystem         = "S-1-5-18"
 )
 
 // Names of the log files in the folder.
@@ -64,9 +52,9 @@ type logFile interface {
 //
 // The helper runs elevated and the folder is in %ProgramData%, which users
 // can write to, so it is careful not to be redirected: it makes the folder
-// with logDirSDDL, and if the folder is already there it must be a real
+// with device.DataDirSDDL, and if the folder is already there it must be a real
 // folder owned by Administrators or SYSTEM (its access is then reset to
-// logDirSDDL). It then keeps the folder open for the whole run, so it
+// device.DataDirSDDL). It then keeps the folder open for the whole run, so it
 // cannot be renamed, deleted or replaced, and opens and renames the log
 // files relative to that handle. activity.log and activity.log.1 must not
 // be links, and activity.log must be owned by Administrators or SYSTEM.
@@ -75,7 +63,7 @@ type ActivityLog struct {
 	dir        string
 	max, limit int64            // rotate at max; stop writing at limit if rotating fails
 	now        func() time.Time // the clock, for tests
-	sddl       string           // the folder's access (logDirSDDL; tests add themselves)
+	sddl       string           // the folder's access (device.DataDirSDDL; tests add themselves)
 	trusted    func(sid string) bool
 	hook       func() // tests: runs in the writer before each line
 	lang       string // the language of the line about dropped lines
@@ -106,8 +94,8 @@ type logItem struct {
 // the language of the line saying that lines were dropped.
 func NewActivityLog(dir, lang string) *ActivityLog {
 	return &ActivityLog{
-		dir: dir, lang: lang, max: maxActivityLog, limit: limitActivityLog, now: time.Now, sddl: logDirSDDL,
-		trusted: func(sid string) bool { return sid == sidAdministrators || sid == sidSystem },
+		dir: dir, lang: lang, max: maxActivityLog, limit: limitActivityLog, now: time.Now, sddl: device.DataDirSDDL,
+		trusted: device.TrustedSID,
 		lines:   make(chan logItem, logQueue),
 		stop:    make(chan struct{}),
 		done:    make(chan struct{}),
