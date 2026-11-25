@@ -111,11 +111,11 @@ func (u *fakeUI) AskAllow(ctx context.Context, _ string, _ proto.Mode) bool {
 	}
 	return u.allow
 }
-func (u *fakeUI) Activity(helper.ActivityKind, string)       {}
-func (u *fakeUI) Ended(reason string)                        { u.mu.Lock(); u.ended = append(u.ended, reason); u.mu.Unlock() }
-func (u *fakeUI) ScreenViewOn() bool                         { return u.screenOn }
-func (u *fakeUI) AskScreenView(context.Context, string) bool { return u.screenOn }
-func (u *fakeUI) ModeChanged(proto.Mode)                     {}
+func (u *fakeUI) Activity(helper.ActivityKind, string)               {}
+func (u *fakeUI) Ended(reason string)                                { u.mu.Lock(); u.ended = append(u.ended, reason); u.mu.Unlock() }
+func (u *fakeUI) ScreenViewOn() bool                                 { return u.screenOn }
+func (u *fakeUI) AskScreenView(context.Context, string, string) bool { return u.screenOn }
+func (u *fakeUI) ModeChanged(proto.Mode)                             {}
 func (u *fakeUI) Endeds() []string {
 	u.mu.Lock()
 	defer u.mu.Unlock()
@@ -1103,11 +1103,11 @@ func (u *askRecorder) AskAllow(context.Context, string, proto.Mode) bool {
 	u.asked <- struct{}{}
 	return true
 }
-func (u *askRecorder) Activity(helper.ActivityKind, string)       {}
-func (u *askRecorder) Ended(string)                               {}
-func (u *askRecorder) ScreenViewOn() bool                         { return false }
-func (u *askRecorder) AskScreenView(context.Context, string) bool { return false }
-func (u *askRecorder) ModeChanged(proto.Mode)                     {}
+func (u *askRecorder) Activity(helper.ActivityKind, string)               {}
+func (u *askRecorder) Ended(string)                                       {}
+func (u *askRecorder) ScreenViewOn() bool                                 { return false }
+func (u *askRecorder) AskScreenView(context.Context, string, string) bool { return false }
+func (u *askRecorder) ModeChanged(proto.Mode)                             {}
 
 func TestConnectErrorsHaveOnePrefix(t *testing.T) {
 	r := newRig(t)

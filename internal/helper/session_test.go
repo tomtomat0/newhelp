@@ -117,6 +117,7 @@ type fakeUI struct {
 	screenOn     bool     // screen view is on
 	screenAnswer bool     // AskScreenView switches it on
 	screenAsks   []string // supporters AskScreenView was called with
+	screenNotes  []string // the notes AskScreenView was called with
 	// screenHold makes AskScreenView signal on screenAsking and wait for
 	// its ctx to end.
 	screenHold   bool
@@ -147,9 +148,10 @@ func (u *fakeUI) ScreenViewOn() bool {
 // AskScreenView records who asked. With screenHold it signals on
 // screenAsking and waits for ctx to end; otherwise it switches screen view
 // on if screenAnswer is set.
-func (u *fakeUI) AskScreenView(ctx context.Context, supporter string) bool {
+func (u *fakeUI) AskScreenView(ctx context.Context, supporter, note string) bool {
 	u.mu.Lock()
 	u.screenAsks = append(u.screenAsks, supporter)
+	u.screenNotes = append(u.screenNotes, note)
 	if u.screenAnswer {
 		u.screenOn = true
 	}
@@ -173,6 +175,12 @@ func (u *fakeUI) ScreenAsks() []string {
 	u.mu.Lock()
 	defer u.mu.Unlock()
 	return append([]string(nil), u.screenAsks...)
+}
+
+func (u *fakeUI) ScreenNotes() []string {
+	u.mu.Lock()
+	defer u.mu.Unlock()
+	return append([]string(nil), u.screenNotes...)
 }
 
 func (u *fakeUI) Activity(kind ActivityKind, detail string) {
@@ -1338,6 +1346,11 @@ func TestAskScreenView(t *testing.T) {
 	if asks := h.ui.ScreenAsks(); len(asks) != 2 || asks[0] != "Tom" || asks[1] != "Tom" {
 		t.Fatalf("asked with %q", asks)
 	}
+	// The helpee's prompt gets the note, made printable and cut like the
+	// activity line's.
+	if notes := h.ui.ScreenNotes(); len(notes) != 2 || notes[0] != "To see the error" || notes[1] != "" {
+		t.Fatalf("asked with notes %q", notes)
+	}
 
 	// Already on: answered without asking or logging.
 	acts := len(h.ui.Acts())
@@ -1354,6 +1367,48 @@ func TestAskScreenView(t *testing.T) {
 	h.capt.img = testImage
 	h.send(proto.TScreenshot, "s1", proto.Screenshot{})
 	h.recvType(proto.TImage, "s1", nil)
+}
+
+// TestAskScreenViewNoteIsPrintable: the note reaches the prompt made
+// printable and cut to 80 characters.
+func TestAskScreenViewNoteIsPrintable(t *testing.T) {
+	h := started(t, proto.ModeSupervised)
+	h.send(proto.TAskScreenView, "a1", proto.AskScreenView{Note: "\x1b[2JBitte\u202e " + strings.Repeat("x", 100)})
+	h.recvType(proto.TScreenView, "a1", nil)
+	notes := h.ui.ScreenNotes()
+	if len(notes) != 1 || strings.ContainsAny(notes[0], "\x1b\u202e") || utf8.RuneCountInString(notes[0]) != 80 {
+		t.Fatalf("note %q", notes)
+	}
+}
+
+// TestAskScreenViewTimesOut: an unanswered screen view question closes after
+// AskScreenViewTimeout and is answered off, so the session is free for the
+// next request.
+func TestAskScreenViewTimesOut(t *testing.T) {
+	h := started(t, proto.ModeSupervised)
+	h.ui.mu.Lock()
+	h.ui.screenHold, h.ui.screenAsking = true, make(chan struct{}, 1)
+	h.ui.mu.Unlock()
+	h.send(proto.TAskScreenView, "a1", proto.AskScreenView{})
+	select {
+	case <-h.ui.screenAsking:
+	case <-time.After(2 * time.Second):
+		t.Fatal("the helpee was not asked")
+	}
+	h.clock.Advance(AskScreenViewTimeout - time.Second)
+	h.run("r1", "Get-Date", 0, "")
+	h.recvType(proto.TError, "r1", nil) // busy: still asking
+	h.clock.Advance(time.Second)
+	var sv proto.ScreenView
+	h.recvType(proto.TScreenView, "a1", &sv)
+	if sv.On {
+		t.Fatal("screen view on after the question timed out")
+	}
+	h.ui.mu.Lock()
+	h.ui.screenHold = false
+	h.ui.mu.Unlock()
+	h.run("r2", "Get-Date", 0, "")
+	h.recvType(proto.TResult, "r2", nil)
 }
 
 // TestAskScreenViewClosedByEnd: when the supporter ends the session while

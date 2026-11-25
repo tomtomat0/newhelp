@@ -38,6 +38,11 @@ const (
 // maxStatus is the most characters the status line shows.
 const maxStatus = 300
 
+// allowDelay is how long Allow stays disabled once a question opens, so a
+// click meant for something else (the helpee was about to click where the
+// button appears) cannot consent.
+const allowDelay = time.Second
+
 // errWindowClosed is returned by WaitRetry when the window is gone.
 var errWindowClosed = errors.New("the window was closed")
 
@@ -73,6 +78,7 @@ type WindowUI struct {
 	retry                 chan struct{} // waiting for New code, if not nil
 	ended                 bool          // Ended has been called
 	finished              bool          // Finished has been called
+	allowDelay            time.Duration // allowDelay; tests set it
 }
 
 // question is an open Allow/Deny question.
@@ -89,7 +95,7 @@ func NewWindowUI(lang string, noAdmin bool) (*WindowUI, error) {
 }
 
 func newWindowUI(lang string, noAdmin, hidden bool) (*WindowUI, error) {
-	u := &WindowUI{lang: lang, done: make(chan struct{}), mode: proto.ModeSupervised}
+	u := &WindowUI{lang: lang, done: make(chan struct{}), mode: proto.ModeSupervised, allowDelay: allowDelay}
 	title := "RemoteHelp"
 	if noAdmin {
 		title = u.text("title_no_admin")
@@ -227,9 +233,11 @@ func (u *WindowUI) text(key string, args ...any) string {
 	return s
 }
 
-func (u *WindowUI) modeText(mode proto.Mode) string {
+// bannerMode names mode in the banner, which has room for less than the
+// Allow question: "changes need approval" or "changes without asking".
+func (u *WindowUI) bannerMode(mode proto.Mode) string {
 	if mode == proto.ModeAuto {
-		return u.text("mode_auto")
+		return u.text("banner_auto")
 	}
 	return u.text("mode_supervised")
 }
@@ -250,7 +258,7 @@ func (u *WindowUI) setBanner(connected bool) {
 	fg, bg, text := uint32(idleFG), uint32(idleBG), u.text("banner_idle")
 	if connected {
 		fg, bg = connectedFG, connectedBG
-		text = "● " + u.text("banner_connected", u.supporter, u.modeText(u.mode))
+		text = "● " + u.text("banner_connected", u.supporter, u.bannerMode(u.mode))
 	}
 	for _, c := range u.bannerEdges {
 		c.SetColors(fg, bg)
@@ -303,7 +311,8 @@ func (u *WindowUI) Status(key string, args ...any) {
 
 // openQuestion shows q with text in place of the code and draws the
 // helpee's attention (UI thread). Focus moves to the activity list so a key
-// pressed meanwhile can't answer it.
+// pressed meanwhile can't answer it, and Allow stays disabled for
+// allowDelay so a click meant for something else can't either.
 func (u *WindowUI) openQuestion(q *question, text string) {
 	if u.ask != nil {
 		old := u.ask
@@ -314,6 +323,16 @@ func (u *WindowUI) openQuestion(q *question, text string) {
 	u.showCodePanel(false)
 	u.prompt.SetText(text)
 	u.activity.Focus()
+	u.allow.Enable(u.allowDelay <= 0)
+	if u.allowDelay > 0 {
+		time.AfterFunc(u.allowDelay, func() {
+			u.w.Post(func() {
+				if u.ask == q {
+					u.allow.Enable(true)
+				}
+			})
+		})
+	}
 	for _, c := range []*winui.Control{u.prompt, u.allow, u.deny} {
 		c.Show(true)
 	}
@@ -370,18 +389,23 @@ func (u *WindowUI) AskAllow(ctx context.Context, supporter string, mode proto.Mo
 	name := supporterName(supporter)
 	return u.askQuestion(ctx, q, func() {
 		u.mode, u.supporter = mode, name
-		u.openQuestion(q, u.text("allow_prompt", name, u.modeText(mode)))
+		u.openQuestion(q, u.text("allow_prompt", name, modeText(u.lang, mode)))
 	})
 }
 
-// AskScreenView asks the helpee to let supporter see the screen. Allow (or
-// ticking the check box meanwhile) switches screen view on. It returns
-// whether it did; false, closing the question, when ctx ends.
-func (u *WindowUI) AskScreenView(ctx context.Context, supporter string) bool {
+// AskScreenView asks the helpee to let supporter see the screen, giving the
+// supporter's note as the reason if there is one. Allow (or ticking the
+// check box meanwhile) switches screen view on. It returns whether it did;
+// false, closing the question, when ctx ends.
+func (u *WindowUI) AskScreenView(ctx context.Context, supporter, note string) bool {
 	q := &question{screen: true, answer: make(chan bool, 1)}
 	name := supporterName(supporter)
+	text := u.text("screen_prompt", name)
+	if note = noteOr(note, ""); note != "" {
+		text = u.text("screen_prompt_note", name, note)
+	}
 	return u.askQuestion(ctx, q, func() {
-		u.openQuestion(q, u.text("screen_prompt", name))
+		u.openQuestion(q, text)
 	})
 }
 

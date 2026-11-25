@@ -39,12 +39,12 @@ func (f fakeClassifier) ReadOnly(context.Context, string) (bool, string, error) 
 // fakeUI is the helpee: screen view is on if screenOn.
 type fakeUI struct{ screenOn bool }
 
-func (fakeUI) AskAllow(context.Context, string, proto.Mode) bool { return true }
-func (fakeUI) Activity(helper.ActivityKind, string)              {}
-func (fakeUI) Ended(string)                                      {}
-func (u fakeUI) ScreenViewOn() bool                              { return u.screenOn }
-func (u fakeUI) AskScreenView(context.Context, string) bool      { return u.screenOn }
-func (fakeUI) ModeChanged(proto.Mode)                            {}
+func (fakeUI) AskAllow(context.Context, string, proto.Mode) bool    { return true }
+func (fakeUI) Activity(helper.ActivityKind, string)                 {}
+func (fakeUI) Ended(string)                                         {}
+func (u fakeUI) ScreenViewOn() bool                                 { return u.screenOn }
+func (u fakeUI) AskScreenView(context.Context, string, string) bool { return u.screenOn }
+func (fakeUI) ModeChanged(proto.Mode)                               {}
 
 type fakeApprover struct {
 	approve bool

@@ -53,12 +53,12 @@ func (readOnly) ReadOnly(context.Context, string) (bool, string, error) { return
 
 type allowUI struct{}
 
-func (allowUI) AskAllow(context.Context, string, proto.Mode) bool { return true }
-func (allowUI) Activity(helper.ActivityKind, string)              {}
-func (allowUI) Ended(string)                                      {}
-func (allowUI) ScreenViewOn() bool                                { return false }
-func (allowUI) AskScreenView(context.Context, string) bool        { return false }
-func (allowUI) ModeChanged(proto.Mode)                            {}
+func (allowUI) AskAllow(context.Context, string, proto.Mode) bool  { return true }
+func (allowUI) Activity(helper.ActivityKind, string)               {}
+func (allowUI) Ended(string)                                       {}
+func (allowUI) ScreenViewOn() bool                                 { return false }
+func (allowUI) AskScreenView(context.Context, string, string) bool { return false }
+func (allowUI) ModeChanged(proto.Mode)                             {}
 
 type supervised struct{}
 
@@ -224,7 +224,7 @@ type screenUI struct {
 }
 
 func (u *screenUI) ScreenViewOn() bool { return u.on.Load() }
-func (u *screenUI) AskScreenView(context.Context, string) bool {
+func (u *screenUI) AskScreenView(context.Context, string, string) bool {
 	u.on.Store(u.answer)
 	return u.answer
 }

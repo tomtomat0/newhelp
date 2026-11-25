@@ -13,6 +13,7 @@ import (
 	"time"
 	"unicode/utf8"
 
+	"github.com/tomtomat0/newhelp/internal/i18n"
 	"github.com/tomtomat0/newhelp/internal/proto"
 	"github.com/tomtomat0/newhelp/internal/secure"
 )
@@ -26,6 +27,10 @@ const (
 	MaxSession = 8 * time.Hour
 	// IdleTimeout ends a session when no run has been received for this long.
 	IdleTimeout = 30 * time.Minute
+	// AskScreenViewTimeout closes a screen view question the helpee has not
+	// answered, which then counts as no: the supporter's session must not
+	// wait for an answer for hours.
+	AskScreenViewTimeout = 2 * time.Minute
 )
 
 // sendTimeout bounds every message the helper sends.
@@ -95,9 +100,11 @@ type UI interface {
 	// ScreenViewOn reports whether the helpee has switched screen view on.
 	// It is safe to call from any goroutine.
 	ScreenViewOn() bool
-	// AskScreenView asks the helpee to switch screen view on for supporter
-	// and returns whether it is on afterwards; false when ctx ends.
-	AskScreenView(ctx context.Context, supporter string) bool
+	// AskScreenView asks the helpee to switch screen view on for supporter,
+	// showing note (the supporter's reason, already made printable and cut;
+	// "" if none), and returns whether it is on afterwards; false when ctx
+	// ends.
+	AskScreenView(ctx context.Context, supporter, note string) bool
 	// ModeChanged tells the helpee the session's mode is now mode (only
 	// ever Auto → Supervised).
 	ModeChanged(mode proto.Mode)
@@ -105,16 +112,45 @@ type UI interface {
 
 // lockedUI makes sure Activity, Ended and ModeChanged are never called
 // concurrently: the session loop calls them for set_mode while a request's
-// worker may call Activity.
+// worker may call Activity. It also writes each activity to Deps.Log, so
+// every UI (window or console) gets the helpee's activity log.
 type lockedUI struct {
 	UI
-	mu sync.Mutex
+	log       func(line string) // Deps.Log; nil for none
+	lang      string            // the helpee's language, for the log
+	supporter string
+
+	mu   sync.Mutex
+	mode proto.Mode // the session's mode, for the log
 }
 
 func (u *lockedUI) Activity(kind ActivityKind, detail string) {
 	u.mu.Lock()
 	defer u.mu.Unlock()
 	u.UI.Activity(kind, detail)
+	u.logActivity(kind, detail)
+}
+
+// logActivity writes the activity's line to the log, in the helpee's
+// language and with the text the window shows; the session's start and end
+// name the supporter (u.mu held).
+func (u *lockedUI) logActivity(kind ActivityKind, detail string) {
+	if u.log == nil {
+		return
+	}
+	var line string
+	switch kind {
+	case ActConnected:
+		line = fmt.Sprintf(i18n.T(u.lang, "log_started"), supporterName(detail), modeText(u.lang, u.mode))
+	case ActEnded:
+		line = fmt.Sprintf(i18n.T(u.lang, "log_ended"), supporterName(u.supporter))
+	default:
+		var ok bool
+		if line, ok = activityText(u.lang, u.mode, kind, detail); !ok {
+			return
+		}
+	}
+	u.log(line)
 }
 
 func (u *lockedUI) Ended(reason string) {
@@ -126,7 +162,15 @@ func (u *lockedUI) Ended(reason string) {
 func (u *lockedUI) ModeChanged(mode proto.Mode) {
 	u.mu.Lock()
 	defer u.mu.Unlock()
+	u.mode = mode
 	u.UI.ModeChanged(mode)
+}
+
+// setMode notes the session's mode for the log.
+func (u *lockedUI) setMode(mode proto.Mode) {
+	u.mu.Lock()
+	defer u.mu.Unlock()
+	u.mode = mode
 }
 
 // Deps are Serve's collaborators.
@@ -143,6 +187,11 @@ type Deps struct {
 	// Now and After replace the real clock in tests; nil means time.Now and time.After.
 	Now   func() time.Time
 	After func(time.Duration) <-chan time.Time
+	// Log, if not nil, gets each line of the helpee's activity log: the
+	// session's start and end with the supporter's name and every activity,
+	// in the helpee's language (Info.Lang) as the window shows them, without
+	// the time. It must not block; ActivityLog.Add is one.
+	Log func(line string)
 	// WaitRetry is called by RunClient after maxHandshakeFailures failed
 	// handshakes in a row, so a relay or supporter can't keep guessing
 	// codes: it asks the helpee and returns once they want a new code, or
@@ -171,7 +220,8 @@ func Serve(ctx context.Context, ch Chan, supporter string, d Deps) error {
 	if d.After == nil {
 		d.After = time.After
 	}
-	d.UI = &lockedUI{UI: d.UI}
+	ui := &lockedUI{UI: d.UI, log: d.Log, lang: d.Info.Lang, supporter: supporter}
+	d.UI = ui
 	s := &session{ch: ch, d: d, supporter: supporter, sendCtx: context.WithoutCancel(ctx)}
 
 	// One long-lived reader: cancelling a Recv kills a secure channel, so it
@@ -223,6 +273,7 @@ func Serve(ctx context.Context, ch Chan, supporter string, d Deps) error {
 	if err := s.send(proto.THello, "", hello); err != nil {
 		return err
 	}
+	ui.setMode(mode)
 	d.UI.Activity(ActConnected, supporter)
 	return s.loop(ctx, msgs, mode, sessionEnd, idleEnd)
 }
@@ -668,14 +719,26 @@ func (s *session) handleSystemInfo(ctx context.Context, mode proto.Mode, id stri
 
 // handleAskScreenView answers an ask_screen_view request with whether
 // screen view is on. It needs no approval in either mode: the helpee is
-// asked, unless screen view is already on, in which case it is answered
-// at once and nothing is logged.
+// asked, with the note, unless screen view is already on, in which case it
+// is answered at once and nothing is logged. A question the helpee leaves
+// unanswered for AskScreenViewTimeout is closed and answered off.
 func (s *session) handleAskScreenView(ctx context.Context, mode proto.Mode, id string, r proto.AskScreenView) outcome {
 	if s.d.UI.ScreenViewOn() {
 		return outcome{proto.TScreenView, id, proto.ScreenView{On: true}}
 	}
-	s.d.UI.Activity(ActScreenViewAsked, noteOr(r.Note, ""))
-	on := s.d.UI.AskScreenView(ctx, s.supporter)
+	note := noteOr(r.Note, "")
+	s.d.UI.Activity(ActScreenViewAsked, note)
+	askCtx, cancel := context.WithCancel(ctx)
+	defer cancel()
+	timeout := s.d.After(AskScreenViewTimeout)
+	go func() {
+		select {
+		case <-timeout:
+			cancel()
+		case <-askCtx.Done():
+		}
+	}()
+	on := s.d.UI.AskScreenView(askCtx, s.supporter, note)
 	return outcome{proto.TScreenView, id, proto.ScreenView{On: on}}
 }
 

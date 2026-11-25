@@ -82,10 +82,6 @@ func (u *ConsoleUI) ShowCode(code string) {
 // asks again; end of input denies, and so does ctx ending (which also tells
 // the helpee the session has ended).
 func (u *ConsoleUI) AskAllow(ctx context.Context, supporter string, mode proto.Mode) bool {
-	modeKey := "mode_supervised"
-	if mode == proto.ModeAuto {
-		modeKey = "mode_auto"
-	}
 	u.mode = mode
 	in := u.freshInput()
 	type readLine struct {
@@ -93,7 +89,7 @@ func (u *ConsoleUI) AskAllow(ctx context.Context, supporter string, mode proto.M
 		err  error
 	}
 	for {
-		fmt.Fprintf(u.out, "\n%s ", u.text("allow_q", supporterName(supporter), u.text(modeKey)))
+		fmt.Fprintf(u.out, "\n%s ", u.text("allow_q", supporterName(supporter), modeText(u.lang, mode)))
 		// Each line is read on its own goroutine so ctx can end the question;
 		// a read left waiting goes on until the process exits, like
 		// WaitRetry's, and what it reads is dropped.
@@ -123,7 +119,7 @@ func (u *ConsoleUI) AskAllow(ctx context.Context, supporter string, mode proto.M
 func (u *ConsoleUI) ScreenViewOn() bool { return false }
 
 // AskScreenView returns false without asking: the console has no screen view.
-func (u *ConsoleUI) AskScreenView(ctx context.Context, supporter string) bool { return false }
+func (u *ConsoleUI) AskScreenView(ctx context.Context, supporter, note string) bool { return false }
 
 // answer interprets an answer to the Allow question; ok is false if it is
 // neither yes nor no.
@@ -142,9 +138,13 @@ func (u *ConsoleUI) answer(line string) (allow, ok bool) {
 }
 
 // Activity logs what happened, with the time. The session ending is shown by
-// Ended, so ActEnded prints nothing.
+// Ended, so ActEnded prints nothing. The console has no End session button,
+// so the connected line says to close the window.
 func (u *ConsoleUI) Activity(kind ActivityKind, detail string) {
 	line, ok := activityText(u.lang, u.mode, kind, detail)
+	if kind == ActConnected {
+		line = u.text("connected_console", supporterName(detail))
+	}
 	if !ok {
 		return
 	}

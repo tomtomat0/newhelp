@@ -38,6 +38,9 @@ func newTestWindowUI(t *testing.T, lang string) *WindowUI {
 	if m.err != nil {
 		t.Skipf("no window: %v", m.err)
 	}
+	// Allow is clickable at once, so tests need not wait; TestWindowUIAllowDelay
+	// sets the delay back.
+	m.u.allowDelay = 0
 	t.Cleanup(func() {
 		m.u.Destroy()
 		select {
@@ -129,6 +132,50 @@ func TestWindowUIAskAllow(t *testing.T) {
 	}
 }
 
+// TestWindowUIAllowDelay: Allow stays disabled for a while after the Allow
+// and screen view prompts open, so a click meant for something else can't
+// consent; Deny works at once.
+func TestWindowUIAllowDelay(t *testing.T) {
+	if allowDelay != time.Second {
+		t.Fatalf("allowDelay = %v, want 1s", allowDelay)
+	}
+	u := newTestWindowUI(t, "en")
+	const delay = 300 * time.Millisecond
+	onUI(t, u, func() { u.allowDelay = delay })
+	for _, screen := range []bool{false, true} {
+		ans := make(chan bool, 1)
+		opened := time.Now()
+		if screen {
+			go func() { ans <- u.AskScreenView(context.Background(), "Tom", "") }()
+		} else {
+			go func() { ans <- u.AskAllow(context.Background(), "Tom", proto.ModeSupervised) }()
+		}
+		waitUI(t, u, "the prompt", func() bool { return promptOpen(u) })
+		onUI(t, u, func() {
+			if u.allow.Enabled() {
+				t.Errorf("screen %v: Allow enabled as the prompt opened", screen)
+			}
+			if !u.deny.Enabled() {
+				t.Errorf("screen %v: Deny disabled", screen)
+			}
+			u.allow.Click() // too early: ignored
+		})
+		select {
+		case <-ans:
+			t.Fatalf("screen %v: an early click on Allow answered", screen)
+		case <-time.After(50 * time.Millisecond):
+		}
+		waitUI(t, u, "Allow to be enabled", func() bool { return u.allow.Enabled() })
+		if d := time.Since(opened); d < delay {
+			t.Fatalf("screen %v: Allow enabled after %v, want at least %v", screen, d, delay)
+		}
+		onUI(t, u, func() { u.allow.Click() })
+		if !waitBool(t, ans) {
+			t.Fatalf("screen %v: Allow after the delay answered false", screen)
+		}
+	}
+}
+
 func TestWindowUICloseDuringPrompt(t *testing.T) {
 	u := newTestWindowUI(t, "en")
 	ctx, cancel := context.WithCancel(context.Background())
@@ -197,10 +244,10 @@ func TestWindowUIScreenToggle(t *testing.T) {
 
 	// Asked by the supporter: Allow switches it on and ticks the check box.
 	ans := make(chan bool, 1)
-	go func() { ans <- u.AskScreenView(context.Background(), "Tom") }()
+	go func() { ans <- u.AskScreenView(context.Background(), "Tom", "Den Fehler ansehen") }()
 	waitUI(t, u, "the screen view prompt", func() bool { return promptOpen(u) })
 	onUI(t, u, func() {
-		if got, want := u.prompt.Text(), "Tom asks to see your screen. Allow?"; got != want {
+		if got, want := u.prompt.Text(), "Tom asks to see your screen: Den Fehler ansehen. Allow?"; got != want {
 			t.Errorf("prompt %q, want %q", got, want)
 		}
 		u.allow.Click()
@@ -222,15 +269,20 @@ func TestWindowUIScreenToggle(t *testing.T) {
 	}
 
 	// Deny leaves it off.
-	go func() { ans <- u.AskScreenView(context.Background(), "Tom") }()
+	go func() { ans <- u.AskScreenView(context.Background(), "Tom", "") }()
 	waitUI(t, u, "the screen view prompt", func() bool { return promptOpen(u) })
-	onUI(t, u, func() { u.deny.Click() })
+	onUI(t, u, func() {
+		if got, want := u.prompt.Text(), "Tom asks to see your screen. Allow?"; got != want {
+			t.Errorf("prompt without a note %q, want %q", got, want)
+		}
+		u.deny.Click()
+	})
 	if waitBool(t, ans) || u.ScreenViewOn() {
 		t.Fatal("screen view on after Deny")
 	}
 
 	// Ticking the check box while asked answers the question.
-	go func() { ans <- u.AskScreenView(context.Background(), "Tom") }()
+	go func() { ans <- u.AskScreenView(context.Background(), "Tom", "") }()
 	waitUI(t, u, "the screen view prompt", func() bool { return promptOpen(u) })
 	onUI(t, u, func() { u.screen.Click() })
 	if !waitBool(t, ans) {
@@ -258,7 +310,7 @@ func TestWindowUIActivityGerman(t *testing.T) {
 	go func() { ans <- u.AskAllow(context.Background(), "Tom", proto.ModeAuto) }()
 	waitUI(t, u, "the Allow prompt", func() bool { return promptOpen(u) })
 	onUI(t, u, func() {
-		if got, want := u.prompt.Text(), "Tom möchte sich mit diesem PC verbinden (automatisch). Erlauben?"; got != want {
+		if got, want := u.prompt.Text(), "Tom möchte sich mit diesem PC verbinden (automatisch – Änderungen ohne Rückfrage). Erlauben?"; got != want {
 			t.Errorf("prompt %q, want %q", got, want)
 		}
 		if u.allow.Text() != "Erlauben" || u.deny.Text() != "Ablehnen" {
@@ -277,7 +329,7 @@ func TestWindowUIActivityGerman(t *testing.T) {
 	u.Activity(ActScreenshot, "")
 	u.Activity(ActSystemInfo, "Treiber prüfen")
 	onUI(t, u, func() {
-		if got, want := u.bannerText.Text(), "● Verbunden: Tom – automatisch"; got != want {
+		if got, want := u.bannerText.Text(), "● Verbunden: Tom – Änderungen ohne Rückfrage"; got != want {
 			t.Errorf("banner %q, want %q", got, want)
 		}
 		if got := u.end.Text(); got != "Sitzung beenden" {
@@ -289,9 +341,12 @@ func TestWindowUIActivityGerman(t *testing.T) {
 		if got := u.actTitle.Text(); got != "Aktivität" {
 			t.Errorf("activity title %q", got)
 		}
+		if got, want := u.status.Text(), "Verbunden: Tom. Klicken Sie auf „Sitzung beenden“, um die Sitzung zu beenden."; got != want {
+			t.Errorf("status %q, want %q", got, want)
+		}
 		lines := u.activity.Lines()
 		want := []string{
-			"Verbunden: Tom. Schließen Sie dieses Fenster, um die Sitzung zu beenden.",
+			"Verbunden: Tom. Klicken Sie auf „Sitzung beenden“, um die Sitzung zu beenden.",
 			"Ausgeführt: Get-Service",
 			`Datei gelesen: C:\a.txt`,
 			"Bildschirmfoto aufgenommen",
@@ -513,7 +568,7 @@ func TestWindowUIAskAfterCtxDone(t *testing.T) {
 	u := newTestWindowUI(t, "en")
 	ctx, cancel := context.WithCancel(context.Background())
 	cancel()
-	if u.AskAllow(ctx, "Tom", proto.ModeSupervised) || u.AskScreenView(ctx, "Tom") {
+	if u.AskAllow(ctx, "Tom", proto.ModeSupervised) || u.AskScreenView(ctx, "Tom", "") {
 		t.Fatal("answer true with ctx done")
 	}
 	onUI(t, u, func() {

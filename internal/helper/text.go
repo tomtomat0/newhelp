@@ -62,6 +62,16 @@ func supporterName(name string) string {
 	return noteOr(name, "?")
 }
 
+// modeText names mode for the helpee in lang, as the Allow question and the
+// activity log say it: "changes need approval" or "automatic – changes
+// without asking".
+func modeText(lang string, mode proto.Mode) string {
+	if mode == proto.ModeAuto {
+		return i18n.T(lang, "mode_auto")
+	}
+	return i18n.T(lang, "mode_supervised")
+}
+
 // activityText is the helpee's activity log line for kind, without the
 // time, in lang; mode tells whether a run was approved or automatic. ok is
 // false for ActEnded, which the UI reports through Ended. Texts with a

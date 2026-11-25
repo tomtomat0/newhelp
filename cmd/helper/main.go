@@ -96,6 +96,9 @@ func deps(ui helper.UI, lang string, waitRetry func(context.Context) error) help
 		Info:       helper.HostInfo(lang),
 		Capture:    func(ctx context.Context) (proto.Image, error) { return screen.Shot(maxShot) },
 		SystemInfo: helper.NewSystemInfo(exec),
+		// The helpee's own record of what was done, in
+		// %ProgramData%\RemoteHelp\activity.log.
+		Log: helper.NewActivityLog(helper.ActivityLogDir()).Add,
 		// After several failed handshakes, show no new code until the
 		// helpee asks for one.
 		WaitRetry: waitRetry,

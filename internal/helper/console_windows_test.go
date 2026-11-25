@@ -132,7 +132,7 @@ func TestConsoleNoScreenView(t *testing.T) {
 	if ui.ScreenViewOn() {
 		t.Fatal("ScreenViewOn = true")
 	}
-	if ui.AskScreenView(context.Background(), "Tom") {
+	if ui.AskScreenView(context.Background(), "Tom", "Bitte") {
 		t.Fatal("AskScreenView = true")
 	}
 	if ui.ScreenViewOn() {
@@ -154,7 +154,7 @@ func TestConsoleWaitEnterIgnoresStaleInput(t *testing.T) {
 func TestConsoleAskAllowText(t *testing.T) {
 	ui, out := newTestConsole("de", "j\n")
 	ui.AskAllow(context.Background(), "Tom", proto.ModeAuto)
-	if want := "Tom möchte sich mit diesem PC verbinden (automatisch). Erlauben? [J/N]"; !strings.Contains(out.String(), want) {
+	if want := "Tom möchte sich mit diesem PC verbinden (automatisch – Änderungen ohne Rückfrage). Erlauben? [J/N]"; !strings.Contains(out.String(), want) {
 		t.Fatalf("output %q lacks %q", out, want)
 	}
 	ui, out = newTestConsole("en", "y\n")
