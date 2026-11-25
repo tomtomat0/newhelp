@@ -318,7 +318,11 @@ Record the results in the PR description.
   M3.
 - The helper keeps the helpee's own record of each session, in plain
   language and their language, in `%ProgramData%\RemoteHelp\activity.log`
-  (rotated to `activity.log.1` at 1 MB).
+  (rotated to `activity.log.1` at 1 MB). Users can read the folder; only
+  SYSTEM and Administrators can change it. A `RemoteHelp` folder that is a
+  link or is owned by someone else, or a log file that is a link, is not
+  used: nothing is logged for that run. Without administrator rights
+  (`--no-admin`) no log is kept.
 - File tools take full local paths only (such as `C:\Users\Public\a.txt`).
   Relative paths, UNC paths (`\\server\share`), device paths
   (`\\?\...`), alternate data streams and reserved device names are

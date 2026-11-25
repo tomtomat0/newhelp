@@ -89,6 +89,15 @@ func run() int {
 // deps are the session's collaborators for ui.
 func deps(ui helper.UI, lang string, waitRetry func(context.Context) error) helper.Deps {
 	exec := helper.NewPowerShellExecutor(maxOutput)
+	// The helpee's own record of what was done, in
+	// %ProgramData%\RemoteHelp\activity.log. It is kept only with
+	// administrator rights: the folder and its files must be owned by
+	// Administrators, so a user cannot redirect the elevated helper's
+	// writes (--no-admin runs keep none).
+	var log func(string)
+	if helper.IsElevated() {
+		log = helper.NewActivityLog(helper.ActivityLogDir()).Add
+	}
 	return helper.Deps{
 		Exec:       exec,
 		Classify:   helper.NewPowerShellClassifier(),
@@ -96,9 +105,7 @@ func deps(ui helper.UI, lang string, waitRetry func(context.Context) error) help
 		Info:       helper.HostInfo(lang),
 		Capture:    func(ctx context.Context) (proto.Image, error) { return screen.Shot(maxShot) },
 		SystemInfo: helper.NewSystemInfo(exec),
-		// The helpee's own record of what was done, in
-		// %ProgramData%\RemoteHelp\activity.log.
-		Log: helper.NewActivityLog(helper.ActivityLogDir()).Add,
+		Log:        log,
 		// After several failed handshakes, show no new code until the
 		// helpee asks for one.
 		WaitRetry: waitRetry,
