@@ -49,6 +49,10 @@ const maxShot = (secure.MaxPlaintext - 64*1024) * 3 / 4
 // the supporter it has ended.
 const closeWait = 5 * time.Second
 
+// logCloseWait is how long the helper waits, before it exits, for the
+// activity log to write its last lines.
+const logCloseWait = 2 * time.Second
+
 const title = "RemoteHelp"
 
 const noRelay = `This helper.exe has no relay address built in. Start it with --relay URL.
@@ -86,17 +90,25 @@ func run() int {
 	return runWindow(*relayURL, *lang, *noAdmin)
 }
 
-// deps are the session's collaborators for ui.
-func deps(ui helper.UI, lang string, waitRetry func(context.Context) error) helper.Deps {
+// activityLog is the helpee's own record of what was done, in
+// <system drive>\ProgramData\RemoteHelp\activity.log. It is kept only with
+// administrator rights: the folder and its files must be owned by
+// Administrators, so a user cannot redirect the elevated helper's writes
+// (--no-admin runs keep none, and get nil). The caller must Close it
+// before exiting, or the last lines may be lost.
+func activityLog(lang string) *helper.ActivityLog {
+	if !helper.IsElevated() {
+		return nil
+	}
+	return helper.NewActivityLog(helper.ActivityLogDir(), lang)
+}
+
+// deps are the session's collaborators for ui; log may be nil.
+func deps(ui helper.UI, lang string, waitRetry func(context.Context) error, alog *helper.ActivityLog) helper.Deps {
 	exec := helper.NewPowerShellExecutor(maxOutput)
-	// The helpee's own record of what was done, in
-	// %ProgramData%\RemoteHelp\activity.log. It is kept only with
-	// administrator rights: the folder and its files must be owned by
-	// Administrators, so a user cannot redirect the elevated helper's
-	// writes (--no-admin runs keep none).
 	var log func(string)
-	if helper.IsElevated() {
-		log = helper.NewActivityLog(helper.ActivityLogDir()).Add
+	if alog != nil {
+		log = alog.Add
 	}
 	return helper.Deps{
 		Exec:       exec,
@@ -140,11 +152,13 @@ func runWindow(relayURL, lang string, noAdmin bool) int {
 	}
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
+	alog := activityLog(lang)
+	defer alog.Close(logCloseWait) // after Loop: the session's last lines
 
 	clientDone := make(chan struct{})
 	go func() {
 		defer close(clientDone)
-		err := helper.RunClient(ctx, relayURL, deps(ui, lang, ui.WaitRetry), ui.ShowCode)
+		err := helper.RunClient(ctx, relayURL, deps(ui, lang, ui.WaitRetry, alog), ui.ShowCode)
 		if ctx.Err() == nil {
 			ui.Finished(err) // the window stays until the helpee closes it
 		}
@@ -196,12 +210,18 @@ func runConsole(relayURL, lang string, noAdmin bool) int {
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer stop()
 
+	alog := activityLog(lang)
+	defer alog.Close(logCloseWait) // on every return below, Ctrl+C and closing the console too
+
 	ui.Say("connecting")
-	err := helper.RunClient(ctx, relayURL, deps(ui, lang, ui.WaitRetry), ui.ShowCode)
+	err := helper.RunClient(ctx, relayURL, deps(ui, lang, ui.WaitRetry, alog), ui.ShowCode)
 	if ctx.Err() != nil {
 		return 0 // the helpee closed the console
 	}
 	stop() // let Ctrl+C and closing the console end the process again
+	// Closing the console from now on kills the process without running
+	// deferred calls: write the log's last lines first.
+	alog.Close(logCloseWait)
 
 	code := 0
 	switch {

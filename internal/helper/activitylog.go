@@ -2,10 +2,13 @@ package helper
 
 import (
 	"errors"
+	"fmt"
 	"io"
 	"sync"
 	"sync/atomic"
 	"time"
+
+	"github.com/tomtomat0/newhelp/internal/i18n"
 )
 
 const (
@@ -75,13 +78,16 @@ type ActivityLog struct {
 	sddl       string           // the folder's access (logDirSDDL; tests add themselves)
 	trusted    func(sid string) bool
 	hook       func() // tests: runs in the writer before each line
+	lang       string // the language of the line about dropped lines
 
-	lines   chan logItem
-	start   sync.Once
-	stop    chan struct{} // closed by shutdown
-	done    chan struct{} // closed when the writer has stopped
-	off     atomic.Bool   // the folder or a file was unsafe: nothing more is logged
-	dropped atomic.Int64  // lines dropped because the queue was full
+	lines     chan logItem
+	start     sync.Once
+	closeOnce sync.Once
+	closed    atomic.Bool   // Close has been called: Add does nothing
+	stop      chan struct{} // closed by Close
+	done      chan struct{} // closed when the writer has stopped
+	off       atomic.Bool   // the folder or a file was unsafe: nothing more is logged
+	dropped   atomic.Int64  // lines dropped because the queue was full, not yet noted
 
 	// The writer's own.
 	ready bool    // the folder has been checked and is held open
@@ -96,10 +102,11 @@ type logItem struct {
 }
 
 // NewActivityLog returns the activity log in dir, which is made, inside its
-// existing parent, when the first line is written.
-func NewActivityLog(dir string) *ActivityLog {
+// existing parent, when the first line is written. lang ("de" or "en") is
+// the language of the line saying that lines were dropped.
+func NewActivityLog(dir, lang string) *ActivityLog {
 	return &ActivityLog{
-		dir: dir, max: maxActivityLog, limit: limitActivityLog, now: time.Now, sddl: logDirSDDL,
+		dir: dir, lang: lang, max: maxActivityLog, limit: limitActivityLog, now: time.Now, sddl: logDirSDDL,
 		trusted: func(sid string) bool { return sid == sidAdministrators || sid == sidSystem },
 		lines:   make(chan logItem, logQueue),
 		stop:    make(chan struct{}),
@@ -112,7 +119,7 @@ func NewActivityLog(dir string) *ActivityLog {
 // file would grow past its cap, it is first moved to activity.log.1; if
 // that fails, lines are still added until the file reaches its limit.
 func (l *ActivityLog) Add(line string) {
-	if l == nil || l.off.Load() {
+	if l == nil || l.off.Load() || l.closed.Load() {
 		return
 	}
 	l.start.Do(func() { go l.run() })
@@ -123,7 +130,9 @@ func (l *ActivityLog) Add(line string) {
 	}
 }
 
-// run is the writer: it writes the queued lines until shutdown.
+// run is the writer: it writes the queued lines until Close. Once the
+// queue is empty (and before a flush is answered), it notes how many lines
+// were dropped since the last such note.
 func (l *ActivityLog) run() {
 	defer close(l.done)
 	for {
@@ -133,20 +142,39 @@ func (l *ActivityLog) run() {
 				l.hook()
 			}
 			if it.flushed != nil {
+				l.noteDropped()
 				close(it.flushed)
 				continue
 			}
-			if l.off.Load() {
-				continue
-			}
-			if err := l.write(it.text); errors.Is(err, errUnsafeLog) {
-				l.off.Store(true)
-				closeLogDir(l)
+			l.writeLine(it.text)
+			if len(l.lines) == 0 {
+				l.noteDropped()
 			}
 		case <-l.stop:
 			closeLogDir(l)
 			return
 		}
+	}
+}
+
+// writeLine writes text unless the log is off; an unsafe folder or file
+// turns it off (writer only).
+func (l *ActivityLog) writeLine(text string) {
+	if l.off.Load() {
+		return
+	}
+	if err := l.write(text); errors.Is(err, errUnsafeLog) {
+		l.off.Store(true)
+		closeLogDir(l)
+	}
+}
+
+// noteDropped writes a line saying how many lines were dropped since the
+// last such line, if any were (writer only).
+func (l *ActivityLog) noteDropped() {
+	if n := l.dropped.Swap(0); n > 0 {
+		line := fmt.Sprintf(i18n.T(l.lang, "log_dropped"), n)
+		l.writeLine(l.now().Format("2006-01-02 15:04:05") + "  " + line + "\r\n")
 	}
 }
 
@@ -158,12 +186,41 @@ func (l *ActivityLog) flush() {
 	<-done
 }
 
-// shutdown stops the writer and lets go of the folder (for tests; the
-// helper keeps its log until it exits).
-func (l *ActivityLog) shutdown() {
-	l.start.Do(func() { close(l.done) }) // never started: nothing to wait for
-	close(l.stop)
-	<-l.done
+// Close writes the lines queued so far, waiting at most d, then stops the
+// writer, which lets go of the folder. Add does nothing after Close; a
+// second Close does nothing. If the writer is stuck (on a file another
+// process holds), Close returns after d without it: the process is about
+// to exit and Windows closes the handles. A nil log does nothing.
+func (l *ActivityLog) Close(d time.Duration) {
+	if l == nil {
+		return
+	}
+	l.closeOnce.Do(func() {
+		l.closed.Store(true)
+		started := true
+		l.start.Do(func() { started = false; close(l.done) }) // never started: nothing to write
+		if !started {
+			return
+		}
+		timer := time.NewTimer(d)
+		defer timer.Stop()
+		flushed := make(chan struct{})
+		select {
+		case l.lines <- logItem{flushed: flushed}:
+			select {
+			case <-flushed:
+			case <-timer.C:
+				return // stuck: leave the writer
+			}
+		case <-timer.C:
+			return // the queue is full and does not move
+		}
+		close(l.stop)
+		select {
+		case <-l.done:
+		case <-timer.C:
+		}
+	})
 }
 
 // write appends text to activity.log, moving it to activity.log.1 first if

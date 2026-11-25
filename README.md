@@ -321,11 +321,13 @@ Record the results in the PR description.
   (rotated to `activity.log.1` at 1 MB). Users can read the folder; only
   SYSTEM and Administrators can change it. A `RemoteHelp` folder that is a
   link or is owned by someone else, or a log file that is a link, is not
-  used: nothing is logged for that run. The folder is the ProgramData known
-  folder (not the `ProgramData` environment variable) and stays open, so it
-  cannot be moved, while the helper runs. Lines are written in the
-  background: if writing is held up, lines are dropped rather than the
-  session. Without administrator rights (`--no-admin`) no log is kept.
+  used: nothing is logged for that run. The folder is `ProgramData` on the
+  drive Windows is installed on (never taken from environment variables)
+  and stays open, so it cannot be moved, while the helper runs. Lines are
+  written in the background: if writing is held up, lines are dropped
+  rather than the session waiting, and a line says how many. Before the
+  helper exits it waits up to 2 seconds for the last lines. Without
+  administrator rights (`--no-admin`) no log is kept.
 - File tools take full local paths only (such as `C:\Users\Public\a.txt`).
   Relative paths, UNC paths (`\\server\share`), device paths
   (`\\?\...`), alternate data streams and reserved device names are

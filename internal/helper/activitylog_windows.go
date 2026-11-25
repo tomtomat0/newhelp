@@ -9,15 +9,16 @@ import (
 )
 
 // ActivityLogDir is where the helper keeps the activity log:
-// <ProgramData>\RemoteHelp. ProgramData is the known folder, not the
-// environment variable, which the helpee's account could point at a folder
-// it controls.
+// <system drive>\ProgramData\RemoteHelp. The system drive comes from
+// GetSystemWindowsDirectory, not from the environment (the ProgramData and
+// SystemDrive variables, which the ProgramData known folder also expands),
+// since the helpee's account could point those at a folder it controls.
 func ActivityLogDir() string {
-	base, err := windows.KnownFolderPath(windows.FOLDERID_ProgramData, 0)
-	if err != nil || base == "" {
-		base = `C:\ProgramData`
+	vol := `C:`
+	if win, err := windows.GetSystemWindowsDirectory(); err == nil && filepath.VolumeName(win) != "" {
+		vol = filepath.VolumeName(win)
 	}
-	return filepath.Join(base, "RemoteHelp")
+	return vol + `\ProgramData\RemoteHelp`
 }
 
 // prepareLogDir makes l.dir with l.sddl as its access, or finds it there,

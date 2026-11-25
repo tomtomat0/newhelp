@@ -60,6 +60,7 @@ func TestBriefStrings(t *testing.T) {
 		"screen_prompt_note": {"%s asks to see your screen: %s. Allow?", "%s möchte Ihren Bildschirm sehen: %s. Erlauben?"},
 		"log_started":        {"Session started with %s (%s).", "Sitzung mit %s begonnen (%s)."},
 		"log_ended":          {"Session with %s ended.", "Sitzung mit %s beendet."},
+		"log_dropped":        {"(%d lines were not recorded)", "(%d Zeilen wurden nicht aufgezeichnet)"},
 		"act_readonly":       {"Checked: %s", "Geprüft: %s"},
 		"act_change":         {"Changed: %s", "Geändert: %s"},
 		"act_ran":            {"Ran: %s", "Ausgeführt: %s"},

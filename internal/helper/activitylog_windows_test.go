@@ -33,7 +33,7 @@ func currentUserSID(t *testing.T) string {
 func testActivityLog(t *testing.T, base string, userFull bool) *ActivityLog {
 	t.Helper()
 	user := currentUserSID(t)
-	l := NewActivityLog(filepath.Join(base, "RemoteHelp"))
+	l := NewActivityLog(filepath.Join(base, "RemoteHelp"), "de")
 	l.now = func() time.Time { return time.Date(2026, 11, 25, 9, 30, 5, 0, time.Local) }
 	if userFull {
 		l.sddl = logDirSDDL + "(A;OICI;FA;;;" + user + ")"
@@ -48,7 +48,7 @@ func testActivityLog(t *testing.T, base string, userFull bool) *ActivityLog {
 		windows.SetNamedSecurityInfo(l.dir, windows.SE_FILE_OBJECT,
 			windows.DACL_SECURITY_INFORMATION|windows.PROTECTED_DACL_SECURITY_INFORMATION, nil, nil, dacl, nil)
 	})
-	t.Cleanup(l.shutdown) // runs first: lets go of the folder
+	t.Cleanup(func() { l.Close(5 * time.Second) }) // runs first: lets go of the folder
 	return l
 }
 
@@ -292,16 +292,17 @@ func TestActivityLogRotateFails(t *testing.T) {
 	}
 }
 
-// TestActivityLogDirIsKnownFolder: the log folder comes from the
-// ProgramData known folder, not the environment, which the helpee's
-// account can change.
-func TestActivityLogDirIsKnownFolder(t *testing.T) {
-	base, err := windows.KnownFolderPath(windows.FOLDERID_ProgramData, 0)
+// TestActivityLogDirNotFromEnvironment: the log folder is ProgramData on
+// the drive Windows is installed on, whatever the ProgramData and
+// SystemDrive variables (which the helpee's account can change) say.
+func TestActivityLogDirNotFromEnvironment(t *testing.T) {
+	win, err := windows.GetSystemWindowsDirectory()
 	if err != nil {
 		t.Fatal(err)
 	}
 	t.Setenv("ProgramData", t.TempDir())
-	if got, want := ActivityLogDir(), filepath.Join(base, "RemoteHelp"); got != want {
+	t.Setenv("SystemDrive", "Q:")
+	if got, want := ActivityLogDir(), filepath.VolumeName(win)+`\ProgramData\RemoteHelp`; got != want {
 		t.Fatalf("ActivityLogDir = %q, want %q", got, want)
 	}
 }
@@ -371,5 +372,87 @@ func TestServeNotBlockedByActivityLog(t *testing.T) {
 	h.send(proto.TEnd, "", proto.End{})
 	if err := h.wait(); err != nil {
 		t.Fatal(err)
+	}
+}
+
+// TestActivityLogClose: Close writes the lines queued just before it, then
+// lets go of the folder; Add and Close after Close do nothing, and Close of
+// a log never written to returns at once.
+func TestActivityLogClose(t *testing.T) {
+	l := testActivityLog(t, t.TempDir(), true)
+	for i := range 20 {
+		l.Add(fmt.Sprint("line ", i))
+	}
+	l.Close(2 * time.Second)
+	b, err := os.ReadFile(filepath.Join(l.dir, "activity.log"))
+	if err != nil || strings.Count(string(b), "\r\n") != 20 || !strings.Contains(string(b), "line 19") {
+		t.Fatalf("activity.log after Close = %q, %v; want all 20 lines", b, err)
+	}
+	if err := os.Rename(l.dir, l.dir+"-moved"); err != nil {
+		t.Fatalf("the folder is still held after Close: %v", err)
+	}
+	os.Rename(l.dir+"-moved", l.dir)
+	l.Add("after close")
+	l.Close(2 * time.Second)
+	if b2, _ := os.ReadFile(filepath.Join(l.dir, "activity.log")); string(b2) != string(b) {
+		t.Fatalf("a line was written after Close: %q", b2)
+	}
+
+	never := NewActivityLog(filepath.Join(t.TempDir(), "RemoteHelp"), "en")
+	start := time.Now()
+	never.Close(2 * time.Second)
+	never.Close(2 * time.Second)
+	never.Add("x")
+	if d := time.Since(start); d > 500*time.Millisecond {
+		t.Fatalf("Close of an unused log took %v", d)
+	}
+	var nilLog *ActivityLog
+	nilLog.Close(time.Second)
+}
+
+// TestActivityLogCloseStuckWriter: with the writer stuck, Close returns
+// within its bound.
+func TestActivityLogCloseStuckWriter(t *testing.T) {
+	l := testActivityLog(t, t.TempDir(), true)
+	release := make(chan struct{})
+	t.Cleanup(func() { // the writer is left running by Close: stop it so the folder can go
+		close(release)
+		close(l.stop)
+		<-l.done
+	})
+	l.hook = func() { <-release }
+	l.Add("line")
+	start := time.Now()
+	l.Close(200 * time.Millisecond)
+	if d := time.Since(start); d > time.Second {
+		t.Fatalf("Close with a stuck writer took %v", d)
+	}
+}
+
+// TestActivityLogDroppedNoted: once the queue drains, the writer writes a
+// line, in the helpee's language, saying how many lines were dropped.
+func TestActivityLogDroppedNoted(t *testing.T) {
+	l := testActivityLog(t, t.TempDir(), true)
+	release := make(chan struct{})
+	l.hook = func() { <-release }
+	for range logQueue + 50 {
+		l.Add("line")
+	}
+	n := l.dropped.Load()
+	if n == 0 {
+		t.Fatal("nothing dropped")
+	}
+	close(release)
+	l.flush()
+	b, err := os.ReadFile(filepath.Join(l.dir, "activity.log"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	note := fmt.Sprintf("(%d Zeilen wurden nicht aufgezeichnet)", n)
+	if strings.Count(string(b), note) != 1 || !strings.HasSuffix(string(b), note+"\r\n") {
+		t.Fatalf("activity.log does not end with %q once:\n%s", note, b)
+	}
+	if l.dropped.Load() != 0 {
+		t.Fatalf("dropped = %d after the note", l.dropped.Load())
 	}
 }
