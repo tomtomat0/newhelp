@@ -40,9 +40,12 @@ Built in milestone 2 and reviewed; each item is deliberately left open, with wha
 - ~~No helpee-side activity log on disk (spec §7.2/§8).~~ M2: `%ProgramData%\RemoteHelp\activity.log`, rotated at 1 MB.
 - Scripts run as administrator in the helpee's desktop session, so in Auto mode (and with approved scripts) they can capture the screen or tick the screen view checkbox: screen view only governs the screenshot tool. The README says so; the fix is in M3 (see there).
 - Approval proof the agent cannot drive (Decision 11), launching programs that outlive a script, and an app icon resource are not built.
+- activity.log: a standard user can silently turn the log off for a run (pre-create `RemoteHelp` in ProgramData, hold the file open, or fill the queue); dropped lines are noted in the file, but the helpee isn't told the log stopped. Not a privilege gain (folder is admin-owned with a protected DACL, opened without following links).
+- activity.log: if the writer is stuck when the helper exits, the last lines can be lost (Close waits at most 2 s), and the "session ended" line is lost if the session doesn't finish within the window's 5 s close wait.
 
 ### Supporter
 - `end_session` on an already ended session returns a tool error (brief-mandated); a success text would be friendlier.
+- An approval dialog closed because the agent gave up (Esc in Claude Code) is audited as "declined", not as cancelled.
 - The "first 1500 of N chars" truncation note counts the header, so the numbers are slightly off.
 - A same-integrity process on the supporter PC can click Approve after the delay (as with MessageBox): the README trust boundary covers it.
 - The rename-based `write_file` drops ACLs and attributes and fails on a read-only target (documented in the README): the agent clears read-only through `run_powershell`.
@@ -64,7 +67,7 @@ Built in milestone 2 and reviewed; each item is deliberately left open, with wha
 
 ### Docs
 - The README smoke test is untested on real hardware (UAC, German Windows, high DPI, several monitors) until the owner runs it.
-- No user guide for the activity window beyond the README paragraph; no screenshots.
+- No user guide for the activity window beyond the README paragraph. Screenshots taken during the build are in `docs/superpowers/m2-screenshots/`.
 
 ## M3 (install + permanent access)
 - Classifier autoloads modules from user-writable PSModulePath while elevated → use a system-only PSModulePath for the classifier.
