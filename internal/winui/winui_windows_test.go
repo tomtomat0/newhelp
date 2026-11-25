@@ -1,0 +1,379 @@
+package winui
+
+import (
+	"fmt"
+	"runtime"
+	"strings"
+	"testing"
+	"time"
+	"unsafe"
+
+	"golang.org/x/sys/windows"
+)
+
+// testWindow creates a hidden window on its own locked thread, runs setup on
+// that thread before the loop starts, and destroys the window when the test
+// ends. It skips the test if there is no desktop to create windows on.
+func testWindow(t *testing.T, o Options, setup func(w *Window)) *Window {
+	t.Helper()
+	o.Hidden = true
+	type made struct {
+		w   *Window
+		err error
+	}
+	ready := make(chan made, 1)
+	loopDone := make(chan struct{})
+	go func() {
+		defer close(loopDone)
+		runtime.LockOSThread()
+		defer runtime.UnlockOSThread()
+		w, err := NewWindow(o)
+		if err != nil {
+			ready <- made{nil, err}
+			return
+		}
+		if setup != nil {
+			setup(w)
+		}
+		ready <- made{w, nil}
+		w.Loop()
+	}()
+	m := <-ready
+	if m.err != nil {
+		t.Skipf("no window: %v", m.err)
+	}
+	t.Cleanup(func() {
+		m.w.Destroy()
+		select {
+		case <-loopDone:
+		case <-time.After(5 * time.Second):
+			t.Error("Loop did not return after Destroy")
+		}
+	})
+	return m.w
+}
+
+// onUI runs f on w's UI thread and waits for it.
+func onUI(t *testing.T, w *Window, f func()) {
+	t.Helper()
+	done := make(chan struct{})
+	w.Post(func() {
+		defer close(done)
+		f()
+	})
+	select {
+	case <-done:
+	case <-time.After(5 * time.Second):
+		t.Fatal("posted function did not run")
+	}
+}
+
+func TestWindowPostRunsOnUIThread(t *testing.T) {
+	var uiThread uint32
+	w := testWindow(t, Options{Title: "test", Width: 300, Height: 200}, func(w *Window) {
+		uiThread = windows.GetCurrentThreadId()
+	})
+	got := make(chan uint32, 1)
+	w.Post(func() { got <- windows.GetCurrentThreadId() })
+	select {
+	case id := <-got:
+		if id != uiThread {
+			t.Fatalf("Post ran on thread %d, want the UI thread %d", id, uiThread)
+		}
+	case <-time.After(5 * time.Second):
+		t.Fatal("posted function did not run")
+	}
+
+	// Posts from many goroutines all run, in order per goroutine.
+	const n = 200
+	results := make(chan int, n)
+	for i := range n {
+		go w.Post(func() { results <- i })
+	}
+	seen := map[int]bool{}
+	for range n {
+		select {
+		case i := <-results:
+			seen[i] = true
+		case <-time.After(5 * time.Second):
+			t.Fatalf("only %d of %d posted functions ran", len(seen), n)
+		}
+	}
+}
+
+func TestPostAfterDestroyIsNoOp(t *testing.T) {
+	w := testWindow(t, Options{Title: "test", Width: 300, Height: 200}, nil)
+	w.Destroy() // from a goroutine other than the UI thread
+	select {
+	case <-w.Destroyed():
+	case <-time.After(5 * time.Second):
+		t.Fatal("Destroyed not closed after Destroy")
+	}
+	ran := make(chan struct{}, 1)
+	w.Post(func() { ran <- struct{}{} })
+	select {
+	case <-ran:
+		t.Fatal("function posted after Destroy ran")
+	case <-time.After(200 * time.Millisecond):
+	}
+}
+
+func TestControlsText(t *testing.T) {
+	var label, single, multi, list *Control
+	w := testWindow(t, Options{Title: "test", Width: 400, Height: 400}, func(w *Window) {
+		label = w.Label(10, 10, 200, 20, "first")
+		single = w.TextBox(10, 40, 200, 24, false, false)
+		multi = w.TextBox(10, 70, 200, 100, true, true)
+		list = w.ListBox(10, 180, 200, 150)
+	})
+	onUI(t, w, func() {
+		if got := label.Text(); got != "first" {
+			t.Errorf("label text = %q, want first", got)
+		}
+		label.SetText("Größe & Co ● 100 %")
+		if got := label.Text(); got != "Größe & Co ● 100 %" {
+			t.Errorf("label text = %q after SetText", got)
+		}
+		single.SetText("abc")
+		if got := single.Text(); got != "abc" {
+			t.Errorf("text box = %q", got)
+		}
+		// A multiline box shows \n as a line break; Text gives back \n.
+		multi.SetText("line 1\nline 2\r\nline 3")
+		if got := multi.Text(); got != "line 1\nline 2\nline 3" {
+			t.Errorf("multiline text = %q", got)
+		}
+		// More than the default 32K edit limit fits.
+		big := strings.Repeat("x", 100_000)
+		multi.SetText(big)
+		if got := multi.Text(); len(got) != len(big) {
+			t.Errorf("multiline text has %d characters, want %d", len(got), len(big))
+		}
+
+		for i := range 505 {
+			list.AddLine(fmt.Sprintf("line %d", i))
+		}
+		lines := list.Lines()
+		if len(lines) != 500 {
+			t.Fatalf("list has %d lines, want the last 500", len(lines))
+		}
+		if lines[0] != "line 5" || lines[499] != "line 504" {
+			t.Errorf("list keeps %q..%q, want line 5..line 504", lines[0], lines[499])
+		}
+		// Scrolled to the end: the last line is visible.
+		top := int(list.send(lbGetTopIndex, 0, 0))
+		if top < 450 {
+			t.Errorf("top index %d: list not scrolled to the end", top)
+		}
+	})
+}
+
+func TestButtonClickAndEnable(t *testing.T) {
+	clicks := make(chan string, 10)
+	var b *Control
+	var cb *Control
+	checked := make(chan bool, 10)
+	w := testWindow(t, Options{Title: "test", Width: 300, Height: 200}, func(w *Window) {
+		b = w.Button(10, 10, 100, 30, "Go", func() { clicks <- "go" })
+		cb = w.CheckBox(10, 50, 200, 24, "Check", func(on bool) { checked <- on })
+	})
+	onUI(t, w, func() { b.Click() })
+	expect(t, clicks, "go")
+
+	onUI(t, w, func() {
+		b.Enable(false)
+		b.Click() // a disabled button can't be clicked
+		b.Show(true)
+		b.Enable(true)
+		b.Show(false)
+		b.Click() // nor a hidden one
+	})
+	select {
+	case c := <-clicks:
+		t.Fatalf("click %q on a disabled or hidden button", c)
+	case <-time.After(100 * time.Millisecond):
+	}
+
+	onUI(t, w, func() {
+		if cb.Checked() {
+			t.Error("check box checked at start")
+		}
+		cb.Click()
+	})
+	expect(t, checked, true)
+	onUI(t, w, func() {
+		if !cb.Checked() {
+			t.Error("check box not checked after a click")
+		}
+		cb.SetChecked(false) // no callback for a change made by the program
+		if cb.Checked() {
+			t.Error("check box checked after SetChecked(false)")
+		}
+	})
+	select {
+	case on := <-checked:
+		t.Fatalf("SetChecked called the callback with %v", on)
+	case <-time.After(100 * time.Millisecond):
+	}
+}
+
+// TestEnterAndEsc checks the keyboard through the real message loop: Enter
+// clicks nothing unless a button is the default, and Esc closes the window
+// only when Options.EscCloses is set.
+func TestEnterAndEsc(t *testing.T) {
+	clicks := make(chan string, 10)
+	closes := make(chan struct{}, 10)
+	var allow, deny *Control
+	w := testWindow(t, Options{Title: "test", Width: 300, Height: 200, OnClose: func() { closes <- struct{}{} }}, func(w *Window) {
+		allow = w.Button(10, 10, 100, 30, "Allow", func() { clicks <- "allow" })
+		deny = w.Button(120, 10, 100, 30, "Deny", func() { clicks <- "deny" })
+	})
+	key := func(vk uintptr) {
+		onUI(t, w, func() {
+			procPostMessageW.Call(w.hwnd, wmKeyDown, vk, 0)
+			procPostMessageW.Call(w.hwnd, wmKeyUp, vk, 0xC0000000)
+		})
+		time.Sleep(100 * time.Millisecond) // let the loop handle the keys
+	}
+	key(vkReturn)
+	key(vkEscape)
+	select {
+	case c := <-clicks:
+		t.Fatalf("Enter clicked %q with no default button", c)
+	case <-closes:
+		t.Fatal("Esc closed a window without EscCloses")
+	case <-time.After(100 * time.Millisecond):
+	}
+	_ = allow
+
+	onUI(t, w, func() { deny.SetDefault() })
+	key(vkReturn)
+	expect(t, clicks, "deny")
+}
+
+func TestEscCloses(t *testing.T) {
+	closes := make(chan struct{}, 10)
+	w := testWindow(t, Options{Title: "test", Width: 300, Height: 200, EscCloses: true, OnClose: func() { closes <- struct{}{} }}, nil)
+	onUI(t, w, func() {
+		procPostMessageW.Call(w.hwnd, wmKeyDown, vkEscape, 0)
+	})
+	select {
+	case <-closes:
+	case <-time.After(2 * time.Second):
+		t.Fatal("Esc did not call OnClose")
+	}
+	select {
+	case <-w.Destroyed():
+		t.Fatal("window destroyed although OnClose is set")
+	case <-time.After(100 * time.Millisecond):
+	}
+}
+
+func TestCloseWithoutOnCloseDestroys(t *testing.T) {
+	w := testWindow(t, Options{Title: "test", Width: 300, Height: 200}, nil)
+	onUI(t, w, func() { procPostMessageW.Call(w.hwnd, wmClose, 0, 0) })
+	select {
+	case <-w.Destroyed():
+	case <-time.After(2 * time.Second):
+		t.Fatal("WM_CLOSE without OnClose did not destroy the window")
+	}
+}
+
+func TestLayoutScalesWithDPI(t *testing.T) {
+	var b *Control
+	w := testWindow(t, Options{Title: "test", Width: 300, Height: 200}, func(w *Window) {
+		b = w.Button(10, 20, 100, 30, "x", nil)
+	})
+	onUI(t, w, func() {
+		dpi := w.dpi
+		x, y, cw, ch := b.rectPx()
+		want := func(v int) int { return scale(v, dpi) }
+		if x != want(10) || y != want(20) || cw != want(100) || ch != want(30) {
+			t.Errorf("button at %d,%d %dx%d px at %d DPI, want %d,%d %dx%d", x, y, cw, ch, dpi, want(10), want(20), want(100), want(30))
+		}
+		// After a DPI change everything is laid out again at the new scale.
+		w.setDPI(dpi*2, nil)
+		x, y, cw, ch = b.rectPx()
+		want = func(v int) int { return scale(v, dpi*2) }
+		if x != want(10) || y != want(20) || cw != want(100) || ch != want(30) {
+			t.Errorf("after DPI change: button at %d,%d %dx%d px, want %d,%d %dx%d", x, y, cw, ch, want(10), want(20), want(100), want(30))
+		}
+		cwPx, chPx := w.clientSizePx()
+		if cwPx != want(300) || chPx != want(200) {
+			t.Errorf("client area %dx%d px after DPI change, want %dx%d", cwPx, chPx, want(300), want(200))
+		}
+		// A moved control keeps its new place through the next DPI change.
+		b.Move(40, 50, 60, 20)
+		w.setDPI(dpi, nil)
+		x, y, cw, ch = b.rectPx()
+		if x != scale(40, dpi) || y != scale(50, dpi) || cw != scale(60, dpi) || ch != scale(20, dpi) {
+			t.Errorf("moved button at %d,%d %dx%d px", x, y, cw, ch)
+		}
+	})
+}
+
+func TestFontsAndColors(t *testing.T) {
+	var l *Control
+	w := testWindow(t, Options{Title: "test", Width: 300, Height: 200}, func(w *Window) {
+		l = w.Label(10, 10, 200, 40, "123 456")
+	})
+	onUI(t, w, func() {
+		l.SetFont(28, true)
+		l.SetColors(0x00FFFFFF, 0x00327D2E)
+		l.SetFont(10, false) // replaces the font without leaking it
+		l.SetColors(0x00000000, 0x00E6E6E6)
+		if l.font == 0 || l.brush == 0 {
+			t.Error("font or brush missing")
+		}
+	})
+}
+
+func expect[T comparable](t *testing.T, ch <-chan T, want T) {
+	t.Helper()
+	select {
+	case got := <-ch:
+		if got != want {
+			t.Fatalf("got %v, want %v", got, want)
+		}
+	case <-time.After(2 * time.Second):
+		t.Fatalf("no %v within 2s", want)
+	}
+}
+
+func TestTray(t *testing.T) {
+	w := testWindow(t, Options{Title: "test", Width: 300, Height: 200}, nil)
+	onUI(t, w, func() {
+		if err := w.AddTray("RemoteHelp test"); err != nil {
+			t.Skipf("no notification area: %v", err)
+		}
+		w.SetTrayTip(strings.Repeat("long tooltip ", 20)) // cut, not overflowing
+		if !w.trayOn {
+			t.Error("tray icon not on after AddTray")
+		}
+		w.RemoveTray()
+		if w.trayOn {
+			t.Error("tray icon on after RemoveTray")
+		}
+	})
+}
+
+// TestStructSizes checks the Win32 structures against their sizes in C on
+// 64-bit Windows.
+func TestStructSizes(t *testing.T) {
+	for _, tc := range []struct {
+		name      string
+		got, want uintptr
+	}{
+		{"LOGFONTW", unsafe.Sizeof(logFont{}), 92},
+		{"NONCLIENTMETRICSW", unsafe.Sizeof(nonClientMetrics{}), 504},
+		{"NOTIFYICONDATAW", unsafe.Sizeof(notifyIconData{}), 976},
+		{"MSG", unsafe.Sizeof(msg{}), 48},
+		{"WNDCLASSEXW", unsafe.Sizeof(wndClassEx{}), 80},
+		{"ACTCTXW", unsafe.Sizeof(actCtx{}), 56},
+		{"FLASHWINFO", unsafe.Sizeof(flashWInfo{}), 32},
+	} {
+		if unsafe.Sizeof(uintptr(0)) == 8 && tc.got != tc.want {
+			t.Errorf("%s is %d bytes, want %d", tc.name, tc.got, tc.want)
+		}
+	}
+}

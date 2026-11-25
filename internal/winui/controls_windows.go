@@ -1,0 +1,429 @@
+package winui
+
+import (
+	"strings"
+	"unsafe"
+
+	"golang.org/x/sys/windows"
+)
+
+const (
+	bsPushButton    = 0x0000
+	bsDefPushButton = 0x0001
+	bsAutoCheckBox  = 0x0003
+	bmGetCheck      = 0x00F0
+	bmSetCheck      = 0x00F1
+	bmSetStyle      = 0x00F4
+	bnClicked       = 0
+	bstChecked      = 1
+
+	ssLeft        = 0x0000
+	ssNoPrefix    = 0x0080
+	ssCenterImage = 0x0200
+	ssEditControl = 0x2000
+	ssEndEllipsis = 0x4000
+
+	esMultiline   = 0x0004
+	esAutoVScroll = 0x0040
+	esAutoHScroll = 0x0080
+	esReadOnly    = 0x0800
+	esWantReturn  = 0x1000
+	emSetLimit    = 0x00C5
+
+	lbsNoIntegralHeight = 0x0100
+	lbAddString         = 0x0180
+	lbDeleteString      = 0x0182
+	lbGetText           = 0x0189
+	lbGetTextLen        = 0x018A
+	lbGetCount          = 0x018B
+	lbGetTopIndex       = 0x018E
+	lbSetHorizExtent    = 0x0194
+	lbSetTopIndex       = 0x0197
+
+	// maxLines is how many lines a list box keeps.
+	maxLines = 500
+)
+
+type controlKind int
+
+const (
+	kindLabel controlKind = iota
+	kindButton
+	kindCheckBox
+	kindListBox
+	kindTextBox
+)
+
+// Control is a child control of a Window. Its methods must be called on
+// the window's UI thread.
+type Control struct {
+	w    *Window
+	hwnd uintptr
+	id   uint16
+	kind controlKind
+
+	x, y, cx, cy int // position and size in DIPs
+
+	onClick  func()
+	onChange func(bool)
+
+	multiline bool
+
+	points int     // own font size in points; 0 uses the window's font
+	bold   bool    // own font is bold
+	font   uintptr // own font, or 0
+
+	fg, bg uint32  // own colours, if brush != 0
+	brush  uintptr // background brush for own colours
+
+	extent int // a list box's horizontal extent in pixels
+}
+
+// add creates a child control of class with style (WS_CHILD and WS_VISIBLE
+// are added) at x, y, cx, cy DIPs.
+func (w *Window) add(kind controlKind, class string, style, exStyle uintptr, x, y, cx, cy int, text string) *Control {
+	c := &Control{w: w, id: w.nextID, kind: kind, x: x, y: y, cx: cx, cy: cy}
+	w.nextID++
+	inst, _, _ := procGetModuleHandleW.Call(0)
+	c.hwnd, _, _ = procCreateWindowExW.Call(exStyle,
+		uintptr(unsafe.Pointer(utf16Ptr(class))),
+		uintptr(unsafe.Pointer(utf16Ptr(text))),
+		wsChild|wsVisible|style,
+		uintptr(w.px(x)), uintptr(w.px(y)), uintptr(w.px(cx)), uintptr(w.px(cy)),
+		w.hwnd, uintptr(c.id), inst, 0)
+	c.send(wmSetFont, w.font, 0)
+	w.controls = append(w.controls, c)
+	w.byID[c.id] = c
+	return c
+}
+
+// Label adds static text at x, y with size cx x cy (DIPs). The text wraps
+// at the right edge, and & is shown as it is.
+func (w *Window) Label(x, y, cx, cy int, text string) *Control {
+	return w.add(kindLabel, "STATIC", ssLeft|ssNoPrefix|ssEditControl, 0, x, y, cx, cy, text)
+}
+
+// Button adds a push button that calls onClick (if not nil) when clicked.
+// It is not the default button (Enter does not click it) unless SetDefault
+// is called.
+func (w *Window) Button(x, y, cx, cy int, text string, onClick func()) *Control {
+	c := w.add(kindButton, "BUTTON", bsPushButton|wsTabStop, 0, x, y, cx, cy, text)
+	c.onClick = onClick
+	return c
+}
+
+// CheckBox adds an unchecked check box that calls onChange (if not nil)
+// with its new state when the user clicks it. SetChecked does not call it.
+func (w *Window) CheckBox(x, y, cx, cy int, text string, onChange func(bool)) *Control {
+	c := w.add(kindCheckBox, "BUTTON", bsAutoCheckBox|wsTabStop, 0, x, y, cx, cy, text)
+	c.onChange = onChange
+	return c
+}
+
+// ListBox adds an empty list of lines (see AddLine), with scroll bars when
+// needed.
+func (w *Window) ListBox(x, y, cx, cy int) *Control {
+	return w.add(kindListBox, "LISTBOX", lbsNoIntegralHeight|wsVScroll|wsHScroll|wsTabStop, wsExClientEdge, x, y, cx, cy, "")
+}
+
+// TextBox adds an empty text box. A multiline one has scroll bars and does
+// not wrap; a read-only one can be selected and copied from but not changed.
+func (w *Window) TextBox(x, y, cx, cy int, multiline, readOnly bool) *Control {
+	style := uintptr(wsTabStop | esAutoHScroll)
+	if multiline {
+		style |= esMultiline | esAutoVScroll | wsVScroll | wsHScroll
+		if !readOnly {
+			style |= esWantReturn
+		}
+	}
+	if readOnly {
+		style |= esReadOnly
+	}
+	c := w.add(kindTextBox, "EDIT", style, wsExClientEdge, x, y, cx, cy, "")
+	c.multiline = multiline
+	c.send(emSetLimit, 0, 0) // no 32K limit
+	return c
+}
+
+func (c *Control) send(m uint32, wp, lp uintptr) uintptr {
+	r, _, _ := procSendMessageW.Call(c.hwnd, uintptr(m), wp, lp)
+	return r
+}
+
+// SetText sets the control's text. In a multiline text box, \n starts a
+// new line.
+func (c *Control) SetText(s string) {
+	if c.multiline {
+		s = strings.ReplaceAll(strings.ReplaceAll(s, "\r\n", "\n"), "\n", "\r\n")
+	}
+	procSetWindowTextW.Call(c.hwnd, uintptr(unsafe.Pointer(utf16Ptr(s))))
+}
+
+// Text returns the control's text, with \n for line breaks.
+func (c *Control) Text() string {
+	n, _, _ := procGetWindowTextLengthW.Call(c.hwnd)
+	buf := make([]uint16, n+1)
+	procGetWindowTextW.Call(c.hwnd, uintptr(unsafe.Pointer(&buf[0])), uintptr(len(buf)))
+	s := windows.UTF16ToString(buf)
+	if c.multiline {
+		s = strings.ReplaceAll(s, "\r\n", "\n")
+	}
+	return s
+}
+
+// Show shows or hides the control. A hidden control that had the keyboard
+// focus gives it to the window.
+func (c *Control) Show(on bool) {
+	if on {
+		procShowWindow.Call(c.hwnd, swShow)
+		return
+	}
+	c.dropFocus()
+	procShowWindow.Call(c.hwnd, swHide)
+}
+
+// Visible reports whether the control itself is shown (whether or not its
+// window is).
+func (c *Control) Visible() bool {
+	s, _, _ := procGetWindowLongPtrW.Call(c.hwnd, gwlStyle)
+	return s&wsVisible != 0
+}
+
+// Enable enables or disables the control. A disabled control that had the
+// keyboard focus gives it to the window.
+func (c *Control) Enable(on bool) {
+	if !on {
+		c.dropFocus()
+	}
+	var b uintptr
+	if on {
+		b = 1
+	}
+	procEnableWindow.Call(c.hwnd, b)
+}
+
+// Enabled reports whether the control is enabled.
+func (c *Control) Enabled() bool {
+	r, _, _ := procIsWindowEnabled.Call(c.hwnd)
+	return r != 0
+}
+
+// Focus gives the control the keyboard focus.
+func (c *Control) Focus() {
+	procSetFocus.Call(c.hwnd)
+}
+
+func (c *Control) dropFocus() {
+	if f, _, _ := procGetFocus.Call(); f == c.hwnd {
+		procSetFocus.Call(c.w.hwnd)
+	}
+}
+
+// SetChecked checks or unchecks a check box without calling its onChange.
+func (c *Control) SetChecked(on bool) {
+	var v uintptr
+	if on {
+		v = bstChecked
+	}
+	c.send(bmSetCheck, v, 0)
+}
+
+// Checked reports whether a check box is checked.
+func (c *Control) Checked() bool {
+	return c.send(bmGetCheck, 0, 0) == bstChecked
+}
+
+// Click acts as if the user clicked the control: a button calls its
+// onClick, a check box changes state and calls its onChange. A hidden or
+// disabled control ignores it, as it would a real click.
+func (c *Control) Click() {
+	if !c.Visible() || !c.Enabled() {
+		return
+	}
+	if c.kind == kindCheckBox {
+		c.SetChecked(!c.Checked())
+	}
+	c.clicked()
+}
+
+// clicked handles BN_CLICKED: the user clicked the control, or pressed Enter
+// with it as the default button. A check box has already changed state.
+func (c *Control) clicked() {
+	if !c.Visible() || !c.Enabled() {
+		return
+	}
+	switch c.kind {
+	case kindButton:
+		if c.onClick != nil {
+			c.onClick()
+		}
+	case kindCheckBox:
+		if c.onChange != nil {
+			c.onChange(c.Checked())
+		}
+	}
+}
+
+// SetDefault makes a button the default button: Enter clicks it, and it is
+// drawn as such. Any earlier default button stops being the default.
+func (c *Control) SetDefault() {
+	if old := c.w.byID[c.w.defID]; old != nil && old != c {
+		old.send(bmSetStyle, bsPushButton, 1)
+	}
+	c.w.defID = c.id
+	c.send(bmSetStyle, bsDefPushButton, 1)
+}
+
+// AddLine appends s to a list box, drops the oldest lines beyond 500 and
+// scrolls to the end.
+func (c *Control) AddLine(s string) {
+	c.send(lbAddString, 0, uintptr(unsafe.Pointer(utf16Ptr(s))))
+	n := int(c.send(lbGetCount, 0, 0))
+	for ; n > maxLines; n-- {
+		c.send(lbDeleteString, 0, 0)
+	}
+	c.widen(s)
+	c.send(lbSetTopIndex, uintptr(max(n-1, 0)), 0)
+}
+
+// Lines returns a list box's lines.
+func (c *Control) Lines() []string {
+	n := int(c.send(lbGetCount, 0, 0))
+	lines := make([]string, 0, n)
+	for i := range n {
+		l := int(c.send(lbGetTextLen, uintptr(i), 0))
+		if l < 0 {
+			continue
+		}
+		buf := make([]uint16, l+1)
+		c.send(lbGetText, uintptr(i), uintptr(unsafe.Pointer(&buf[0])))
+		lines = append(lines, windows.UTF16ToString(buf))
+	}
+	return lines
+}
+
+// widen makes a list box scroll sideways far enough for line s.
+func (c *Control) widen(s string) {
+	if w := c.textWidth(s) + c.w.px(8); w > c.extent {
+		c.extent = w
+		c.send(lbSetHorizExtent, uintptr(w), 0)
+	}
+}
+
+// textWidth measures s in pixels in the control's font.
+func (c *Control) textWidth(s string) int {
+	hdc, _, _ := procGetDC.Call(c.hwnd)
+	if hdc == 0 {
+		return 0
+	}
+	defer procReleaseDC.Call(c.hwnd, hdc)
+	old, _, _ := procSelectObject.Call(hdc, c.currentFont())
+	defer procSelectObject.Call(hdc, old)
+	u := windows.StringToUTF16(strings.ReplaceAll(s, "\x00", ""))
+	var size struct{ CX, CY int32 }
+	if len(u) <= 1 {
+		return 0
+	}
+	procGetTextExtentPoint32W.Call(hdc, uintptr(unsafe.Pointer(&u[0])), uintptr(len(u)-1), uintptr(unsafe.Pointer(&size)))
+	return int(size.CX)
+}
+
+// SetFont gives the control its own font: the message font's face at
+// points, bold or not.
+func (c *Control) SetFont(points int, bold bool) {
+	c.points, c.bold = points, bold
+	c.applyFont()
+}
+
+func (c *Control) currentFont() uintptr {
+	if c.font != 0 {
+		return c.font
+	}
+	return c.w.font
+}
+
+// applyFont sets the control's font for the window's current DPI.
+func (c *Control) applyFont() {
+	old := c.font
+	c.font = 0
+	if c.points > 0 {
+		lf := messageFont(c.w.dpi)
+		lf.Height = -int32((c.points*int(c.w.dpi) + 36) / 72)
+		lf.Weight = 400
+		if c.bold {
+			lf.Weight = 700
+		}
+		c.font = createFont(lf)
+	}
+	c.send(wmSetFont, c.currentFont(), 1)
+	if old != 0 {
+		procDeleteObject.Call(old)
+	}
+	if c.kind == kindListBox {
+		c.extent = 0
+		c.send(lbSetHorizExtent, 0, 0)
+		for _, l := range c.Lines() {
+			c.widen(l)
+		}
+	}
+}
+
+// SetColors gives a label (or check box, or read-only text box) its own
+// text and background colours, as 0x00BBGGRR.
+func (c *Control) SetColors(fg, bg uint32) {
+	old := c.brush
+	c.fg, c.bg = fg, bg
+	c.brush, _, _ = procCreateSolidBrush.Call(uintptr(bg))
+	if old != 0 {
+		procDeleteObject.Call(old)
+	}
+	procInvalidateRect.Call(c.hwnd, 0, 1)
+}
+
+// SetSingleLine keeps a label's text on one line, centred vertically and
+// ending in "…" if it is too long (on), or lets it wrap again (off).
+func (c *Control) SetSingleLine(on bool) {
+	s, _, _ := procGetWindowLongPtrW.Call(c.hwnd, gwlStyle)
+	s &^= ssEditControl | ssCenterImage | ssEndEllipsis
+	if on {
+		s |= ssCenterImage | ssEndEllipsis
+	} else {
+		s |= ssEditControl
+	}
+	procSetWindowLongPtrW.Call(c.hwnd, gwlStyle, s)
+	procInvalidateRect.Call(c.hwnd, 0, 1)
+}
+
+// Move moves the control to x, y and resizes it to cx x cy (DIPs).
+func (c *Control) Move(x, y, cx, cy int) {
+	c.x, c.y, c.cx, c.cy = x, y, cx, cy
+	procMoveWindow.Call(c.hwnd, uintptr(c.w.px(x)), uintptr(c.w.px(y)), uintptr(c.w.px(cx)), uintptr(c.w.px(cy)), 1)
+}
+
+// layout moves and sizes the control for the window's current DPI and
+// gives it a font for it.
+func (c *Control) layout() {
+	procMoveWindow.Call(c.hwnd, uintptr(c.w.px(c.x)), uintptr(c.w.px(c.y)), uintptr(c.w.px(c.cx)), uintptr(c.w.px(c.cy)), 1)
+	c.applyFont()
+}
+
+// rectPx returns the control's position in its window's client area and
+// its size, in pixels.
+func (c *Control) rectPx() (x, y, cx, cy int) {
+	var r rect
+	procGetWindowRect.Call(c.hwnd, uintptr(unsafe.Pointer(&r)))
+	procMapWindowPoints.Call(0, c.w.hwnd, uintptr(unsafe.Pointer(&r)), 2)
+	return int(r.Left), int(r.Top), int(r.Right - r.Left), int(r.Bottom - r.Top)
+}
+
+// free releases the control's font and brush once its window is gone.
+func (c *Control) free() {
+	if c.font != 0 {
+		procDeleteObject.Call(c.font)
+		c.font = 0
+	}
+	if c.brush != 0 {
+		procDeleteObject.Call(c.brush)
+		c.brush = 0
+	}
+}
