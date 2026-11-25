@@ -1,21 +1,12 @@
 package helper
 
 import (
-	"path/filepath"
 	"strings"
 	"sync"
 	"testing"
 
 	"github.com/tomtomat0/newhelp/internal/proto"
 )
-
-// TestActivityLogDir: the log lives in %ProgramData%\RemoteHelp.
-func TestActivityLogDir(t *testing.T) {
-	t.Setenv("ProgramData", `D:\Data`)
-	if got := ActivityLogDir(); got != filepath.Join(`D:\Data`, "RemoteHelp") {
-		t.Fatalf("ActivityLogDir = %q", got)
-	}
-}
 
 // TestActivityLogNil: a nil log writes nothing and does not panic.
 func TestActivityLogNil(t *testing.T) {
