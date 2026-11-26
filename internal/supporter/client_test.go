@@ -703,6 +703,7 @@ type auditLine struct {
 	Error    string `json:"error"`
 	Request  string `json:"request"`
 	Outcome  string `json:"outcome"`
+	Device   string `json:"device"`
 }
 
 func readAudit(t *testing.T, buf *bytes.Buffer) []auditLine {

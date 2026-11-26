@@ -59,6 +59,22 @@ func (e *UnknownDeviceError) Error() string {
 // Is makes errors.Is(err, ErrNoSuchDevice) true.
 func (e *UnknownDeviceError) Is(target error) bool { return target == ErrNoSuchDevice }
 
+// StaleRegistrationError says a pairing that replaced a PC under another
+// ID could not remove that old ID at the relay: the relay still lists it
+// (Manager.Devices shows it as RelayOnly) until it is removed by its ID
+// ("supporter devices remove <ID>"). It comes with the paired device; on
+// its own (not joined with another error) the pairing itself succeeded.
+type StaleRegistrationError struct {
+	ID  string
+	Err error
+}
+
+func (e *StaleRegistrationError) Error() string {
+	return fmt.Sprintf("the replaced PC's old registration %s could not be removed at the relay (remove it with \"supporter devices remove %s\"): %v", e.ID, e.ID, e.Err)
+}
+
+func (e *StaleRegistrationError) Unwrap() error { return e.Err }
+
 // key is the supporter's key: c.Key, or else the one in its file.
 func (c *Client) key() (ed25519.PrivateKey, error) {
 	if c.Key != nil {
@@ -83,7 +99,9 @@ func (c *Client) devices() (*DeviceList, error) {
 	return l, nil
 }
 
-func (c *Client) api() relay.API { return relay.API{BaseURL: c.RelayURL, Token: c.Token} }
+func (c *Client) api() relay.API {
+	return relay.API{BaseURL: c.RelayURL, Token: c.Token, HTTP: c.rest}
+}
 
 // deviceID is the 16 bytes of a device ID: 32 lowercase hex characters, as
 // the relay has them.
@@ -141,7 +159,9 @@ func (c *Client) ConnectDevice(ctx context.Context, d Device) (*Session, error) 
 // (ErrPermanentDenied if they refuse; ErrNotSupported from a helper too old
 // for it). Once allowed, the PC is stored in the device list and registered
 // at the relay; if the relay registration fails, the error says so and the
-// device is returned with it.
+// device is returned with it. A replaced PC's old ID is removed at the
+// relay; if that fails, the error includes a *StaleRegistrationError (with
+// the device, and on its own when the pairing itself worked).
 func (s *Session) RequestPermanent(ctx context.Context, pcName, note string) (Device, proto.PairResult, error) {
 	name, err := CleanPCName(pcName)
 	if err != nil {
@@ -206,7 +226,7 @@ func (s *Session) RequestPermanent(ctx context.Context, pcName, note string) (De
 	}
 	var d Device
 	if err == nil {
-		d, err = s.c.savePairing(ctx, list, name, replaces, res)
+		d, err = s.savePairing(ctx, list, name, replaces, res)
 	}
 	s.audit(rec, err)
 	return d, res, err
@@ -227,8 +247,10 @@ func (s *Session) confirmPermanent(ctx context.Context, r PermanentRequest) bool
 
 // savePairing stores the PC the helpee allowed under name, in place of
 // replaces if that is set, and registers it at the relay. A PC it replaces
-// under another ID is removed at the relay (best effort).
-func (c *Client) savePairing(ctx context.Context, list *DeviceList, name string, replaces *Device, res proto.PairResult) (Device, error) {
+// under another ID is removed at the relay, also when the registration
+// failed (a later run could no longer tell the old ID); if that removal
+// fails, the error includes a *StaleRegistrationError.
+func (s *Session) savePairing(ctx context.Context, list *DeviceList, name string, replaces *Device, res proto.PairResult) (Device, error) {
 	if _, err := deviceID(res.DeviceID); err != nil || len(res.DeviceKey) != ed25519.PublicKeySize {
 		return Device{}, errors.New("the PC answered with an invalid device ID or key; nothing was saved")
 	}
@@ -242,13 +264,35 @@ func (c *Client) savePairing(ctx context.Context, list *DeviceList, name string,
 	if err != nil {
 		return d, fmt.Errorf("the PC is set up, but it could not be saved in the device list: %w", err)
 	}
-	if err := c.api().RegisterDevice(ctx, d.ID, d.PublicKey, d.Name); err != nil {
-		return d, fmt.Errorf("the PC is set up, but the relay did not register it (run request_permanent_access again): %w", err)
+	if err = s.c.api().RegisterDevice(ctx, d.ID, d.PublicKey, d.Name); err != nil {
+		err = fmt.Errorf("the PC is set up, but the relay did not register it (run request_permanent_access again): %w", err)
 	}
 	if replaces != nil && replaces.ID != d.ID {
-		// The supporter confirmed replacing it; a failure leaves an entry the
-		// relay lists, which no one can connect to without its key.
-		c.api().RemoveDevice(ctx, replaces.ID)
+		if stale := s.unregisterOld(ctx, replaces.ID); stale != nil {
+			if err == nil {
+				err = stale
+			} else {
+				err = errors.Join(err, stale)
+			}
+		}
 	}
-	return d, nil
+	return d, err
+}
+
+// unregisterOld removes the old registration id of a PC a pairing replaced
+// at the relay (one the relay does not know is fine) and writes the outcome
+// to the audit log; a failure is a *StaleRegistrationError.
+func (s *Session) unregisterOld(ctx context.Context, id string) error {
+	rec := controlRecord{
+		Time: time.Now().Format(time.RFC3339), Session: s.id, Computer: s.Hello().Computer,
+		Mode: string(s.Hello().Mode), Op: opUnregisterOld, Device: id, Outcome: outcomeRemoved,
+	}
+	err := s.c.api().RemoveDevice(ctx, id)
+	if err != nil && !errors.Is(err, relay.ErrNoSuchDevice) {
+		rec.Outcome, rec.Error = "", err.Error()
+		s.writeAudit(rec)
+		return &StaleRegistrationError{ID: id, Err: err}
+	}
+	s.writeAudit(rec)
+	return nil
 }

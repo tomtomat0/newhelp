@@ -12,6 +12,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"net/http"
 	"strconv"
 	"strings"
 	"sync"
@@ -90,6 +91,9 @@ type Client struct {
 	// Devices is the list of paired PCs; nil means the default file
 	// (LoadDevices). Every operation on it reads the file again.
 	Devices *DeviceList
+	// rest makes the relay's REST calls; nil is http.DefaultClient (tests
+	// replace it).
+	rest *http.Client
 
 	auditMu sync.Mutex
 	// feed gets the live feed's events; NewManager sets it, before any
@@ -570,8 +574,9 @@ type controlRecord struct {
 	Session  string `json:"session"`
 	Computer string `json:"computer"`
 	Mode     string `json:"mode"`              // after a successful switch, "supervised"
-	Op       string `json:"op"`                // "set_mode", "stop" or "cancel"
+	Op       string `json:"op"`                // "set_mode", "stop", "cancel" or "unregister_old"
 	Request  string `json:"request,omitempty"` // the ID of the request Stop or cancel was sent for
+	Device   string `json:"device,omitempty"`  // the device ID unregister_old removed at the relay
 	Outcome  string `json:"outcome,omitempty"` // as in the feed; none if it failed
 	Error    string `json:"error,omitempty"`
 }

@@ -137,17 +137,22 @@ func (m *Manager) RequestPermanent(ctx context.Context, id, pcName, note string)
 
 // DeviceInfo is a paired PC with its state at the relay: Online, and when
 // the relay last saw it connected; Registered is false for a PC the relay
-// does not list (or when the relay could not be asked).
+// does not list (or when the relay could not be asked). RelayOnly marks a
+// device the relay lists for this account that is not in the device list
+// (such as a replaced PC's old registration): it can't be connected to, only
+// removed by its ID.
 type DeviceInfo struct {
 	ID, Name   string
 	Online     bool
 	LastSeen   time.Time
 	Registered bool
+	RelayOnly  bool
 }
 
 // Devices returns the paired PCs in the device list with their state at the
-// relay. If the relay can't be asked, it returns the list without that
-// state, and the error.
+// relay, then the devices only the relay lists (RelayOnly). If the relay
+// can't be asked, it returns the device list without that state, and the
+// error.
 func (m *Manager) Devices(ctx context.Context) ([]DeviceInfo, error) {
 	list, err := m.c.devices()
 	if err != nil {
@@ -165,14 +170,17 @@ func (m *Manager) Devices(ctx context.Context) ([]DeviceInfo, error) {
 	if err != nil {
 		return infos, fmt.Errorf("could not get the PCs' state from the relay: %w", err)
 	}
-	byID := make(map[string]relay.DeviceStatus, len(status))
-	for _, st := range status {
-		byID[st.ID] = st
-	}
+	local := make(map[string]int, len(infos))
 	for i := range infos {
-		if st, ok := byID[infos[i].ID]; ok {
-			infos[i].Online, infos[i].LastSeen, infos[i].Registered = st.Online, st.LastSeen, true
+		local[infos[i].ID] = i
+	}
+	for _, st := range status {
+		i, ok := local[st.ID]
+		if !ok {
+			infos = append(infos, DeviceInfo{ID: st.ID, Name: st.Name, RelayOnly: true})
+			i = len(infos) - 1
 		}
+		infos[i].Online, infos[i].LastSeen, infos[i].Registered = st.Online, st.LastSeen, true
 	}
 	return infos, nil
 }
@@ -180,10 +188,18 @@ func (m *Manager) Devices(ctx context.Context) ([]DeviceInfo, error) {
 // RemoveDevice removes the paired PC whose ID or name is target: first at
 // the relay (one it does not know is fine), which ends a session with it and
 // closes its connection, then from the device list. If the relay can't be
-// asked, nothing is removed. Only the human supporter removes PCs (the CLI);
-// the agent has no tool for it.
+// asked, nothing is removed. A target that is not in the device list but is
+// a device ID is removed at the relay only (a RelayOnly device; one the
+// relay does not know either is ErrNoSuchDevice). Only the human supporter
+// removes PCs (the CLI); the agent has no tool for it.
 func (m *Manager) RemoveDevice(ctx context.Context, target string) error {
 	d, err := m.find(target)
+	var unknown *UnknownDeviceError
+	if errors.As(err, &unknown) {
+		if _, idErr := deviceID(unknown.Target); idErr == nil {
+			return m.removeRelayOnly(ctx, unknown)
+		}
+	}
 	if err != nil {
 		return err
 	}
@@ -196,6 +212,18 @@ func (m *Manager) RemoveDevice(ctx context.Context, target string) error {
 	}
 	if err := list.Remove(d.ID); err != nil && !errors.Is(err, ErrNoSuchDevice) {
 		return err
+	}
+	return nil
+}
+
+// removeRelayOnly removes the device whose ID is unknown.Target at the
+// relay; unknown is the error if the relay does not know it either.
+func (m *Manager) removeRelayOnly(ctx context.Context, unknown *UnknownDeviceError) error {
+	switch err := m.c.api().RemoveDevice(ctx, unknown.Target); {
+	case errors.Is(err, relay.ErrNoSuchDevice):
+		return unknown
+	case err != nil:
+		return fmt.Errorf("the relay did not remove %s (try again): %w", unknown.Target, err)
 	}
 	return nil
 }

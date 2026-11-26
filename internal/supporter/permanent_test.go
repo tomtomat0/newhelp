@@ -10,6 +10,7 @@ import (
 	"errors"
 	"io"
 	"net"
+	"net/http"
 	"os"
 	"path/filepath"
 	"strings"
@@ -834,5 +835,182 @@ func TestDeviceListReplaceByName(t *testing.T) {
 	}
 	if err := l.ReplaceByName(Device{ID: "", Name: "x"}); err == nil {
 		t.Fatal("device without ID accepted")
+	}
+}
+
+// faultyREST is the relay REST client's transport: it fails the calls fail
+// says with HTTP 500 and records every call.
+type faultyREST struct {
+	fail func(*http.Request) bool
+
+	mu    sync.Mutex
+	calls []string
+}
+
+func (f *faultyREST) RoundTrip(req *http.Request) (*http.Response, error) {
+	f.mu.Lock()
+	f.calls = append(f.calls, req.Method+" "+req.URL.Path)
+	f.mu.Unlock()
+	if f.fail(req) {
+		return &http.Response{StatusCode: http.StatusInternalServerError, Status: "500 Internal Server Error",
+			Header: http.Header{}, Body: io.NopCloser(strings.NewReader("injected")), Request: req}, nil
+	}
+	return http.DefaultTransport.RoundTrip(req)
+}
+
+func (f *faultyREST) Calls() []string {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	return append([]string(nil), f.calls...)
+}
+
+func failMethod(method string) func(*http.Request) bool {
+	return func(r *http.Request) bool { return r.Method == method }
+}
+
+func relayIDs(t *testing.T, r *rig) map[string]bool {
+	t.Helper()
+	list, err := r.api().ListDevices(ctx5(t))
+	if err != nil {
+		t.Fatal(err)
+	}
+	ids := map[string]bool{}
+	for _, d := range list {
+		ids[d.ID] = true
+	}
+	return ids
+}
+
+// TestRequestPermanentStaleRegistration: replacing a PC whose old ID the
+// relay won't remove: the pairing stands, the error names the old ID, the
+// audit log has it, and the old ID stays visible and removable.
+func TestRequestPermanentStaleRegistration(t *testing.T) {
+	r := newDeviceRig(t)
+	old := newPC(t)
+	r.pairPC(t, old, "Office")
+	pc := newPC(t)
+	p := &pairFake{res: proto.PairResult{Allowed: true, DeviceID: pc.id, DeviceKey: pc.pub}}
+	var audit bytes.Buffer
+	m, id := pairingSession(t, r, &fakeApprover{mode: proto.ModeSupervised, confirm: true}, p, &audit)
+	m.c.rest = &http.Client{Transport: &faultyREST{fail: failMethod(http.MethodDelete)}}
+
+	d, res, err := m.RequestPermanent(ctx5(t), id, "Office", "")
+	var stale *StaleRegistrationError
+	if !errors.As(err, &stale) || stale.ID != old.id {
+		t.Fatalf("err = %v, want a StaleRegistrationError for %s", err, old.id)
+	}
+	if !strings.Contains(err.Error(), "supporter devices remove "+old.id) || strings.Contains(err.Error(), "did not register") {
+		t.Errorf("err text = %q", err)
+	}
+	if d.ID != pc.id || !res.Allowed {
+		t.Errorf("device = %+v, result = %+v: the pairing should stand", d, res)
+	}
+	if devs := localDevices(t); len(devs) != 1 || devs[0].ID != pc.id {
+		t.Errorf("local list = %+v", devs)
+	}
+	if ids := relayIDs(t, r); !ids[pc.id] || !ids[old.id] {
+		t.Errorf("relay IDs = %v, want the new and the old", ids)
+	}
+	lines := auditOps(readAudit(t, &audit), opUnregisterOld)
+	if len(lines) != 1 || lines[0].Device != old.id || !strings.Contains(lines[0].Error, "500") || lines[0].Session != id {
+		t.Errorf("audit unregister_old lines = %+v", lines)
+	}
+
+	// The old ID is listed (relay only) and can be removed by it.
+	m.c.rest = nil
+	infos, err := m.Devices(ctx5(t))
+	if err != nil {
+		t.Fatal(err)
+	}
+	var found bool
+	for _, i := range infos {
+		if i.ID == old.id {
+			found = i.RelayOnly && i.Registered && i.Name == "Office"
+		}
+	}
+	if !found {
+		t.Fatalf("infos = %+v, want the old ID as RelayOnly", infos)
+	}
+	if err := m.RemoveDevice(ctx5(t), old.id); err != nil {
+		t.Fatalf("RemoveDevice(old ID): %v", err)
+	}
+	if ids := relayIDs(t, r); ids[old.id] || !ids[pc.id] {
+		t.Errorf("relay IDs after removal = %v", ids)
+	}
+	if devs := localDevices(t); len(devs) != 1 || devs[0].ID != pc.id {
+		t.Errorf("local list after removal = %+v", devs)
+	}
+}
+
+// TestRequestPermanentReplaceRemovesOldID: the replaced PC's old ID is
+// removed at the relay (audit "removed"), also when the new registration
+// failed.
+func TestRequestPermanentReplaceRemovesOldID(t *testing.T) {
+	r := newDeviceRig(t)
+	old := newPC(t)
+	r.pairPC(t, old, "Office")
+	pc := newPC(t)
+	p := &pairFake{res: proto.PairResult{Allowed: true, DeviceID: pc.id, DeviceKey: pc.pub}}
+	var audit bytes.Buffer
+	m, id := pairingSession(t, r, &fakeApprover{mode: proto.ModeSupervised, confirm: true}, p, &audit)
+	rest := &faultyREST{fail: failMethod(http.MethodPost)}
+	m.c.rest = &http.Client{Transport: rest}
+
+	_, _, err := m.RequestPermanent(ctx5(t), id, "Office", "")
+	if err == nil || !strings.Contains(err.Error(), "the relay did not register it") {
+		t.Fatalf("err = %v, want the registration failure", err)
+	}
+	var stale *StaleRegistrationError
+	if errors.As(err, &stale) {
+		t.Errorf("err = %v: the old ID was removed", err)
+	}
+	removed := false
+	for _, c := range rest.Calls() {
+		removed = removed || c == "DELETE /v1/devices/"+old.id
+	}
+	if !removed {
+		t.Errorf("calls = %q, want the old ID removed", rest.Calls())
+	}
+	if ids := relayIDs(t, r); ids[old.id] {
+		t.Errorf("relay IDs = %v: the old ID is still registered", ids)
+	}
+	lines := auditOps(readAudit(t, &audit), opUnregisterOld)
+	if len(lines) != 1 || lines[0].Device != old.id || lines[0].Outcome != outcomeRemoved || lines[0].Error != "" {
+		t.Errorf("audit unregister_old lines = %+v", lines)
+	}
+}
+
+// TestRelayOnlyDevice: a device the relay lists for this account but the
+// device list lacks is listed as RelayOnly and removable by its ID only.
+func TestRelayOnlyDevice(t *testing.T) {
+	r := newDeviceRig(t)
+	stray := newPC(t)
+	if err := r.api().RegisterDevice(ctx5(t), stray.id, stray.pub, "Stray"); err != nil {
+		t.Fatal(err)
+	}
+	r.pairPC(t, newPC(t), "Office")
+	m := NewManager(r.deviceClient(t, nil, nil))
+	infos, err := m.Devices(ctx5(t))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(infos) != 2 || infos[0].Name != "Office" || infos[0].RelayOnly ||
+		infos[1] != (DeviceInfo{ID: stray.id, Name: "Stray", Registered: true, RelayOnly: true}) {
+		t.Fatalf("infos = %+v", infos)
+	}
+	if err := m.RemoveDevice(ctx5(t), "Stray"); !errors.Is(err, ErrNoSuchDevice) {
+		t.Fatalf("by the relay's name: err = %v, want ErrNoSuchDevice", err)
+	}
+	if err := m.RemoveDevice(ctx5(t), stray.id); err != nil {
+		t.Fatalf("RemoveDevice(ID): %v", err)
+	}
+	if ids := relayIDs(t, r); ids[stray.id] || len(ids) != 1 {
+		t.Fatalf("relay IDs = %v", ids)
+	}
+	if err := m.RemoveDevice(ctx5(t), newPC(t).id); !errors.Is(err, ErrNoSuchDevice) {
+		t.Fatalf("unknown ID: err = %v, want ErrNoSuchDevice", err)
+	}
+	if devs := localDevices(t); len(devs) != 1 {
+		t.Fatalf("local list = %+v", devs)
 	}
 }

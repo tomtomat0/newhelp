@@ -21,6 +21,10 @@ const (
 	opSystemInfo    = "system_info"
 	opAskScreenView = "ask_screen_view"
 	opPair          = "pair"
+	// opUnregisterOld is the audit line of a pairing removing the old ID of
+	// the PC it replaced at the relay.
+	opUnregisterOld = "unregister_old"
+	outcomeRemoved  = "removed"
 )
 
 // errUnknownType is a helper's answer to a request it does not know, such
