@@ -5,6 +5,7 @@ import (
 	"errors"
 	"os"
 	"reflect"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -102,6 +103,7 @@ func TestInstallFresh(t *testing.T) {
 	}
 	checkCalls(t, sys, append([]string{
 		"SameFile " + self + " " + exe(sys),
+		"InstalledVersion",
 		"Service",
 		"CopyFile " + self + " " + exe(sys),
 	}, installTail(sys)...))
@@ -143,6 +145,7 @@ func TestInstallReplacesStopsService(t *testing.T) {
 	}
 	checkCalls(t, sys, append([]string{
 		"SameFile " + self + " " + exe(sys),
+		"InstalledVersion",
 		"Service",
 		"StopService",
 		"CopyFile " + self + " " + exe(sys),
@@ -161,6 +164,7 @@ func TestInstallStoppedServiceStaysStopped(t *testing.T) {
 	}
 	checkCalls(t, sys, append([]string{
 		"SameFile " + self + " " + exe(sys),
+		"InstalledVersion",
 		"Service",
 		"CopyFile " + self + " " + exe(sys),
 	}, installTail(sys)...))
@@ -176,6 +180,7 @@ func TestInstallCopyFailsRestartsService(t *testing.T) {
 	}
 	checkCalls(t, sys, []string{
 		"SameFile " + self + " " + exe(sys),
+		"InstalledVersion",
 		"Service",
 		"StopService",
 		"CopyFile " + self + " " + exe(sys),
@@ -268,6 +273,7 @@ func uninstallTail(sys *installtest.System) []string {
 		"RemoveUninstallEntry",
 		"Store.Remove summaries.json",
 		"Store.Remove session.lock",
+		"Store.Remove update.json",
 	}
 }
 
@@ -417,5 +423,70 @@ func TestRemovePermanentGoesOn(t *testing.T) {
 	}
 	if calls := sys.Calls(); len(calls) != 3 || calls[2] != "DeleteService" {
 		t.Errorf("calls %q", calls)
+	}
+}
+
+func TestInstallKeepsNewerProgram(t *testing.T) {
+	sys := installtest.New()
+	sys.SetState(install.ServiceRunning)
+	if err := install.Install(sys, self, "1.4.0", "en"); err != nil {
+		t.Fatal(err)
+	}
+	sys.Reset()
+	// An older one-time helper (installed 1.4.0 came from an update, say).
+	if err := install.Install(sys, self, "1.3.9", "en"); err != nil {
+		t.Fatal(err)
+	}
+	checkCalls(t, sys, append([]string{
+		"SameFile " + self + " " + exe(sys),
+		"InstalledVersion",
+		"FileSize " + exe(sys),
+	}, installTail(sys)...))
+	if e := sys.Entry(); e == nil || e.DisplayVersion != "1.4.0" {
+		t.Fatalf("entry %+v, want version 1.4.0 kept", e)
+	}
+	if sys.State() != install.ServiceRunning {
+		t.Fatal("service stopped")
+	}
+}
+
+func TestInstallReplacesSameOrOlderVersion(t *testing.T) {
+	for _, installed := range []string{"1.4.0", "1.3.0", "0.0.0", "not a version"} {
+		sys := installtest.New()
+		sys.SetUninstallEntry(install.UninstallEntry{DisplayVersion: installed})
+		sys.Reset()
+		if err := install.Install(sys, self, "1.4.0", "en"); err != nil {
+			t.Fatal(err)
+		}
+		if !slices.Contains(sys.Calls(), "CopyFile "+self+" "+exe(sys)) {
+			t.Errorf("installed %q: not replaced", installed)
+		}
+		if e := sys.Entry(); e.DisplayVersion != "1.4.0" {
+			t.Errorf("installed %q: entry version %q", installed, e.DisplayVersion)
+		}
+	}
+}
+
+func TestInstallNewerEntryButNoProgram(t *testing.T) {
+	sys := installtest.New()
+	sys.SetUninstallEntry(install.UninstallEntry{DisplayVersion: "9.0.0"})
+	sys.Fail("FileSize", errors.New("not found"))
+	install.Install(sys, self, "1.4.0", "en")
+	if !slices.Contains(sys.Calls(), "CopyFile "+self+" "+exe(sys)) {
+		t.Fatal("a missing program was not put back")
+	}
+}
+
+func TestSetDisplayVersion(t *testing.T) {
+	sys := installtest.New()
+	if err := install.Install(sys, self, "1.0.0", "en"); err != nil {
+		t.Fatal(err)
+	}
+	if err := install.SetDisplayVersion(sys, "1.1.0"); err != nil {
+		t.Fatal(err)
+	}
+	e := sys.Entry()
+	if e.DisplayVersion != "1.1.0" || e.UninstallString != `"`+exe(sys)+`" uninstall` {
+		t.Fatalf("entry %+v", e)
 	}
 }

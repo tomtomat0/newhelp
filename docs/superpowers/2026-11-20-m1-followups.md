@@ -13,6 +13,11 @@ Note: the README's M2 smoke test replaces the M1 console smoke test described he
 - [ ] Owner runs the README smoke test "Manual smoke test: permanent access (M3a)" on real hardware: install link and `helper.exe install`, the setup dialog in German and English, a standard-user client account, the service after a restart with nobody logged in, a locked screen, the banner and tray while logged in, End at the PC and the Allow prompt within 60 minutes (no answer = Deny), the summary at the next login, turning off from the Start menu as a standard user and from the tray, `supporter devices remove`, uninstall (program folder gone, `activity.log` kept, no `uninstall-*.exe` left after a restart), `supporter key export/import`, and `relay serve` with `devices.json`.
 - [ ] Owner checks the rulings marked for the owner in the M3 design (Auto in permanent sessions, one session per PC, the 60-minute Allow after a client End, anyone at the PC may turn off) and the new German and English texts flagged in the M3a follow-ups below.
 
+## Before M3b counts as done
+- [ ] Owner makes the release key (`scriptselease-key.ps1`), keeps it on two offline USB sticks, sets `REMOTEHELP_RELEASE_PUB` for every build, and runs the README smoke test "Manual smoke test: updates (M3b)" on real hardware: an update within about 4 minutes of a service restart (activity log line, Apps & features version, `connect` shows the version), the broken 1.0.2 rolled back with `helper.bad.exe` and not tried again, a manifest signed with another key ignored, no update while a session runs, and an older one-time helper not replacing a newer installed one.
+- [ ] Owner reinstalls every M3a-installed PC once by hand with a current `helper.exe` (M3a builds have no release key and never update).
+- [ ] Owner checks the M3b rulings below (30-minute wait while the relay is down; no `caps` = the M2 set) and the new German texts ("RemoteHelp auf %s aktualisiert", "Update auf %s fehlgeschlagen; RemoteHelp %s wurde wiederhergestellt").
+
 ## M2 (helper window, screen view, file tools)
 Items marked "M2:" were resolved in milestone 2; what M2 left open is under "M2 follow-ups" below.
 - ~~Approval UI: replace MessageBox with a scrollable read-only dialog with delayed-enable buttons.~~ M2: scrollable dialog, whole script, Approve after 2 s, Decline default. Still open: escape remaining invisible characters (Mn variation selectors, U+2800, private use); account for display width.
@@ -36,7 +41,7 @@ Built in milestone 2 and reviewed; each item is deliberately left open, with wha
 - `system_info`: gateway/DNS lists include IPv6; `uptime_hours` is misleading with Windows Fast Startup; the real-PowerShell test does not assert array types; `ActSystemInfo` is logged after the run.
 - ~~`system_info`: the 4 s timeout per CIM query can drop sections on a slow PC; plan: 10 to 12 s per call and an overall budget of about 40 s (Stopwatch), Defender at min(8, remaining).~~ M2: 10 s per CIM query cut to what is left of a 40 s budget, sections skipped when it is used up ("skipped: time budget"), Defender at min(8, remaining). Still open: invariant LCID gives "" not null.
 - Audio endpoints come from `Win32_PnPEntity` (connected only), so disconnected endpoints are not listed; the agent can run `Get-PnpDevice` itself.
-- ~~An M1 helper answers a cancel with "unknown message type" under the running ID; versions ship together, but gate on a capability if they stop doing so.~~ M3b: hello carries a version and capabilities, and the supporter sends a cancel (and uses every newer feature) only to a helper that lists it.
+- ~~An M1 helper answers a cancel with "unknown message type" under the running ID; versions ship together, but gate on a capability if they stop doing so.~~ M3b: hello carries a version and capabilities, and the supporter sends a cancel (and uses every newer feature) only to a helper that lists it. Closed for helpers from 1.0 on only: a hello without `caps` is taken as the M2 set (cancel included), and an M1 helper also sends no `caps`, so it can't be told apart from an M2 one.
 - ~~An abandoned `request_screen_view` (Esc in Claude Code) left the helpee's question open for hours and blocked every later tool call.~~ M2: the supporter cancels a call given up on, and an unanswered screen view question closes after 2 minutes.
 - ~~The screen view prompt did not show the agent's reason; a click meant for something else could hit Allow.~~ M2: the prompt shows the note; Allow is disabled for 1 s when a question opens.
 - ~~A locked screen gave a black screenshot.~~ M2: an all-black frame is an error.
@@ -154,6 +159,30 @@ Built in milestone 3a (permanent access) and reviewed; each item is deliberately
 - `internal/e2e/permanent_test.go` is Windows-only (the session lock is); it drives the portable service core with fakes, so the README smoke test is the only check of the service shell, WTS, the session part, the pipes and the real install.
 - The new e2e tests use 5 s budgets per step, like the M1/M2 ones: on a heavily loaded PC they could time out (flake risk, as `TestE2ELargeEscapedOutput` once did under the full suite).
 - The README smoke test for M3a is untested on real hardware until the owner runs it.
+
+## M3b follow-ups
+Built in milestone 3b (signed automatic updates) and reviewed; each item is deliberately left open, with what it costs.
+
+### Rulings (spec deviations for the owner)
+- M3b plan Decision 6 kept: the new version confirms when the relay answers its device connection (ready, unknown device or bad key) or it finds itself not paired; while the relay doesn't answer the watchdog either, the watchdog waits up to 30 minutes (the spec says 2 minutes), then restores the old version without skipping the new one. Cost if wrong: a broken version can run for up to 30 minutes during an outage.
+- M3b plan Decision 10 kept: a `hello` without `caps` means the M2 set, cancel included (the spec says "only features the helper lists"); the M2 cancel follow-up is closed for helpers from 1.0 on only.
+- Install and permanent setup keep a newer installed program (by the Apps & features version) instead of replacing it with an older one-time helper, and keep that version in the entry; the helpee is not told. The new version's confirmation writes its version to Apps & features.
+
+### Updater, watchdog and install (Task 4)
+- M3b plan Decision 5's power-loss gap: a power loss after the replace leaves no watchdog. A broken new version is then not rolled back (manual reinstall); a working one confirms when it reaches the relay.
+- A version that confirms and only fails later (crashes after reaching the relay) is never rolled back: the SCM recovery actions restart it.
+- If restoring the old file fails (the new version can't be stopped or its file stays busy for 3 tries), the new version is left running and `update.json` unchanged, so it can still confirm; the event log says so.
+- `update.json` that can't be read or parsed stops update checks until it is fixed or deleted (fails closed; reported in the event log every 6 hours).
+- The updater takes the relay address from `device.json` when the service starts; a pairing with another relay restarts the service, so this only matters if `device.json` is changed by hand.
+- `update-watch` is not single-instance (only SYSTEM from the program folder can start it); its start falls back to no `CREATE_BREAKAWAY_FROM_JOB` if a job refuses breakaway.
+- A verified `helper.new.exe` kept after a busy check (up to 32 MiB) stays in Program Files until the next check uses or replaces it.
+- No manifest expiry: a relay can keep serving an older signed version that is still newer than a PC's (it can't downgrade, but can hold PCs back). Accepted in the pre-flight trust review.
+- The watchdog's success and failure messages all go to the event log as warnings (the service's diagnostic source has one level).
+
+### Minor (deferred from the M3b task reviews)
+- Task 1: the exchange checks `need` before `ended`, so an ended session can answer `TooOldError` (`requests.go`); a long unwrapped doc comment in `requests.go`; the capability list lives in three places (`proto.LegacyCaps`, `mcpserver.knownCaps`, the supporter's features: add `proto.AllCaps`); the agent is not told why after a fail-closed `SetSupervised` end; `"caps":[]` is untested and `TestOldHelperNoCancel` is a timing-based negative.
+- Task 2: `build.ps1 -Release` checks "not 0.0.0" by string (`00.0.0` passes); a failed `-Release` leaves signed files in `bin\release`; the `ParsePrivateKey` doc says it trims nothing, but base64 decoding skips `\r\n`; `TestKeyFileDACL` doesn't check the ACE mask, some test writes ignore errors, and the `CREATE_NEW` exists path is untested; `Verify` accepts duplicate or case-variant keys in the signed payload (defence in depth only: the bytes are signed).
+- Task 3: the size error always says "more than" (`client.go`); the redirect limit allows 4, not 5; the early `Content-Length` refusal is untested, `TestUpdateOtherNames404` only checks "not 200", and test writes ignore errors; no per-IP limit or `WriteTimeout` on the relay's update routes (M4 hosting); on a Windows relay, a download in progress keeps `helper.exe` from being replaced (operator docs).
 
 ## M4 (hosting & release)
 - Relay: per-IP cap on unauthenticated `/v1/helper` + bounded channel allocation; small read limit before pairing; `accounts.json` unique temp + fsync + lock; HTTP IdleTimeout, graceful shutdown, warn on zero accounts; reload accounts without restart; tests for 1008/1003/1013 close paths; X-Forwarded-For behind a proxy; TLS/autocert.

@@ -11,6 +11,7 @@ import (
 
 	"github.com/tomtomat0/newhelp/internal/device"
 	"github.com/tomtomat0/newhelp/internal/i18n"
+	ver "github.com/tomtomat0/newhelp/internal/version"
 )
 
 const (
@@ -28,7 +29,7 @@ const (
 
 // Files in the data folder that Uninstall removes besides device.json. The
 // activity log stays: it is the helpee's record of what was done.
-var dataFiles = []string{"summaries.json", "session.lock"}
+var dataFiles = []string{"summaries.json", "session.lock", "update.json"}
 
 // TurnOffArgs are the arguments of the turn-off Start menu entry.
 const TurnOffArgs = "agent --turn-off"
@@ -52,6 +53,10 @@ func turnOffShortcuts(sys System) []string {
 // the Start menu entry RemoteHelp.lnk and the Apps & features entry. It
 // needs administrator rights. lang is the helpee's language; nothing
 // Install makes depends on it yet.
+//
+// A newer installed program (an automatic update brought it, as the Apps &
+// features version says) is never replaced by an older self: it stays, and
+// so does its version in the entry.
 func Install(sys System, self, version, lang string) error {
 	exe := ExePath(sys)
 	same, err := sys.SameFile(self, exe)
@@ -59,18 +64,61 @@ func Install(sys System, self, version, lang string) error {
 		return fmt.Errorf("install: compare %s: %w", exe, err)
 	}
 	if !same {
-		if err := replaceProgram(sys, self, exe); err != nil {
+		installed, err := sys.InstalledVersion()
+		if err != nil {
+			return fmt.Errorf("install: installed version: %w", err)
+		}
+		if newer(installed, version) && exists(sys, exe) {
+			version = installed // keep the newer program
+		} else if err := replaceProgram(sys, self, exe); err != nil {
 			return err
 		}
 	}
-	size, err := sys.FileSize(exe)
+	e, err := entry(sys, version)
 	if err != nil {
-		return fmt.Errorf("install: %w", err)
+		return err
 	}
 	if err := sys.CreateShortcut(filepath.Join(sys.StartMenuDir(), shortcutName), exe, "", productName); err != nil {
 		return fmt.Errorf("install: Start menu entry: %w", err)
 	}
-	e := UninstallEntry{
+	if err := sys.SetUninstallEntry(e); err != nil {
+		return fmt.Errorf("install: Apps & features entry: %w", err)
+	}
+	return nil
+}
+
+// newer reports whether installed is a newer version than v; a version that
+// does not parse is not newer (and nothing is newer than one that doesn't).
+func newer(installed, v string) bool {
+	a, err := ver.Parse(installed)
+	if err != nil {
+		return false
+	}
+	b, err := ver.Parse(v)
+	return err == nil && b.Less(a)
+}
+
+// SetDisplayVersion writes the Apps & features entry for the installed
+// program with version (after an automatic update, too).
+func SetDisplayVersion(sys System, version string) error {
+	e, err := entry(sys, version)
+	if err != nil {
+		return err
+	}
+	if err := sys.SetUninstallEntry(e); err != nil {
+		return fmt.Errorf("install: Apps & features entry: %w", err)
+	}
+	return nil
+}
+
+// entry is the Apps & features entry of the installed program.
+func entry(sys System, version string) (UninstallEntry, error) {
+	exe := ExePath(sys)
+	size, err := sys.FileSize(exe)
+	if err != nil {
+		return UninstallEntry{}, fmt.Errorf("install: %w", err)
+	}
+	return UninstallEntry{
 		DisplayName:     productName,
 		DisplayVersion:  version,
 		Publisher:       productName,
@@ -78,11 +126,7 @@ func Install(sys System, self, version, lang string) error {
 		DisplayIcon:     exe,
 		UninstallString: `"` + exe + `" uninstall`,
 		EstimatedSizeKB: uint32(size / 1024),
-	}
-	if err := sys.SetUninstallEntry(e); err != nil {
-		return fmt.Errorf("install: Apps & features entry: %w", err)
-	}
-	return nil
+	}, nil
 }
 
 // replaceProgram copies self over exe, stopping a running service for it
@@ -290,4 +334,10 @@ func FinishUninstall(sys System, dir string, waitPID uint32) error {
 // trailing separator, as Windows does.
 func samePath(a, b string) bool {
 	return strings.EqualFold(filepath.Clean(a), filepath.Clean(b))
+}
+
+// exists reports whether the file path is there.
+func exists(sys System, path string) bool {
+	_, err := sys.FileSize(path)
+	return err == nil
 }

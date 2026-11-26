@@ -198,6 +198,20 @@ func (s *System) SetUninstallEntry(e install.UninstallEntry) error {
 	return nil
 }
 
+// InstalledVersion is the DisplayVersion of the entry SetUninstallEntry
+// wrote, "" if there is none.
+func (s *System) InstalledVersion() (string, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if err := s.call("InstalledVersion"); err != nil {
+		return "", err
+	}
+	if s.entry == nil {
+		return "", nil
+	}
+	return s.entry.DisplayVersion, nil
+}
+
 func (s *System) RemoveUninstallEntry() error {
 	s.mu.Lock()
 	defer s.mu.Unlock()

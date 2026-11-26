@@ -75,6 +75,9 @@ type rig struct {
 
 	runErr chan error
 	cancel context.CancelFunc
+
+	// tweak, if set, changes the Deps before the service is made.
+	tweak func(*service.Deps)
 }
 
 type rigOpt func(*rig)
@@ -163,7 +166,7 @@ func (r *rig) Removed() int {
 }
 
 func (r *rig) deps() service.Deps {
-	return service.Deps{
+	d := service.Deps{
 		Store: r.store, Lock: r.lock, Summaries: r.store,
 		NewRelay: r.relay.New, Sessions: r.sess, Launcher: r.launch,
 		Exec: r.exec, Classify: readOnly{},
@@ -191,6 +194,10 @@ func (r *rig) deps() service.Deps {
 		},
 		Now: r.clk.Now, After: r.clk.After,
 	}
+	if r.tweak != nil {
+		r.tweak(&d)
+	}
+	return d
 }
 
 // start runs the service and waits until it is online at the relay.

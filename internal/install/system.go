@@ -71,6 +71,9 @@ type System interface {
 	CreateShortcut(lnk, target, args, desc string) error
 	// SetUninstallEntry writes the Apps & features entry.
 	SetUninstallEntry(e UninstallEntry) error
+	// InstalledVersion is the entry's DisplayVersion, "" if there is no
+	// entry.
+	InstalledVersion() (string, error)
 	// RemoveUninstallEntry removes it; missing is not an error.
 	RemoveUninstallEntry() error
 	// Service says whether the service ServiceName exists and runs.

@@ -252,6 +252,22 @@ func (winSystem) SetUninstallEntry(e UninstallEntry) error {
 	return nil
 }
 
+func (winSystem) InstalledVersion() (string, error) {
+	k, err := registry.OpenKey(registry.LOCAL_MACHINE, uninstallKey, registry.QUERY_VALUE|registry.WOW64_64KEY)
+	if errors.Is(err, registry.ErrNotExist) {
+		return "", nil
+	}
+	if err != nil {
+		return "", err
+	}
+	defer k.Close()
+	v, _, err := k.GetStringValue("DisplayVersion")
+	if errors.Is(err, registry.ErrNotExist) {
+		return "", nil
+	}
+	return v, err
+}
+
 func (winSystem) RemoveUninstallEntry() error {
 	err := registry.DeleteKey(registry.LOCAL_MACHINE, uninstallKey)
 	if errors.Is(err, registry.ErrNotExist) {

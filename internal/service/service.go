@@ -104,6 +104,21 @@ type Deps struct {
 	// Remove removes the turn-off shortcut and deletes the service.
 	Remove func() error
 
+	// OnRelayReady, if not nil, is called each time the relay answers the
+	// device connection (ready, or it refuses the device: unknown device or
+	// bad key), and once when Run finds the PC not paired: the new version
+	// after an update confirms with it that it works (update.Updater.Confirm).
+	// It is called from the device loop, so it must be quick.
+	OnRelayReady func()
+	// Updater, if not nil, runs (Loop) while Run does; calling exit ends Run
+	// with nil, as a turn-off does, so the service stops with exit code 0
+	// and is not restarted. Loop returning by itself ends nothing. Run waits
+	// for Loop to return before it returns. Leave it nil rather than set it
+	// to a nil pointer.
+	Updater interface {
+		Loop(ctx context.Context, exit func())
+	}
+
 	// Now and After are the clock (nil: time.Now and time.After).
 	Now   func() time.Time
 	After func(time.Duration) <-chan time.Time
@@ -141,6 +156,9 @@ type Service struct {
 	offMu   sync.Mutex // one turn-off at a time
 	offDone chan struct{}
 
+	exitOnce sync.Once
+	exitDone chan struct{} // closed by the updater's exit
+
 	mu        sync.Mutex
 	st        device.State // the last state loaded
 	hasState  bool
@@ -173,6 +191,7 @@ func New(d Deps) *Service {
 	return &Service{
 		d:         d,
 		offDone:   make(chan struct{}),
+		exitDone:  make(chan struct{}),
 		parts:     map[*part]bool{},
 		conns:     map[*part]bool{},
 		launchers: map[uint32]*launcher{},
@@ -190,6 +209,7 @@ func (s *Service) Run(ctx context.Context) error {
 	st, err := s.d.Store.Load()
 	switch {
 	case errors.Is(err, device.ErrNoState), err == nil && st.Pairing == nil:
+		s.relayAnswered()
 		return ErrNotPaired
 	case err == nil:
 		s.setState(st)
@@ -212,6 +232,15 @@ func (s *Service) Run(ctx context.Context) error {
 	}
 	loopErr := make(chan error, 1)
 	go func() { loopErr <- s.deviceLoop(loopCtx, runCtx) }()
+	updDone := make(chan struct{})
+	if s.d.Updater != nil {
+		go func() {
+			defer close(updDone)
+			s.d.Updater.Loop(runCtx, s.exit)
+		}()
+	} else {
+		close(updDone)
+	}
 
 	loopDone := false
 	select {
@@ -220,6 +249,8 @@ func (s *Service) Run(ctx context.Context) error {
 	case err = <-loopErr:
 		loopDone = true
 	case <-s.offDone:
+		err = nil
+	case <-s.exitDone:
 		err = nil
 	}
 	if s.isOff() {
@@ -234,6 +265,7 @@ func (s *Service) Run(ctx context.Context) error {
 	if !loopDone {
 		<-loopErr
 	}
+	<-updDone
 	s.shutdown()
 	return err
 }
@@ -343,4 +375,15 @@ func (s *Service) shutdown() {
 		l.kill()
 	}
 	<-exited
+}
+
+// exit is the updater's way to end Run (with nil): it is about to replace
+// the program.
+func (s *Service) exit() { s.exitOnce.Do(func() { close(s.exitDone) }) }
+
+// relayAnswered calls Deps.OnRelayReady.
+func (s *Service) relayAnswered() {
+	if s.d.OnRelayReady != nil {
+		s.d.OnRelayReady()
+	}
 }

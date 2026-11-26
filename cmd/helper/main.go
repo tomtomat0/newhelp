@@ -31,6 +31,12 @@
 // tray icon while permanent access is on, the banner while someone is
 // connected, the questions and the summaries; `agent --turn-off` (the Start
 // menu entry) turns permanent access off without administrator rights.
+//
+// The service also keeps the program up to date (only with a release key
+// built in, see releaseKey): it checks the relay for a newer version signed
+// with that key and hands the swap to the hidden `update-watch` role, run
+// as LocalSystem from helper.old.exe, which puts the old version back if the
+// new one does not come up.
 package main
 
 import (
@@ -88,6 +94,9 @@ func main() {
 func run() int {
 	if len(os.Args) == 2 && os.Args[1] == "service" {
 		return runService() // session 0: no windows, no DPI setup
+	}
+	if len(os.Args) == 2 && os.Args[1] == "update-watch" {
+		return runUpdateWatch() // started by the service: session 0 too
 	}
 	winui.InitDPI()
 

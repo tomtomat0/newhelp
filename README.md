@@ -61,6 +61,77 @@ signed with `signtool`. Only a certificate from a trusted code-signing
 authority reduces SmartScreen warnings (planned for milestone 4); a
 self-signed certificate does not avoid them.
 
+### Updates
+
+PCs with permanent access keep RemoteHelp up to date by themselves, only
+with versions you signed with your release key. The one-time `helper.exe`
+that helpees download never updates itself: give them the current one.
+
+**The release key (once).** Run `.\scripts\release-key.ps1`. It writes
+`release.key` (secret) and `release.pub` (public) to
+`%USERPROFILE%\RemoteHelp-release-key`. Copy that folder to two USB sticks,
+keep them offline in different places, and delete the folder from the PC.
+Losing both copies means no more updates (every PC would need a manual
+reinstall with a new key); whoever gets `release.key` can push any program
+to every installed PC, so it never goes into the repo, onto the relay or
+into a cloud folder.
+
+**Every build** must have the public key, or the PCs it is installed on
+will never update:
+
+```powershell
+$env:REMOTEHELP_RELEASE_PUB = "<contents of release.pub>"
+.\scripts\build.ps1 -Version 1.0.1
+```
+
+Without it (developer builds) the service looks for no updates at all.
+
+**Publishing a version.** Plug in a USB stick and build with `-Release`
+(the version must be higher than the one on the PCs; the build stops if
+the key does not match `REMOTEHELP_RELEASE_PUB`):
+
+```powershell
+$env:REMOTEHELP_RELEASE_KEY = "E:\RemoteHelp-release-key\release.key"
+.\scripts\build.ps1 -Release -Version 1.0.1
+```
+
+This writes `bin\release\helper.exe` and `bin\release\manifest.json` (the
+version, size and SHA-256 of that exact `helper.exe`, signed). Copy
+**`helper.exe` first, then `manifest.json`** into the relay's update folder,
+and run the relay with it: `relay serve ... --updates C:\relay\updates`
+(served at `/v1/update/manifest` and `/v1/update/helper.exe`, no token
+needed: they are signed and contain nothing secret). Replacing the two
+files publishes the next version; no restart.
+
+**On each PC.** The service checks 2 minutes after it starts and then every
+6 hours, never while a session runs (it tries again in 10 minutes). It
+installs a version only if the manifest's signature matches the built-in
+key, the version is strictly newer than the running one, and the
+downloaded file has the manifest's size and SHA-256 (checked again just
+before it replaces the program). It keeps the previous program as
+`helper.old.exe`, stops, and a watchdog started from `helper.old.exe`
+replaces `C:\Program Files\RemoteHelp\helper.exe` in one step and starts the
+service again. The client's activity log says "RemoteHelp auf 1.0.1
+aktualisiert" ("Updated RemoteHelp to 1.0.1"), and Apps & features shows the
+new version. `connect` shows the helper's `version`. Problems go to the
+Application event log (source RemoteHelp), never to the client's log.
+
+**Rollback.** If the new version does not reach the relay within 2 minutes
+of starting (or does not start at all), the watchdog stops it, keeps it as
+`helper.bad.exe`, puts the previous version back and starts it; the
+activity log says "Update auf 1.0.2 fehlgeschlagen; RemoteHelp 1.0.1 wurde
+wiederhergestellt", and that version (and anything older) is not tried
+again: publish a higher one. If the relay does not answer the watchdog
+either (the internet is down), the new version is not blamed: the watchdog
+waits up to 30 minutes, then puts the previous version back without
+skipping the new one. Installing an older one-time `helper.exe` over a newer
+auto-updated one keeps the newer program.
+
+**PCs set up before updates existed** (M3a builds, version 0.0.0, no release
+key) never update: reinstall them once by hand with a current `helper.exe`
+(**Install RemoteHelp on this PC** in its window, or `helper.exe install` as
+administrator). Permanent access and the pairing stay.
+
 ## Supporter
 
 1. Put `supporter.exe` somewhere on your `PATH`.
@@ -344,6 +415,9 @@ Solange der dauerhafte Zugang eingeschaltet ist:
   nächsten Anmeldung eine Zusammenfassung („Während Sie nicht da waren“):
   wann, wer und was gemacht wurde, mit **OK** und **Dauerhaften Zugang
   ausschalten**.
+- RemoteHelp hält sich selbst aktuell, auch wenn Sie nicht da sind. Unter
+  **Aktivität anzeigen** steht dann zum Beispiel „RemoteHelp auf 1.0.1
+  aktualisiert“.
 
 **Ausschalten** (ohne Administratorrechte; das darf jeder am PC): im Menü
 des Symbols **Dauerhaften Zugang ausschalten** oder im Startmenü
@@ -411,6 +485,8 @@ While permanent access is on:
 - If Tom was connected while you were away, RemoteHelp shows a summary when
   you next log in ("While you were away"): when, who, and what was done,
   with **OK** and **Turn off permanent access**.
+- RemoteHelp keeps itself up to date, also while you are away. **Show
+  activity** then says, for example, "Updated RemoteHelp to 1.0.1".
 
 **To turn it off** (no administrator rights needed; anyone at the PC may):
 **Turn off permanent access** in the icon's menu, or **RemoteHelp – Turn off
@@ -598,6 +674,56 @@ a step says otherwise.
 
 Record the results in the PR description.
 
+## Manual smoke test: updates (M3b)
+
+The tests (`internal/update`, `internal/e2e/update_test.go`) run the real
+relay, download, signature checks, updater and watchdog, with fake files and
+a fake service manager: they can't cover the service control manager, the
+watchdog as a detached process, `MoveFileEx` in Program Files or the event
+log. Setup as in the M3a smoke test (PC A relay and supporter, PC B client),
+with a release key made by `scripts\release-key.ps1` and
+`REMOTEHELP_RELEASE_PUB` set for every build below. On A, make an empty
+folder `C:\relay\updates` and run the relay with
+`--updates C:\relay\updates`.
+
+1. Build with `-Version 1.0.0` (keep a copy of this `helper.exe` for step
+   6), install it on B and set up permanent access (M3a steps 1 and 2). `connect("Test B")` shows `version: "1.0.0"`. End
+   the session.
+2. Build `.\scripts\build.ps1 -Release -Version 1.0.1` and copy
+   `bin\release\helper.exe`, then `bin\release\manifest.json`, to
+   `C:\relay\updates`. On B, restart the RemoteHelp service
+   (`Restart-Service RemoteHelp` as administrator). Within about 4 minutes:
+   `connect("Test B")` shows `1.0.1`; `activity.log` has "RemoteHelp auf
+   1.0.1 aktualisiert"; Apps & features shows 1.0.1;
+   `C:\Program Files\RemoteHelp\helper.old.exe` is 1.0.0. End the session.
+3. Make a broken 1.0.2: copy `bin\supporter.exe` to
+   `C:\relay\updates\helper.exe`, then sign a manifest for it with
+   `go run ./cmd/rhsign sign --key $env:REMOTEHELP_RELEASE_KEY --exe C:\relay\updates\helper.exe --version 1.0.2 --out C:\relay\updates\manifest.json`.
+   Restart the service on B. Within about 4 minutes of the check (at most 6
+   minutes after the restart): B runs 1.0.1 again (`connect` shows 1.0.1),
+   `C:\Program Files\RemoteHelp\helper.bad.exe` is the renamed
+   `supporter.exe`, `activity.log` has "Update auf 1.0.2 fehlgeschlagen;
+   RemoteHelp 1.0.1 wurde wiederhergestellt", and the Application event log
+   (source RemoteHelp) says why. Restart the service again and wait 3
+   minutes: 1.0.2 is not tried again (no new `activity.log` line, still
+   1.0.1).
+4. Sign a manifest for 1.0.3 with another key (`go run ./cmd/rhsign keygen
+   --out C:\tmp\otherkey`, then `rhsign sign` as in step 3 with
+   `--key C:\tmp\otherkey\release.key --version 1.0.3`) and put it with its
+   `helper.exe` in `C:\relay\updates`. Restart the service on B and wait 3
+   minutes: nothing happens (still 1.0.1); the event log says the manifest
+   signature is not valid. Delete `C:\tmp\otherkey`.
+5. Publish a proper 1.0.3 with `-Release`. Restart the service on B and,
+   within 2 minutes, connect to "Test B" and keep the session open for 5
+   minutes: B does not update while connected. End the session: within
+   about 15 minutes (the 10-minute retry and the swap) `connect` shows
+   1.0.3 and `activity.log` has "RemoteHelp auf 1.0.3 aktualisiert".
+6. Run the one-time `helper.exe` 1.0.0 from step 1 on B and click **RemoteHelp auf
+   diesem PC installieren**: the installed program stays 1.0.3 (Apps &
+   features, `connect`).
+
+Record the results in the PR description.
+
 ## Security notes
 
 - The relay cannot read session content. Helper and supporter agree on a key
@@ -638,6 +764,19 @@ Record the results in the PR description.
   administrator rights; while it is on, every logged-in session has the
   tray icon, a connected session shows the banner, and sessions the client
   may have missed get a summary at the next login.
+- Updates: the PC installs only a `helper.exe` whose manifest is signed by
+  the release key built into it (Ed25519; the signature is checked before
+  anything in the manifest is used), whose version is strictly newer than
+  the running one and not one that failed before, and whose size and
+  SHA-256 match the manifest (checked after the download and again just
+  before the swap). A relay can withhold updates but not change them or
+  bring back an older version. The downloaded and kept programs
+  (`helper.new.exe`, `helper.old.exe`, `helper.bad.exe`) are in
+  `C:Program FilesRemoteHelp`, the update state (`update.json`) in the
+  protected data folder: a standard user can change neither. The
+  `update-watch` step runs only as SYSTEM from the program folder. Keep the
+  release key offline: with it, anyone can push a program to every
+  installed PC.
 - The helper keeps the helpee's own record of each session, in plain
   language and their language, in `%ProgramData%\RemoteHelp\activity.log`
   (rotated to `activity.log.1` at 1 MB). Users can read the folder; only

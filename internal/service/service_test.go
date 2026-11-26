@@ -1,8 +1,10 @@
 package service_test
 
 import (
+	"context"
 	"errors"
 	"slices"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -327,5 +329,125 @@ func TestClientEndSavedLater(t *testing.T) {
 	r.eventually("End written", func() bool {
 		st, _ := r.store.State()
 		return st.LastClientEnd.Equal(t0)
+	})
+}
+
+// fakeUpdater is a Deps.Updater: Loop waits for ctx or a call of exit.
+type fakeUpdater struct {
+	exit    chan func()
+	stopped chan struct{}
+}
+
+func newFakeUpdater() *fakeUpdater {
+	return &fakeUpdater{exit: make(chan func(), 1), stopped: make(chan struct{})}
+}
+
+func (u *fakeUpdater) Loop(ctx context.Context, exit func()) {
+	defer close(u.stopped)
+	u.exit <- exit
+	<-ctx.Done()
+}
+
+func TestUpdaterExitStopsRun(t *testing.T) {
+	r := newRig(t)
+	u := newFakeUpdater()
+	r.tweak = func(d *service.Deps) { d.Updater = u }
+	r.sess.Logon(1, alice, true)
+	r.start()
+	var exit func()
+	select {
+	case exit = <-u.exit:
+	case <-time.After(waitLong):
+		t.Fatal("Loop not started")
+	}
+	exit()
+	if err := r.waitRun(); err != nil {
+		t.Fatalf("Run = %v, want nil (exit code 0)", err)
+	}
+	select {
+	case <-u.stopped:
+	default:
+		t.Fatal("Run returned before Loop did")
+	}
+	if r.Removed() != 0 {
+		t.Fatal("removed itself")
+	}
+	for _, p := range r.launch.Procs() {
+		if !p.Exited() {
+			t.Fatal("a session part still runs")
+		}
+	}
+	exit() // a second call does nothing
+}
+
+func TestUpdaterNilOrReturning(t *testing.T) {
+	// A Loop that returns on its own (no release key) does not end Run.
+	r := newRig(t)
+	r.tweak = func(d *service.Deps) { d.Updater = returningUpdater{} }
+	r.start()
+	r.clk.Advance(time.Hour)
+	select {
+	case err := <-r.runErr:
+		t.Fatalf("Run ended: %v", err)
+	case <-time.After(50 * time.Millisecond):
+	}
+}
+
+type returningUpdater struct{}
+
+func (returningUpdater) Loop(context.Context, func()) {}
+
+func TestOnRelayReadyCalled(t *testing.T) {
+	t.Run("ready", func(t *testing.T) {
+		r := newRig(t)
+		var n atomic.Int32
+		r.tweak = func(d *service.Deps) { d.OnRelayReady = func() { n.Add(1) } }
+		r.start()
+		r.eventually("first call", func() bool { return n.Load() == 1 })
+		// Each time the relay answers again.
+		r.relay.Drop(errors.New("gone"))
+		if !r.clk.WaitPending(time.Second, 1, waitLong) {
+			t.Fatal("no reconnect wait")
+		}
+		r.clk.Advance(time.Second)
+		r.eventually("second call", func() bool { return n.Load() == 2 })
+	})
+	t.Run("relay refuses the device", func(t *testing.T) {
+		// The relay answered: unknown device or bad key confirm too.
+		for _, e := range []error{relay.ErrUnknownDevice, relay.ErrBadDeviceKey} {
+			r := newRig(t)
+			var n atomic.Int32
+			r.tweak = func(d *service.Deps) { d.OnRelayReady = func() { n.Add(1) } }
+			r.relay.FailConnect(e)
+			r.startOffline()
+			r.eventually("call after "+e.Error(), func() bool { return n.Load() == 1 })
+			r.stop()
+		}
+	})
+	t.Run("relay unreachable", func(t *testing.T) {
+		r := newRig(t)
+		var n atomic.Int32
+		r.tweak = func(d *service.Deps) { d.OnRelayReady = func() { n.Add(1) } }
+		r.relay.FailConnect(errors.New("no route"))
+		r.startOffline()
+		if !r.clk.WaitPending(time.Second, 1, waitLong) {
+			t.Fatal("no reconnect wait")
+		}
+		if n.Load() != 0 {
+			t.Fatal("called without an answer from the relay")
+		}
+	})
+	t.Run("not paired", func(t *testing.T) {
+		r := newRig(t)
+		var n atomic.Int32
+		r.tweak = func(d *service.Deps) { d.OnRelayReady = func() { n.Add(1) } }
+		r.store.Delete()
+		r.startOffline()
+		if err := r.waitRun(); !errors.Is(err, service.ErrNotPaired) {
+			t.Fatalf("Run = %v", err)
+		}
+		if n.Load() != 1 {
+			t.Fatalf("called %d times, want 1", n.Load())
+		}
 	})
 }

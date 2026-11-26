@@ -64,9 +64,10 @@ func serviceLang(load func() (device.State, error)) string {
 func serviceDeps(store *device.FileStore, log func(string), logf func(string, ...any)) service.Deps {
 	sys := install.Windows()
 	exec := helper.NewPowerShellExecutor(maxOutput)
-	return service.Deps{
+	lock := device.NewFileLock(device.DataDir(), "")
+	d := service.Deps{
 		Store:      store,
-		Lock:       device.NewFileLock(device.DataDir(), ""),
+		Lock:       lock,
 		Summaries:  store,
 		NewRelay:   service.NewRelay,
 		Sessions:   service.WTSSessions(),
@@ -84,4 +85,11 @@ func serviceDeps(store *device.FileStore, log func(string), logf func(string, ..
 		// Both turn-off entries and the service (Decision 13's last steps).
 		Remove: func() error { return install.RemovePermanent(sys) },
 	}
+	// Updates (M3b): only with a release key built in. Not a nil pointer in
+	// the interface.
+	if u := newUpdater(releaseKey, store, sys, lock, serviceLang(store.Load), log, logf); u != nil {
+		d.Updater = u
+		d.OnRelayReady = u.Confirm
+	}
+	return d
 }

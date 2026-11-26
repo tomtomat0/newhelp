@@ -33,6 +33,7 @@ func (s *Service) deviceLoop(loopCtx, runCtx context.Context) error {
 			if s.isOff() {
 				return nil
 			}
+			s.relayAnswered()
 			return ErrNotPaired
 		case err != nil:
 			// Never removes itself over a file it can't read now.
@@ -45,6 +46,9 @@ func (s *Service) deviceLoop(loopCtx, runCtx context.Context) error {
 		s.retryDirty()
 		r := s.d.NewRelay(st)
 		in, err := r.Connect(loopCtx)
+		if err == nil || errors.Is(err, relay.ErrUnknownDevice) || errors.Is(err, relay.ErrBadDeviceKey) {
+			s.relayAnswered() // the relay answered: this version works
+		}
 		if err != nil {
 			if !next(err) {
 				return nil
