@@ -121,7 +121,7 @@ The one-time helper keeps running scripts elevated as the user, as in M2.
 
 - `helper.exe install` (elevated): copies itself to `C:\Program Files\RemoteHelp\helper.exe`, adds a Start menu shortcut that runs the one-time helper, adds an "Apps & features" entry (`HKLM\...\Uninstall\RemoteHelp`) with a working uninstall. Installing alone grants nothing.
 - The one-time helper window gets an "Install RemoteHelp on this PC" link. Permanent-access setup installs automatically.
-- `helper.exe uninstall`: stops and deletes the service, removes the device key (and tells the relay), the shortcuts, the uninstall entry and the program folder. Keeps `activity.log` (the client's record). Because a running exe can't delete itself, uninstall copies itself to `%TEMP%` and finishes from there.
+- `helper.exe uninstall`: stops and deletes the service, removes the device key (and tells the relay), the shortcuts, the uninstall entry and the program folder. Keeps `activity.log` (the client's record). Because a running exe can't delete itself, uninstall copies itself to `%ProgramData%\RemoteHelp\uninstall-<random>.exe` (inside the protected data folder, never a user-writable path such as `%TEMP%`: amended during the build) and finishes from there; that copy is deleted at the next restart.
 - The service is configured to restart on failure.
 
 ### 5.7 Updates
