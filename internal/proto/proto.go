@@ -75,11 +75,19 @@ const ErrOnlySupervised = "only supervised can be set"
 // when another session holds the PC; ErrNobodyLoggedIn and ErrScreenLocked
 // answer a screenshot when nobody is logged in or the screen is locked;
 // ErrNobodyAtPC answers ask_screen_view in either case.
+//
+// ErrDataFolderUnsafe and ErrSessionLock answer start when the PC's session
+// lock could not be taken although nobody else holds it, and the session is
+// refused (fail closed): the data folder is not safe to use (a link, or not
+// owned by Administrators or SYSTEM, for example made by a standard user),
+// or the lock failed for another reason.
 const (
-	ErrPCBusy         = "someone else is connected to this PC"
-	ErrNobodyLoggedIn = "nobody is logged in"
-	ErrScreenLocked   = "the screen is locked"
-	ErrNobodyAtPC     = "nobody is at the PC"
+	ErrPCBusy           = "someone else is connected to this PC"
+	ErrDataFolderUnsafe = `the RemoteHelp data folder on this PC is not safe to use: %ProgramData%\RemoteHelp`
+	ErrSessionLock      = "this PC could not check whether another session is running"
+	ErrNobodyLoggedIn   = "nobody is logged in"
+	ErrScreenLocked     = "the screen is locked"
+	ErrNobodyAtPC       = "nobody is at the PC"
 )
 
 // End.Reason texts of permanent sessions: the person at the PC ended it, or

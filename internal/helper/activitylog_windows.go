@@ -39,8 +39,9 @@ func closeLogDir(l *ActivityLog) {
 
 // openInLogDir opens name in the held folder, never following a reparse
 // point: a junction or symbolic link is opened as itself (device.OpenRel).
-func openInLogDir(l *ActivityLog, name string, access, disposition, options uint32) (windows.Handle, error) {
-	return device.OpenRel(windows.Handle(l.dirH), name, access, windows.FILE_SHARE_READ, disposition, options, nil)
+// sd, if not nil, is the owner and access a new file gets.
+func openInLogDir(l *ActivityLog, name string, access, disposition, options uint32, sd *windows.SECURITY_DESCRIPTOR) (windows.Handle, error) {
+	return device.OpenRel(windows.Handle(l.dirH), name, access, windows.FILE_SHARE_READ, disposition, options, sd)
 }
 
 // openLogFile opens activity.log in the held folder to append to it,
@@ -48,9 +49,19 @@ func openInLogDir(l *ActivityLog, name string, access, disposition, options uint
 // errUnsafeLog if it is a link (junction, symbolic link or a file with more
 // than one name), not a plain file, or owned by an untrusted owner.
 func openLogFile(l *ActivityLog) (logFile, int64, error) {
+	// A new activity.log is owned by Administrators (l.fileSDDL, an owner
+	// only: its access is inherited from the folder), whatever the
+	// "default owner" policy would give it: the check below requires that.
+	var sd *windows.SECURITY_DESCRIPTOR
+	if l.fileSDDL != "" {
+		var err error
+		if sd, err = windows.SecurityDescriptorFromString(l.fileSDDL); err != nil {
+			return nil, 0, err
+		}
+	}
 	h, err := openInLogDir(l, logName,
 		windows.FILE_APPEND_DATA|windows.FILE_READ_ATTRIBUTES|windows.READ_CONTROL|windows.DELETE,
-		windows.FILE_OPEN_IF, windows.FILE_NON_DIRECTORY_FILE)
+		windows.FILE_OPEN_IF, windows.FILE_NON_DIRECTORY_FILE, sd)
 	if errors.Is(err, windows.STATUS_FILE_IS_A_DIRECTORY) {
 		return nil, 0, errUnsafeLog // a folder or a junction
 	}
@@ -72,7 +83,7 @@ func openLogFile(l *ActivityLog) (logFile, int64, error) {
 // checkNotLink returns errUnsafeLog if name in the held folder is a
 // reparse point (junction or symbolic link); nil if it is not there.
 func checkNotLink(l *ActivityLog, name string) error {
-	h, err := openInLogDir(l, name, windows.FILE_READ_ATTRIBUTES, windows.FILE_OPEN, 0)
+	h, err := openInLogDir(l, name, windows.FILE_READ_ATTRIBUTES, windows.FILE_OPEN, 0, nil)
 	if errors.Is(err, windows.STATUS_OBJECT_NAME_NOT_FOUND) {
 		return nil
 	}

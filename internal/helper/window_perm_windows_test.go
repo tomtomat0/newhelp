@@ -8,6 +8,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/tomtomat0/newhelp/internal/device"
 	"github.com/tomtomat0/newhelp/internal/i18n"
 	"github.com/tomtomat0/newhelp/internal/install"
 	"github.com/tomtomat0/newhelp/internal/proto"
@@ -396,6 +397,9 @@ func TestWindowUIBusyStatus(t *testing.T) {
 			"Ihr Helfer ist gerade verbunden. Schließen Sie RemoteHelp und starten Sie es neu, wenn diese Sitzung beendet ist."},
 		{"en", fmt.Errorf("%w (%w)", ErrPCBusy, &BusyError{Supporter: "An‮na\r\n"}),
 			"Anna is connected right now. Close RemoteHelp and start it again when that session has ended."},
+		// A lock that failed is not "busy": the general error.
+		{"en", fmt.Errorf("%w (%w)", ErrSessionLock, device.ErrUnsafe), i18n.T("en", "error_generic")},
+		{"de", fmt.Errorf("%w (disk)", ErrSessionLock), i18n.T("de", "error_generic")},
 	} {
 		u := newTestWindowUI(t, tc.lang)
 		u.ShowCode("1234 5678")

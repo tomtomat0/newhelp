@@ -14,15 +14,29 @@ import (
 )
 
 const (
-	// DataDirSDDL is the access the data folder gets: full control for SYSTEM
-	// and Administrators, inherited by what is in it, and read only for
-	// Users. The folder sits in %ProgramData%, where every user may create
-	// folders, and the service writes it with administrator rights: users
-	// must not be able to put links in it.
-	DataDirSDDL = "D:P(A;OICI;FA;;;SY)(A;OICI;FA;;;BA)(A;OICI;0x1200a9;;;BU)"
-	// FileSDDL is the access of device.json, session.lock and
-	// summaries.json: SYSTEM and Administrators only, no Users access.
-	FileSDDL = "D:P(A;;FA;;;SY)(A;;FA;;;BA)"
+	// OwnerSDDL makes Administrators the owner of a new folder or file. The
+	// owner checks (TrustedSID) accept only Administrators or SYSTEM, and
+	// without it the owner comes from the creator's token: under the policy
+	// "default owner for objects created by members of the Administrators
+	// group = Object creator" that is the admin user, and the folder the
+	// elevated helper has just made would be refused. An elevated token and
+	// SYSTEM may both set it; a standard user may not, so tests use the
+	// DACLs below with an entry of their own.
+	OwnerSDDL = "O:BA"
+	// DataDirDACL is the access the data folder gets: full control for
+	// SYSTEM and Administrators, inherited by what is in it, and read only
+	// for Users. The folder sits in %ProgramData%, where every user may
+	// create folders, and the service writes it with administrator rights:
+	// users must not be able to put links in it.
+	DataDirDACL = "D:P(A;OICI;FA;;;SY)(A;OICI;FA;;;BA)(A;OICI;0x1200a9;;;BU)"
+	// DataDirSDDL is the data folder's owner and access.
+	DataDirSDDL = OwnerSDDL + DataDirDACL
+	// FileDACL is the access of device.json, session.lock, summaries.json
+	// and the uninstall copy: SYSTEM and Administrators only, no Users
+	// access.
+	FileDACL = "D:P(A;;FA;;;SY)(A;;FA;;;BA)"
+	// FileSDDL is those files' owner and access.
+	FileSDDL = OwnerSDDL + FileDACL
 )
 
 // Trusted owners of the data folder and the files in it: Administrators and

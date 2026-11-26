@@ -318,6 +318,10 @@ func connectErr(err error, device string) string {
 		return "The helpee did not allow the session."
 	case errors.Is(err, supporter.ErrPCBusy):
 		return "Someone else is connected to this PC. Try again later."
+	case errors.Is(err, supporter.ErrPCDataFolder):
+		return `The PC refused the session: its RemoteHelp data folder (%ProgramData%\RemoteHelp, usually C:\ProgramData\RemoteHelp) is not safe to use, because it was not made by RemoteHelp (it is a link, or is not owned by Administrators or SYSTEM). Nobody else is connected. Tell the human supporter: an administrator on that PC must delete the folder (permanent access, if it was set up, then has to be set up again); until then the PC refuses every session.`
+	case errors.Is(err, supporter.ErrPCSessionLock):
+		return `The PC refused the session: it could not check whether another session is running (its session lock in %ProgramData%\RemoteHelp failed). Try again; if it keeps failing, tell the human supporter that an administrator should check that folder on the PC.`
 	case errors.Is(err, supporter.ErrPCRefused):
 		return "The connection to the PC ended before the session started: its permanent access may have been turned off or replaced, or the connection dropped. Try again; if it keeps failing, set permanent access up again in a live session."
 	case errors.Is(err, relay.ErrDeviceOffline):

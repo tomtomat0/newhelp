@@ -63,7 +63,8 @@ type ActivityLog struct {
 	dir        string
 	max, limit int64            // rotate at max; stop writing at limit if rotating fails
 	now        func() time.Time // the clock, for tests
-	sddl       string           // the folder's access (device.DataDirSDDL; tests add themselves)
+	sddl       string           // the folder's owner and access (device.DataDirSDDL; tests add themselves)
+	fileSDDL   string           // a new activity.log's owner (device.OwnerSDDL; tests: "", they cannot set it)
 	trusted    func(sid string) bool
 	hook       func() // tests: runs in the writer before each line
 	lang       string // the language of the line about dropped lines
@@ -94,7 +95,7 @@ type logItem struct {
 // the language of the line saying that lines were dropped.
 func NewActivityLog(dir, lang string) *ActivityLog {
 	return &ActivityLog{
-		dir: dir, lang: lang, max: maxActivityLog, limit: limitActivityLog, now: time.Now, sddl: device.DataDirSDDL,
+		dir: dir, lang: lang, max: maxActivityLog, limit: limitActivityLog, now: time.Now, sddl: device.DataDirSDDL, fileSDDL: device.OwnerSDDL,
 		trusted: device.TrustedSID,
 		lines:   make(chan logItem, logQueue),
 		stop:    make(chan struct{}),

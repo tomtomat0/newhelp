@@ -5,10 +5,13 @@ import (
 	"crypto/ed25519"
 	"crypto/rand"
 	"encoding/json"
+	"errors"
+	"fmt"
 	"strings"
 	"testing"
 	"time"
 
+	"github.com/tomtomat0/newhelp/internal/device"
 	"github.com/tomtomat0/newhelp/internal/link"
 	"github.com/tomtomat0/newhelp/internal/proto"
 	"github.com/tomtomat0/newhelp/internal/service"
@@ -190,6 +193,34 @@ func TestServiceRefusesWhenLocked(t *testing.T) {
 	r.lock.Hold(false)
 	s2, _ := r.session(proto.ModeSupervised)
 	s2.end()
+}
+
+// TestServiceRefusesWhenLockFails: a session lock that fails (rather than
+// being taken) refuses the session too, but tells the supporter what is
+// wrong instead of "someone else is connected".
+func TestServiceRefusesWhenLockFails(t *testing.T) {
+	for _, c := range []struct {
+		err  error
+		want string
+	}{
+		{fmt.Errorf("device: C:\\ProgramData\\RemoteHelp: %w", device.ErrUnsafe), proto.ErrDataFolderUnsafe},
+		{errors.New("disk on fire"), proto.ErrSessionLock},
+	} {
+		r := newRig(t)
+		r.lock.Fail(c.err)
+		r.start()
+		s := r.connect(proto.ModeSupervised)
+		wantError(t, s.recv(), c.want)
+		if _, err := s.tryRecv(); err == nil {
+			t.Fatal("session still open after a failed lock")
+		}
+		if r.exec.Calls() != 0 {
+			t.Fatal("a script ran")
+		}
+		r.lock.Fail(nil)
+		s2, _ := r.session(proto.ModeSupervised)
+		s2.end()
+	}
 }
 
 func TestServiceWrongSupporterKey(t *testing.T) {

@@ -3,6 +3,7 @@ package mcpserver
 import (
 	"errors"
 	"fmt"
+	"strings"
 	"testing"
 
 	"github.com/tomtomat0/newhelp/internal/proto"
@@ -82,6 +83,18 @@ func TestDeviceErrText(t *testing.T) {
 	} {
 		if got := connectErr(tc.err, "Müller"); got != tc.want {
 			t.Errorf("connectErr(%v) = %q, want %q", tc.err, got, tc.want)
+		}
+	}
+	// A lock that failed on the PC is not "busy", for a PC or a code session.
+	for _, dev := range []string{"Müller", ""} {
+		got := connectErr(fmt.Errorf("start: %w", supporter.ErrPCDataFolder), dev)
+		if !strings.Contains(got, `%ProgramData%\RemoteHelp`) || !strings.Contains(got, "not safe to use") ||
+			!strings.Contains(got, "Nobody else is connected") || strings.Contains(got, "Someone else") {
+			t.Errorf("data folder (%q) = %q", dev, got)
+		}
+		got = connectErr(supporter.ErrPCSessionLock, dev)
+		if !strings.Contains(got, "could not check whether another session is running") || strings.Contains(got, "Someone else") {
+			t.Errorf("session lock (%q) = %q", dev, got)
 		}
 	}
 	if got := connectErr(supporter.ErrDenied, ""); got != "The helpee did not allow the session." {

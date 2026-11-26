@@ -321,7 +321,13 @@ Afterwards:
   helper started during a permanent session still shows its code, but a
   supporter who joins that code is refused, and its window says "Tom is
   connected right now. Close RemoteHelp and start it again when that session
-  has ended."
+  has ended." The lock is the file `session.lock` in
+  `%ProgramData%\RemoteHelp`. If it can't be taken although nobody else holds
+  it (the folder is not safe to use, see the security notes, or the lock
+  fails for another reason), every session is refused too, but not as
+  "busy": the PC shows its general error and the agent is told what is
+  wrong ("the RemoteHelp data folder on this PC is not safe to use" or "this
+  PC could not check whether another session is running").
 - **After the client clicks End session**, the next connect within 60
   minutes needs their Allow at the PC (no answer within 2 minutes is Deny),
   as long as someone is logged in. If the screen is locked during that hour
@@ -781,9 +787,17 @@ Record the results in the PR description.
 - The helper keeps the helpee's own record of each session, in plain
   language and their language, in `%ProgramData%\RemoteHelp\activity.log`
   (rotated to `activity.log.1` at 1 MB). Users can read the folder; only
-  SYSTEM and Administrators can change it. A `RemoteHelp` folder that is a
-  link or is owned by someone else, or a log file that is a link, is not
-  used: nothing is logged for that run. The folder is `ProgramData` on the
+  SYSTEM and Administrators can change it; what the helper and the service
+  make there is owned by Administrators (set explicitly, whatever the
+  "default owner" policy says). A log file that is a link or has another
+  owner is not used: nothing is logged for that run. A `RemoteHelp` folder
+  that is a link or is owned by someone else (a standard user can make one
+  before RemoteHelp ever runs) is not used either, and since it also holds
+  the session lock, the helper and the service then refuse every session
+  (fail closed) instead of running one without the lock: the PC shows the
+  general error and the agent is told that the data folder is not safe to
+  use. An administrator must delete the folder (permanent access, if it was
+  set up, then has to be set up again). The folder is `ProgramData` on the
   drive Windows is installed on (never taken from environment variables)
   and stays open, so it cannot be moved, while the helper runs. Lines are
   written in the background: if writing is held up, lines are dropped

@@ -13,6 +13,7 @@ import (
 	"time"
 	"unicode/utf8"
 
+	"github.com/tomtomat0/newhelp/internal/device"
 	"github.com/tomtomat0/newhelp/internal/i18n"
 	"github.com/tomtomat0/newhelp/internal/proto"
 	"github.com/tomtomat0/newhelp/internal/secure"
@@ -48,8 +49,16 @@ var ErrDenied = errors.New("helper: session denied by the helpee")
 // another one holds the PC; the supporter was told proto.ErrPCBusy.
 var ErrPCBusy = errors.New("helper: " + proto.ErrPCBusy)
 
-// BusyError is the error a Deps.Lock may return when another session holds
-// the PC. Supporter names the supporter it most likely is (the one the PC is
+// ErrSessionLock is returned by Serve when Deps.Lock failed with anything
+// but a *BusyError: nobody else holds the PC, but its session lock could not
+// be taken (the data folder is not safe to use, for example), so the session
+// is refused all the same. The supporter was told proto.ErrDataFolderUnsafe
+// (for device.ErrUnsafe) or proto.ErrSessionLock; the helpee sees the
+// general error text.
+var ErrSessionLock = errors.New("helper: the session lock could not be taken")
+
+// BusyError is the error a Deps.Lock returns when another session holds
+// the PC; any other error is a failed lock (ErrSessionLock), not "busy". Supporter names the supporter it most likely is (the one the PC is
 // paired with; "" if not known), for the helpee's message. Serve's error
 // wraps Lock's error, so errors.As finds it.
 type BusyError struct{ Supporter string }
@@ -243,8 +252,10 @@ type Deps struct {
 	// and ask_screen_view. nil: always PresenceUser.
 	Presence func() Presence
 	// Lock (optional) is called by Serve after start and before AskAllow; a
-	// non-nil error refuses the session with proto error "someone else is
-	// connected to this PC" (Serve returns ErrPCBusy). release is called
+	// non-nil error refuses the session. A *BusyError gets proto error
+	// "someone else is connected to this PC" (Serve returns ErrPCBusy); any
+	// other error proto.ErrDataFolderUnsafe (device.ErrUnsafe) or
+	// proto.ErrSessionLock (Serve returns ErrSessionLock). release is called
 	// once when the session ends (any reason).
 	Lock func() (release func(), err error)
 }
@@ -307,10 +318,20 @@ func Serve(ctx context.Context, ch Chan, supporter string, d Deps) error {
 	if d.Lock != nil {
 		release, lockErr := d.Lock()
 		if lockErr != nil {
-			if err := s.send(proto.TError, startID, proto.Error{Message: proto.ErrPCBusy}); err != nil {
-				return fmt.Errorf("%w (%w): %w", ErrPCBusy, lockErr, err)
+			// Refused either way (fail closed), but only a taken lock is
+			// "someone else is connected".
+			sentinel, msg := ErrSessionLock, proto.ErrSessionLock
+			var busy *BusyError
+			switch {
+			case errors.As(lockErr, &busy):
+				sentinel, msg = ErrPCBusy, proto.ErrPCBusy
+			case errors.Is(lockErr, device.ErrUnsafe):
+				msg = proto.ErrDataFolderUnsafe
 			}
-			return fmt.Errorf("%w (%w)", ErrPCBusy, lockErr)
+			if err := s.send(proto.TError, startID, proto.Error{Message: msg}); err != nil {
+				return fmt.Errorf("%w (%w): %w", sentinel, lockErr, err)
+			}
+			return fmt.Errorf("%w (%w)", sentinel, lockErr)
 		}
 		if release != nil {
 			defer release()

@@ -291,12 +291,14 @@ func TestHelloPermanentFieldsRoundTrip(t *testing.T) {
 
 func TestPermanentTexts(t *testing.T) {
 	for got, want := range map[string]string{
-		ErrPCBusy:         "someone else is connected to this PC",
-		ErrNobodyLoggedIn: "nobody is logged in",
-		ErrScreenLocked:   "the screen is locked",
-		ErrNobodyAtPC:     "nobody is at the PC",
-		ReasonEndedAtPC:   "ended at the PC",
-		ReasonTurnedOff:   "permanent access turned off",
+		ErrPCBusy:           "someone else is connected to this PC",
+		ErrDataFolderUnsafe: `the RemoteHelp data folder on this PC is not safe to use: %ProgramData%\RemoteHelp`,
+		ErrSessionLock:      "this PC could not check whether another session is running",
+		ErrNobodyLoggedIn:   "nobody is logged in",
+		ErrScreenLocked:     "the screen is locked",
+		ErrNobodyAtPC:       "nobody is at the PC",
+		ReasonEndedAtPC:     "ended at the PC",
+		ReasonTurnedOff:     "permanent access turned off",
 	} {
 		if got != want {
 			t.Errorf("%q, want %q", got, want)

@@ -260,8 +260,8 @@ func testDataCopy(t *testing.T) DataCopy {
 	user := currentUserSID(t)
 	return DataCopy{
 		Dir:     filepath.Join(t.TempDir(), "RemoteHelp"),
-		SDDL:    device.FileSDDL + "(A;;FA;;;" + user + ")",
-		DirSDDL: device.DataDirSDDL + "(A;OICI;FA;;;" + user + ")",
+		SDDL:    device.FileDACL + "(A;;FA;;;" + user + ")",
+		DirSDDL: device.DataDirDACL + "(A;OICI;FA;;;" + user + ")",
 		Trusted: func(sid string) bool { return sid == user || device.TrustedSID(sid) },
 	}
 }

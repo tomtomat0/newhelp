@@ -61,8 +61,8 @@ func testStore(t *testing.T) *FileStore {
 	return &FileStore{
 		Dir:     filepath.Join(t.TempDir(), "RemoteHelp"),
 		Protect: xorProtector{},
-		SDDL:    FileSDDL + "(A;;FA;;;" + user + ")",
-		DirSDDL: DataDirSDDL + "(A;OICI;FA;;;" + user + ")",
+		SDDL:    FileDACL + "(A;;FA;;;" + user + ")",
+		DirSDDL: DataDirDACL + "(A;OICI;FA;;;" + user + ")",
 		Trusted: func(sid string) bool { return sid == user || TrustedSID(sid) },
 	}
 }
@@ -275,7 +275,7 @@ func dacl(t *testing.T, path string) (protected bool, sids []string) {
 // protected DACL with exactly SYSTEM and Administrators.
 func TestStateFileDACL(t *testing.T) {
 	s := testStore(t)
-	s.SDDL = "" // production file access
+	s.SDDL = FileDACL // the production access (a test cannot set the owner)
 	if err := s.Save(testState(t)); err != nil {
 		t.Fatal(err)
 	}

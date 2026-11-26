@@ -426,7 +426,15 @@ type Lock struct {
 	mu    sync.Mutex
 	held  bool
 	other bool
+	err   error
 	tries int
+}
+
+// Fail makes TryLock fail with err (nil: works again).
+func (l *Lock) Fail(err error) {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	l.err = err
 }
 
 // Hold makes the lock busy (another session holds it) or free again.
@@ -440,6 +448,9 @@ func (l *Lock) TryLock() (func(), bool, error) {
 	l.mu.Lock()
 	defer l.mu.Unlock()
 	l.tries++
+	if l.err != nil {
+		return nil, false, l.err
+	}
 	if l.held || l.other {
 		return nil, false, nil
 	}

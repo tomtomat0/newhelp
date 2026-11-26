@@ -167,8 +167,8 @@ func (p *permRig) newLock() device.Lock {
 	sid := p.userSID
 	return &device.FileLock{
 		Dir:     p.lockDir,
-		SDDL:    device.FileSDDL + "(A;;FA;;;" + sid + ")",
-		DirSDDL: device.DataDirSDDL + "(A;OICI;FA;;;" + sid + ")",
+		SDDL:    device.FileDACL + "(A;;FA;;;" + sid + ")",
+		DirSDDL: device.DataDirDACL + "(A;OICI;FA;;;" + sid + ")",
 		Trusted: func(s string) bool { return s == sid || device.TrustedSID(s) },
 	}
 }

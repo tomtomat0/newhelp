@@ -37,8 +37,9 @@ func testActivityLog(t *testing.T, base string, userFull bool) *ActivityLog {
 	l := NewActivityLog(filepath.Join(base, "RemoteHelp"), "de")
 	l.now = func() time.Time { return time.Date(2026, 11, 25, 9, 30, 5, 0, time.Local) }
 	if userFull {
-		l.sddl = device.DataDirSDDL + "(A;OICI;FA;;;" + user + ")"
+		l.sddl = device.DataDirDACL + "(A;OICI;FA;;;" + user + ")"
 	}
+	l.fileSDDL = "" // a test run may not make Administrators the owner
 	l.trusted = func(sid string) bool { return sid == user || device.TrustedSID(sid) }
 	t.Cleanup(func() {
 		sd, err := windows.SecurityDescriptorFromString("D:P(A;OICI;FA;;;" + user + ")")
@@ -168,6 +169,49 @@ func TestActivityLogFile(t *testing.T) {
 	logLines(l, strings.Repeat("x", 20))
 	if old, _ := os.ReadFile(filepath.Join(l.dir, "activity.log.1")); !strings.Contains(string(old), "Datei gelesen") || strings.Contains(string(old), "Drucker") {
 		t.Fatalf("second rotation: activity.log.1 = %q, want only the line after the first rotation", old)
+	}
+}
+
+// TestActivityLogFileOwner: the production log makes its folder with
+// device.DataDirSDDL and a new activity.log with device.OwnerSDDL
+// (Administrators as owner, whatever the "default owner" policy says), and
+// fileSDDL is what a new activity.log gets: here the test user names
+// itself, which a standard user may do.
+func TestActivityLogFileOwner(t *testing.T) {
+	if p := NewActivityLog(t.TempDir(), "en"); p.sddl != device.DataDirSDDL || p.fileSDDL != device.OwnerSDDL {
+		t.Fatalf("production sddl %q, fileSDDL %q", p.sddl, p.fileSDDL)
+	}
+	user := currentUserSID(t)
+	l := testActivityLog(t, t.TempDir(), true)
+	l.fileSDDL = "O:" + user
+	l.trusted = func(sid string) bool { return sid == user } // only the owner fileSDDL names
+	logLines(l, "line")
+	if l.off.Load() {
+		t.Fatal("the log is off")
+	}
+	sd, err := windows.GetNamedSecurityInfo(filepath.Join(l.dir, "activity.log"), windows.SE_FILE_OBJECT,
+		windows.OWNER_SECURITY_INFORMATION|windows.DACL_SECURITY_INFORMATION)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if owner, _, err := sd.Owner(); err != nil || owner.String() != user {
+		t.Fatalf("owner = %v, %v; want %s", owner, err, user)
+	}
+	// The access is still the folder's, inherited (only an owner was given).
+	if !strings.Contains(sd.String(), "BU)") {
+		t.Fatalf("activity.log does not inherit the folder's Users read access: %s", sd)
+	}
+
+	// fileSDDL is really applied to a new file (a DACL in it shows).
+	l2 := testActivityLog(t, t.TempDir(), true)
+	l2.fileSDDL = "O:" + user + "D:P(A;;FA;;;" + user + ")"
+	logLines(l2, "line")
+	sd, err = windows.GetNamedSecurityInfo(filepath.Join(l2.dir, "activity.log"), windows.SE_FILE_OBJECT, windows.DACL_SECURITY_INFORMATION)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if s := sd.String(); !strings.HasSuffix(s, "D:P(A;;FA;;;"+user+")") {
+		t.Fatalf("activity.log access = %s, want only the test user (fileSDDL)", s)
 	}
 }
 

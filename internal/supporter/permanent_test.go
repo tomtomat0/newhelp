@@ -19,6 +19,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/tomtomat0/newhelp/internal/device"
 	"github.com/tomtomat0/newhelp/internal/helper"
 	"github.com/tomtomat0/newhelp/internal/proto"
 	"github.com/tomtomat0/newhelp/internal/relay"
@@ -628,11 +629,34 @@ func TestConnectDeviceBusy(t *testing.T) {
 	pc := newPC(t)
 	d := r.pairPC(t, pc, "Office")
 	deps := allowDeps(&fakeExec{})
-	deps.Lock = func() (func(), error) { return nil, errors.New("held by the one-time helper") }
+	deps.Lock = func() (func(), error) { return nil, &helper.BusyError{Supporter: "Tom"} }
 	r.runPC(t, pc, pcOpts{deps: deps})
 	_, err := r.deviceClient(t, &fakeApprover{mode: proto.ModeSupervised}, nil).ConnectDevice(ctx5(t), d)
 	if !errors.Is(err, ErrPCBusy) {
 		t.Fatalf("err = %v, want ErrPCBusy", err)
+	}
+}
+
+// TestConnectDeviceLockFails: a PC whose session lock fails (not taken)
+// refuses the session with its own error, which is not ErrPCBusy.
+func TestConnectDeviceLockFails(t *testing.T) {
+	for _, c := range []struct {
+		lockErr error
+		want    error
+	}{
+		{device.ErrUnsafe, ErrPCDataFolder},
+		{errors.New("disk on fire"), ErrPCSessionLock},
+	} {
+		r := newDeviceRig(t)
+		pc := newPC(t)
+		d := r.pairPC(t, pc, "Office")
+		deps := allowDeps(&fakeExec{})
+		deps.Lock = func() (func(), error) { return nil, c.lockErr }
+		r.runPC(t, pc, pcOpts{deps: deps})
+		_, err := r.deviceClient(t, &fakeApprover{mode: proto.ModeSupervised}, nil).ConnectDevice(ctx5(t), d)
+		if !errors.Is(err, c.want) || errors.Is(err, ErrPCBusy) {
+			t.Fatalf("lock %v: err = %v, want %v", c.lockErr, err, c.want)
+		}
 	}
 }
 

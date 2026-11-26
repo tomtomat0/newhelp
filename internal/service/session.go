@@ -78,21 +78,26 @@ func (s *Service) serveSession(ctx context.Context, ch helper.Chan, st device.St
 }
 
 // lockFor is Deps.Lock for ps: the PC's session lock, and ps becomes the
-// current session while it holds it.
+// current session while it holds it. Only a taken lock is a
+// *helper.BusyError ("someone else is connected"); a lock that fails (an
+// unsafe data folder, for example) refuses the session with an error of its
+// own (see helper.Serve).
 func (s *Service) lockFor(ps *psess) func() (func(), error) {
 	return func() (func(), error) {
 		release, ok, err := s.d.Lock.TryLock()
 		switch {
 		case err != nil:
-			return nil, err
+			return nil, fmt.Errorf("service: session lock: %w", err)
 		case !ok:
-			return nil, errors.New("service: the session lock is taken")
+			return nil, &helper.BusyError{} // only the supporter is told: no name needed
 		}
 		s.mu.Lock()
 		if s.off || s.closed {
 			s.mu.Unlock()
 			release()
-			return nil, errors.New("service: turning off")
+			// Refused as busy, as before: the connection goes with the
+			// turn-off moments later.
+			return nil, &helper.BusyError{}
 		}
 		s.cur = ps
 		s.mu.Unlock()

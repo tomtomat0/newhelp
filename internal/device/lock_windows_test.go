@@ -12,7 +12,7 @@ func testLock(t *testing.T, sddl string) *FileLock {
 	return &FileLock{
 		Dir:     filepath.Join(t.TempDir(), "RemoteHelp"),
 		SDDL:    sddl,
-		DirSDDL: DataDirSDDL + "(A;OICI;FA;;;" + user + ")",
+		DirSDDL: DataDirDACL + "(A;OICI;FA;;;" + user + ")",
 		Trusted: func(sid string) bool { return sid == user || TrustedSID(sid) },
 	}
 }
@@ -20,7 +20,7 @@ func testLock(t *testing.T, sddl string) *FileLock {
 func TestLockExclusive(t *testing.T) {
 	// The test user may open the file again (production access would give
 	// it Access Denied, which is the point of it).
-	l := testLock(t, FileSDDL+"(A;;FA;;;"+currentUserSID(t)+")")
+	l := testLock(t, FileDACL+"(A;;FA;;;"+currentUserSID(t)+")")
 	rel1, ok, err := l.TryLock()
 	if err != nil || !ok {
 		t.Fatalf("first TryLock: ok=%v err=%v", ok, err)
@@ -39,7 +39,7 @@ func TestLockExclusive(t *testing.T) {
 
 func TestLockFileDACL(t *testing.T) {
 	// Production file access on a fresh file: SYSTEM and Administrators only.
-	l := testLock(t, "")
+	l := testLock(t, FileDACL) // the production access (a test cannot set the owner)
 	rel, ok, err := l.TryLock()
 	if err != nil || !ok {
 		t.Fatal(ok, err)
@@ -50,7 +50,7 @@ func TestLockFileDACL(t *testing.T) {
 		t.Fatalf("protected=%v sids=%v", prot, sids)
 	}
 	// The test variant adds the test user.
-	l = testLock(t, FileSDDL+"(A;;FA;;;"+currentUserSID(t)+")")
+	l = testLock(t, FileDACL+"(A;;FA;;;"+currentUserSID(t)+")")
 	rel, ok, err = l.TryLock()
 	if err != nil || !ok {
 		t.Fatal(ok, err)

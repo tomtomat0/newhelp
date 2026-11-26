@@ -12,6 +12,7 @@ import (
 	"time"
 	"unicode/utf8"
 
+	"github.com/tomtomat0/newhelp/internal/device"
 	"github.com/tomtomat0/newhelp/internal/proto"
 	"github.com/tomtomat0/newhelp/internal/secure"
 	"github.com/tomtomat0/newhelp/internal/transport"
@@ -2101,7 +2102,7 @@ func (f *fakeLock) counts() (calls, releases int) {
 
 func TestSessionLockRefusesBusy(t *testing.T) {
 	// Taken: the supporter is told, the helpee is never asked.
-	fl := &fakeLock{err: errors.New("session.lock is in use")}
+	fl := &fakeLock{err: &BusyError{}}
 	h := newHarnessDeps(t, true, func(d *Deps) { d.Lock = fl.Lock })
 	h.send(proto.TStart, "", proto.Start{Mode: proto.ModeAuto})
 	var e proto.Error
@@ -2160,6 +2161,39 @@ func TestSessionLockRefusesBusy(t *testing.T) {
 	}
 	if calls, releases := fl.counts(); calls != 1 || releases != 1 {
 		t.Fatalf("ended while asking: Lock calls %d, releases %d", calls, releases)
+	}
+}
+
+// TestSessionLockFailsNotBusy: a Lock error that is not a *BusyError (the
+// data folder is unsafe, or anything else) still refuses the session before
+// the helpee is asked, but is not "busy": Serve returns ErrSessionLock (so
+// the PC shows the general error) and the supporter gets a message naming
+// the problem.
+func TestSessionLockFailsNotBusy(t *testing.T) {
+	for _, c := range []struct {
+		err  error
+		want string
+	}{
+		{fmt.Errorf("device: C:\\ProgramData\\RemoteHelp: %w", device.ErrUnsafe), proto.ErrDataFolderUnsafe},
+		{fmt.Errorf("service: session lock: %w", device.ErrUnsafe), proto.ErrDataFolderUnsafe},
+		{errors.New("access is denied"), proto.ErrSessionLock},
+	} {
+		fl := &fakeLock{err: c.err}
+		h := newHarnessDeps(t, true, func(d *Deps) { d.Lock = fl.Lock })
+		h.send(proto.TStart, "", proto.Start{Mode: proto.ModeAuto})
+		var e proto.Error
+		h.recvType(proto.TError, "", &e)
+		if e.Message != c.want {
+			t.Fatalf("%v: error = %q, want %q", c.err, e.Message, c.want)
+		}
+		err := h.wait()
+		if !errors.Is(err, ErrSessionLock) || errors.Is(err, ErrPCBusy) || !errors.Is(err, c.err) {
+			t.Fatalf("Serve = %v, want ErrSessionLock wrapping %v, not ErrPCBusy", err, c.err)
+		}
+		if h.ui.AskCalls() != 0 {
+			t.Fatal("AskAllow called")
+		}
+		h.noMessage()
 	}
 }
 

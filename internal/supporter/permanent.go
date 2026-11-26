@@ -25,6 +25,13 @@ var (
 	ErrNotSupported = errors.New("this helper cannot set up permanent access (it is too old)")
 	// ErrPCBusy means someone else is connected to the PC.
 	ErrPCBusy = errors.New(proto.ErrPCBusy)
+	// ErrPCDataFolder means the PC refused the session because its data
+	// folder (%ProgramData%\RemoteHelp) is not safe to use; nobody else is
+	// connected.
+	ErrPCDataFolder = errors.New(proto.ErrDataFolderUnsafe)
+	// ErrPCSessionLock means the PC refused the session because it could
+	// not check whether another session is running.
+	ErrPCSessionLock = errors.New(proto.ErrSessionLock)
 	// ErrPCRefused means the PC closed the connection before the session
 	// started: its permanent access was turned off or replaced.
 	ErrPCRefused = errors.New("the PC refused the connection")

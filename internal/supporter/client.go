@@ -264,6 +264,14 @@ func (c *Client) start(ctx context.Context, s *Session, wait time.Duration, devi
 		s.shutdown("busy")
 		<-s.readerDone
 		return nil, ErrPCBusy
+	case env.Type == proto.TError && errorMessage(env) == proto.ErrDataFolderUnsafe:
+		s.shutdown("refused")
+		<-s.readerDone
+		return nil, ErrPCDataFolder
+	case env.Type == proto.TError && errorMessage(env) == proto.ErrSessionLock:
+		s.shutdown("refused")
+		<-s.readerDone
+		return nil, ErrPCSessionLock
 	default:
 		s.abort()
 		return nil, fmt.Errorf("unexpected %q answer to start: %s", env.Type, errorMessage(env))
