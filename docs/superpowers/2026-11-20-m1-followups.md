@@ -111,7 +111,7 @@ Built in milestone 3a (permanent access) and reviewed; each item is deliberately
 - The relay-error prefix wrapping is duplicated (`permanent.go`, `client.go`); `msgUnknownType` should be a proto constant.
 - The pair audit line records an error for a pairing that stands with a stale-registration note; a joined stale failure repeats the note; `permanentErr` leaves `ErrBadToken`/`ErrRateLimited` unmapped and passes the helper's "cannot be set up from this helper" text instead of "too old".
 - The offline text names the target as typed (an ID) instead of the PC's name; `devices remove` with the relay down prompts with the typed target.
-- Cross-process `DeviceList` read-modify-write can lose an update (two supporter processes changing the list at once); `LoadOrCreateKey` needs hard links, so it fails on a FAT/exFAT `%APPDATA%`.
+- Cross-process `DeviceList` read-modify-write can lose an update (two supporter processes changing the list at once), and the `devices_test.go` comment claims more than the test shows; `LoadOrCreateKey` needs hard links, so it fails on a FAT/exFAT `%APPDATA%`.
 - Key export passphrase buffers are not zeroed; Ctrl-C during the prompt may leave echo off.
 - Tests: no tests for the session ending during the confirmation or Yes after cancel (`waitApprover.ConfirmPermanent` unused); ignored `Put`/`LoadDevices` errors in several tests; audit `pc_name` not checked; `TestFingerprint` checks shape only (add a known vector); literal U+202E in `keys_test.go` (use the escape); `ErrNotSupported` not tested through the MCP tool.
 
@@ -142,14 +142,17 @@ Built in milestone 3a (permanent access) and reviewed; each item is deliberately
 
 ### Session part and one-time helper window
 - A summary is acknowledged without OK when Off destroys its window.
+- An open `end_failed` box keeps `runPart` waiting after the link closes: possibly a second tray icon for a moment.
+- The session part's UI imports `internal/helper` (for `ModeText`/`BannerMode`): a heavy dependency for two functions.
 - Long supporter names are clipped in the 900-DIP banner.
 - The busy text always names the paired supporter, even when another one-time session holds the lock; `pairer` waits on the install mutex without ctx; the `installed` message overwrites the Connected status line.
 - Tests: the tray menu click path isn't tested on the UI thread; `TestTurnOffQuestionFlags` is weak; loose timing bound in `TestWindowUIAskPermanent`.
 - Screenshots: no German install-link or busy-status screenshots, no tray-menu screenshot, and the German activity screenshot shows English fixture lines.
-- Owner wording sign-off for new texts: `perm_note`, `your_supporter`, `turn_off_error`.
+- Owner wording sign-off for new texts: `perm_note`, `your_supporter`, `turn_off_error`, `end_failed`, `screen_failed`.
 
 ### End-to-end tests and docs (Task 12)
 - `internal/e2e/permanent_test.go` is Windows-only (the session lock is); it drives the portable service core with fakes, so the README smoke test is the only check of the service shell, WTS, the session part, the pipes and the real install.
+- The new e2e tests use 5 s budgets per step, like the M1/M2 ones: on a heavily loaded PC they could time out (flake risk, as `TestE2ELargeEscapedOutput` once did under the full suite).
 - The README smoke test for M3a is untested on real hardware until the owner runs it.
 
 ## M4 (hosting & release)

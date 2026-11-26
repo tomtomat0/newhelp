@@ -105,7 +105,7 @@ type permRig struct {
 	lockDir  string
 	userSID  string
 
-	relayErrs chan error    // the service's device connection: failed Connects and Nexts
+	relayErrs chan error    // the open device connection's failed Nexts
 	online    chan struct{} // the service's device connection is up
 
 	mu    sync.Mutex
@@ -173,24 +173,10 @@ func (p *permRig) newLock() device.Lock {
 	}
 }
 
-// oneTimeLock is the one-time helper's Deps.Lock as cmd/helper wires it:
-// a try-lock that names the paired supporter when the PC is busy.
+// oneTimeLock is the one-time helper's Deps.Lock as cmd/helper wires it
+// (helper.SessionLock), on its own FileLock and the PC's store.
 func (p *permRig) oneTimeLock() func() (func(), error) {
-	l := p.newLock()
-	return func() (func(), error) {
-		release, ok, err := l.TryLock()
-		if err != nil {
-			return nil, err
-		}
-		if !ok {
-			busy := &helper.BusyError{}
-			if st, ok := p.store.State(); ok && st.Pairing != nil {
-				busy.Supporter = st.Pairing.SupporterName
-			}
-			return nil, busy
-		}
-		return release, nil
-	}
+	return helper.SessionLock(p.newLock(), p.store.Load)
 }
 
 // startOneTime starts a one-time helper (code, elevated) that can set up
@@ -347,7 +333,6 @@ type watchedRelay struct {
 func (r watchedRelay) Connect(ctx context.Context) (service.Incoming, error) {
 	in, err := r.Relay.Connect(ctx)
 	if err != nil {
-		r.p.relayErr(err)
 		return nil, err
 	}
 	select {
@@ -377,7 +362,8 @@ func (p *permRig) relayErr(err error) {
 	}
 }
 
-// waitRelayErr waits for the service's device connection to fail with want.
+// waitRelayErr waits for the service's open device connection (its Next)
+// to fail with want.
 func (p *permRig) waitRelayErr(want error) {
 	p.t.Helper()
 	timeout := time.After(5 * time.Second)

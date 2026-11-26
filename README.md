@@ -214,8 +214,11 @@ once, during a normal session with a code:
    the relay and the RemoteHelp service starts. The session goes on as
    before.
 
-A helper too old for permanent access (its hello lists no capabilities) is
-refused before anyone is asked; set it up from a current `helper.exe`.
+A helper whose hello does not list `permanent_setup` is refused before
+anyone is asked, with "this helper is too old for permanent access": an
+older helper (its hello lists no capabilities), but also a current one
+started with `--no-admin`, which can't set up permanent access. Set it up
+from a current `helper.exe` running with administrator rights.
 
 Afterwards:
 
@@ -224,11 +227,13 @@ Afterwards:
   PC: no code, no click. You still choose Supervised or Auto in the mode
   dialog; the limits are the same (30 minutes without a command, 8 hours in
   total). `supporter shell "Müller office"` works too.
-- For a PC with permanent access, `connect`'s reply adds `permanent: true`;
-  `console_user` with the `name`, `sid` and `profile` of the user logged in
-  at the console (left out if nobody is); `locked`; `idle_sec` (how long
-  nobody has touched the PC, -1 if unknown); `screen_away` (the client
-  allowed screen view while away); and the helper's `version` and `caps`.
+- `connect`'s reply always has the helper's `version` and `caps`, and the
+  fields `permanent`, `locked`, `idle_sec` and `screen_away` (false and 0
+  for a session with a code). For a PC with permanent access: `permanent:
+  true`; `console_user` with the `name`, `sid` and `profile` of the user
+  logged in at the console (left out if nobody is); `locked`; `idle_sec`
+  (how long nobody has touched the PC, -1 if unknown); `screen_away` (the
+  client allowed screen view while away).
 - Scripts in a permanent session run in the service, as SYSTEM in session
   0, not as the logged-in user: `HKCU` and `$env:USERPROFILE` are SYSTEM's.
   Use `Registry::HKEY_USERS\<sid>` and the `profile` path from
@@ -247,8 +252,10 @@ Afterwards:
   has ended."
 - **After the client clicks End session**, the next connect within 60
   minutes needs their Allow at the PC (no answer within 2 minutes is Deny),
-  as long as someone is logged in. With nobody logged in, or after 60
-  minutes, connects are unattended again.
+  as long as someone is logged in. If the screen is locked during that hour
+  (or the session part isn't running), nobody can answer, so the connect is
+  refused at once ("The person at the PC did not allow the session"). With
+  nobody logged in, or after 60 minutes, connects are unattended again.
 - Removing a PC is your decision, not the agent's (it has no tool for it):
   `supporter devices remove "Müller office"` asks first, then the relay
   forgets the PC at once and ends a session with it. The PC keeps RemoteHelp
@@ -263,10 +270,13 @@ Afterwards:
   still lists (a PC that was replaced): remove it by its ID.
 - `supporter key export FILE` writes your supporter key and the list of
   paired PCs to FILE, encrypted with a passphrase (at least 10 characters).
-  On another supporter PC run `supporter init`, then `supporter key import
-  FILE` (`--force` replaces a different key that is already there). Keep the
-  export file safe: with it, its passphrase and your relay token, anyone can
-  connect to your clients' PCs. Delete it once it is imported.
+  On another supporter PC run `supporter key import FILE` first, then
+  `supporter init --relay … --token …` (init keeps a key that is there and
+  creates one only if there is none). If that PC already has its own key
+  (because `supporter init` ran there before), the import is refused unless
+  you add `--force`, which replaces that key and its list of paired PCs.
+  Keep the export file safe: with it, its passphrase and your relay token,
+  anyone can connect to your clients' PCs. Delete it once it is imported.
 - A stolen relay token alone is not enough to connect to a PC; a stolen
   supporter PC (key and token) is. `supporter devices remove` and the
   client's turn-off both stop it.
@@ -328,7 +338,8 @@ Solange der dauerhafte Zugang eingeschaltet ist:
 - Ist Tom verbunden, steht oben am Bildschirm „● Tom ist verbunden“ mit dem
   Knopf **Sitzung beenden**. Dort können Sie auch gleich den dauerhaften
   Zugang ausschalten. Haben Sie eine Sitzung beendet, muss Tom Sie in der
-  folgenden Stunde fragen, bevor er sich wieder verbindet.
+  folgenden Stunde fragen, bevor er sich wieder verbindet, solange jemand
+  am PC angemeldet ist.
 - War Tom verbunden, während Sie nicht da waren, zeigt RemoteHelp bei Ihrer
   nächsten Anmeldung eine Zusammenfassung („Während Sie nicht da waren“):
   wann, wer und was gemacht wurde, mit **OK** und **Dauerhaften Zugang
@@ -396,7 +407,7 @@ While permanent access is on:
 - While Tom is connected, the top of the screen says "● Tom is connected"
   with an **End session** button, which also lets you turn permanent access
   off. After you end a session, Tom must ask you for the next hour before he
-  connects again.
+  connects again, as long as someone is logged in to the PC.
 - If Tom was connected while you were away, RemoteHelp shows a summary when
   you next log in ("While you were away"): when, who, and what was done,
   with **OK** and **Turn off permanent access**.
@@ -503,10 +514,11 @@ install, or the named pipes between the service and each user's session.
 The owner runs this on real hardware.
 
 Setup: PC A (supporter, runs the relay) as in the M2 smoke test, steps 1
-and 2; `relay serve` creates `devices.json` next to `accounts.json` (or use
-`--devices FILE`). PC B (client), ideally a German Windows, with two local
-accounts: an administrator and a **standard user** for the client. Log in to
-B as the standard user unless a step says otherwise.
+and 2; `relay serve` keeps PCs in `devices.json` next to `accounts.json`
+(or `--devices FILE`), written at the first registration. PC B (client),
+ideally a German Windows, with two local accounts: an administrator and a
+**standard user** for the client. Log in to B as the standard user unless
+a step says otherwise.
 
 1. On B, run `helper.exe --relay ws://<A-ip>:8080`; UAC asks for the
    administrator's password. The window shows **RemoteHelp auf diesem PC
@@ -516,17 +528,20 @@ B as the standard user unless a step says otherwise.
    Start RemoteHelp from the Start menu: it is the one-time helper (UAC
    again), without the install link.
 2. Connect from Claude with the code. Ask Claude to set up permanent access
-   as "Test B". On A, decline the confirmation once: Claude gets "did not
-   confirm" and B is asked nothing. Ask again and confirm: B shows the
-   question in German with Claude's note and the honest-wording line;
-   neither button is the default, **Erlauben** is greyed out for about 2
-   seconds, and the screen view box is unticked. Click **Erlauben**. Claude
-   reports success; `list_devices` shows "Test B" online. On B: the Start
-   menu has **RemoteHelp – Zugriff beenden**, `services.msc` shows the
-   RemoteHelp service running (automatic, Local System), and the tray icon
-   says "RemoteHelp: Tom kann sich mit diesem PC verbinden." Check the
-   English dialog once (`helper.exe --lang en` on B, or an English Windows):
-   click **Deny** there; Claude gets "did not allow".
+   as "Test B". On A, decline the confirmation once: Claude gets "The
+   supporter did not confirm permanent access." and B is asked nothing.
+   Ask again and confirm: B shows the question in German with Claude's
+   note and the honest-wording line; neither button is the default,
+   **Erlauben** is greyed out for about 2 seconds, and the screen view box
+   is unticked. Click **Erlauben**. Claude reports success; `list_devices`
+   shows "Test B" online, and `devices.json` now exists next to
+   `accounts.json` on A. On B: the Start menu has **RemoteHelp – Zugriff
+   beenden**, `services.msc` shows the RemoteHelp service running
+   (automatic, Local System), and the tray icon says "RemoteHelp: Tom kann
+   sich mit diesem PC verbinden." Check the English dialog once
+   (`helper.exe --relay ws://<A-ip>:8080 --lang en` on B, or an English
+   Windows): click **Deny** there; Claude gets "The helpee did not allow
+   permanent access."
 3. End the code session and close the window. Ask Claude to connect to
    "Test B": no prompt on B; the banner "● Tom ist verbunden" appears at
    the top and the tray icon shows the connection. The reply lists B's
@@ -537,25 +552,30 @@ B as the standard user unless a step says otherwise.
    `request_screen_view` and **Erlauben** on B it works. The tray menu's
    **Aktivität anzeigen** lists what was done.
 4. During that session, start `helper.exe` on B again: it shows a code.
-   Connect with it from Claude: refused ("someone else is connected to this
-   PC"), and B's window says "Tom ist gerade verbunden. Schließen Sie
-   RemoteHelp …".
-5. On B, click **Sitzung beenden** in the banner: the confirmation also
-   offers to turn permanent access off; end only the session. Claude reports
-   the session ended at the PC. Connect again within 60 minutes: B shows the
-   Allow question; leave it for 2 minutes: Claude gets "denied". Connect
-   again and click **Erlauben**: it works.
-6. Lock B (Win+L). Connect: `locked: true`; a screenshot fails with "the
-   screen is locked", `request_screen_view` answers at once, and scripts
-   still run. Run a few commands, end the session from Claude, and unlock
-   B: the summary "Während Sie nicht da waren" shows the time, Tom and the
-   activity lines; **OK** closes it.
+   Connect with it from Claude: refused ("Someone else is connected to this
+   PC. Try again later."), and B's window says "Tom ist gerade verbunden.
+   Schließen Sie RemoteHelp …".
+5. End the session from Claude (not at B). Lock B (Win+L). Connect:
+   `locked: true`; a screenshot fails with "the screen is locked",
+   `request_screen_view` answers at once, and scripts still run. Run a few
+   commands, end the session from Claude, and unlock B: the summary
+   "Während Sie nicht da waren" shows the time, Tom and the activity lines;
+   **OK** closes it.
+6. Connect again. On B, click **Sitzung beenden** in the banner: the
+   confirmation also offers to turn permanent access off; end only the
+   session. Claude reports the session ended at the PC. Connect again
+   within 60 minutes: B shows the Allow question; leave it for 2 minutes:
+   Claude gets "The person at the PC did not allow the session (they ended
+   a session less than an hour ago)." Lock B and connect: refused at once
+   with the same text; unlock B. Connect again and click **Erlauben**: it
+   works.
 7. Restart B and do not log in. From A, connect once B has booted: it works,
    with no `console_user`; a screenshot fails with "nobody is logged in";
    `Get-Service RemoteHelp` runs. End the session. Log in to B: the tray
    icon is there and the summary of that session is shown.
 8. As the standard user, open **RemoteHelp – Zugriff beenden** in the Start
-   menu: no UAC prompt; confirm. "Der dauerhafte Zugang ist ausgeschaltet."
+   menu (it runs `helper.exe agent --turn-off` in that user's session): no
+   UAC prompt; confirm. "Der dauerhafte Zugang ist ausgeschaltet."
    The tray icon goes, the service and the Start menu entry are gone,
    `list_devices` on A shows "Test B" as not registered, and connecting to
    it fails. `activity.log` has "Dauerhafter Zugang ausgeschaltet".
@@ -570,7 +590,9 @@ B as the standard user unless a step says otherwise.
     `C:\ProgramData\RemoteHelp\activity.log` is still there. After the next
     restart, no `uninstall-*.exe` is left in `C:\ProgramData\RemoteHelp`.
 11. Move the supporter key: `supporter key export key.rhk` on A, then on a
-    second supporter PC `supporter init` and `supporter key import key.rhk`.
+    second supporter PC `supporter key import key.rhk` first and then
+    `supporter init --relay ws://<A-ip>:8080 --token <token>` (on a PC that
+    already has a key, the import needs `--force`).
     `supporter devices` there lists the PCs and connecting by name works.
     Delete `key.rhk`.
 
