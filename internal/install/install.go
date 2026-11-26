@@ -193,6 +193,25 @@ func undoEnable(sys System, store device.Store, old device.State, hadOld, create
 	}
 }
 
+// RemovePermanent is the service removing itself when permanent access is
+// turned off or found not set up: it removes the turn-off Start menu entry
+// in both languages and deletes the service (Windows removes it once it has
+// stopped, so the running service may call this). The program and its
+// Start menu entry stay. It goes on after a failed step and returns every
+// error.
+func RemovePermanent(sys System) error {
+	var errs []error
+	for _, lnk := range turnOffShortcuts(sys) {
+		if err := sys.RemoveFile(lnk); err != nil {
+			errs = append(errs, fmt.Errorf("turn off: Start menu entry: %w", err))
+		}
+	}
+	if err := sys.DeleteService(); err != nil {
+		errs = append(errs, fmt.Errorf("turn off: delete the service: %w", err))
+	}
+	return errors.Join(errs...)
+}
+
 // fileRemover is the data folder's Remove of device.FileStore.
 type fileRemover interface {
 	Remove(name string) error

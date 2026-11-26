@@ -391,3 +391,31 @@ func TestFinishUninstallOnlyProgramDir(t *testing.T) {
 		t.Errorf("same folder: %v", err)
 	}
 }
+
+// RemovePermanent is the service removing itself at turn-off: both turn-off
+// entries and the service (marked for deletion; it is still running), and
+// nothing else.
+func TestRemovePermanent(t *testing.T) {
+	sys := installtest.New()
+	sys.SetState(install.ServiceRunning)
+	if err := install.RemovePermanent(sys); err != nil {
+		t.Fatal(err)
+	}
+	checkCalls(t, sys, []string{
+		"RemoveFile " + startMenu(sys, turnOffDE+".lnk"),
+		"RemoveFile " + startMenu(sys, turnOffEN+".lnk"),
+		"DeleteService",
+	})
+}
+
+func TestRemovePermanentGoesOn(t *testing.T) {
+	sys := installtest.New()
+	sys.Fail("RemoveFile", errors.New("locked"))
+	err := install.RemovePermanent(sys)
+	if err == nil || !strings.Contains(err.Error(), "locked") {
+		t.Fatalf("err = %v", err)
+	}
+	if calls := sys.Calls(); len(calls) != 3 || calls[2] != "DeleteService" {
+		t.Errorf("calls %q", calls)
+	}
+}

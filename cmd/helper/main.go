@@ -12,6 +12,7 @@
 //	helper.exe [--relay wss://relay.example] [--lang de|en] [--console] [--no-admin]
 //	helper.exe install [--lang de|en]
 //	helper.exe uninstall [--lang de|en]
+//	helper.exe service
 //
 // --console uses the console instead of the window (no screen view);
 // --no-admin skips asking for administrator rights, for testing.
@@ -22,6 +23,10 @@
 // with the hidden step `finish-uninstall --dir D --wait PID`, run from a
 // copy in the protected data folder (%ProgramData%\RemoteHelp), which
 // removes the program folder once the uninstaller has exited.
+//
+// service is the RemoteHelp service when permanent access is on, started
+// by Windows as LocalSystem (`"…\helper.exe" service`); it starts the
+// session part (`helper.exe agent`) in each user's session.
 package main
 
 import (
@@ -77,6 +82,9 @@ func main() {
 }
 
 func run() int {
+	if len(os.Args) == 2 && os.Args[1] == "service" {
+		return runService() // session 0: no windows, no DPI setup
+	}
 	winui.InitDPI()
 
 	if len(os.Args) > 1 {
