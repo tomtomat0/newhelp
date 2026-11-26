@@ -19,13 +19,18 @@ func TestStreamRoundTrip(t *testing.T) {
 	defer cancel()
 
 	msgs := [][]byte{[]byte("hello"), {}, bytes.Repeat([]byte{7}, 70000)}
+	// The writer is joined before the test goes on: its last Write can still
+	// be returning after the reader has the frame, and must not see the
+	// close below or the test's ctx cancelled at return.
+	written := make(chan error, 1)
 	go func() {
 		for _, m := range msgs {
 			if err := ca.WriteMessage(ctx, m); err != nil {
-				t.Error(err)
+				written <- err
 				return
 			}
 		}
+		written <- nil
 	}()
 	for i, want := range msgs {
 		got, err := cb.ReadMessage(ctx)
@@ -36,17 +41,25 @@ func TestStreamRoundTrip(t *testing.T) {
 			t.Fatalf("read %d: got %d bytes, want %d", i, len(got), len(want))
 		}
 	}
+	if err := <-written; err != nil {
+		t.Fatalf("write: %v", err)
+	}
 
 	// The other way, and EOF once the writer closes.
+	back := make(chan error, 1)
 	go func() {
-		cb.WriteMessage(ctx, []byte("back"))
+		err := cb.WriteMessage(ctx, []byte("back"))
 		cb.Close()
+		back <- err
 	}()
 	if got, err := ca.ReadMessage(ctx); err != nil || string(got) != "back" {
 		t.Fatalf("read back = %q, %v", got, err)
 	}
 	if _, err := ca.ReadMessage(ctx); err != io.EOF {
 		t.Fatalf("after close: err = %v, want io.EOF", err)
+	}
+	if err := <-back; err != nil {
+		t.Fatalf("write back: %v", err)
 	}
 }
 
