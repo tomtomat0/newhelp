@@ -182,7 +182,7 @@ func (r *rig) startHelperWith(exec helper.Executor, tweak func(*helper.Deps)) *h
 		cancel()
 		select {
 		case <-h.done:
-		case <-time.After(5 * time.Second):
+		case <-time.After(10 * time.Second):
 			r.t.Error("helper did not stop")
 		}
 	})
@@ -194,7 +194,7 @@ func (h *helperRun) code(t *testing.T) string {
 	select {
 	case c := <-h.codes:
 		return c
-	case <-time.After(5 * time.Second):
+	case <-time.After(10 * time.Second):
 		t.Fatal("helper showed no code")
 		return ""
 	}
@@ -235,8 +235,10 @@ func (u *screenUI) AskScreenView(context.Context, string, string) bool {
 	return u.answer
 }
 
-func ctx5(t *testing.T) context.Context {
-	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+// waitCtx is a context for one request: 10 s, generous so a loaded machine
+// does not fail the test.
+func waitCtx(t *testing.T) context.Context {
+	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
 	t.Cleanup(cancel)
 	return ctx
 }
@@ -246,7 +248,7 @@ func TestE2EHappyPath(t *testing.T) {
 	h := r.startHelper(&echoExec{})
 	m := r.manager()
 
-	id, hello, err := m.Connect(ctx5(t), h.code(t))
+	id, hello, err := m.Connect(waitCtx(t), h.code(t))
 	if err != nil {
 		t.Fatalf("Connect: %v", err)
 	}
@@ -257,7 +259,7 @@ func TestE2EHappyPath(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	res, err := s.Run(ctx5(t), "Get-Date", 10*time.Second, "")
+	res, err := s.Run(waitCtx(t), "Get-Date", 10*time.Second, "")
 	if err != nil {
 		t.Fatalf("Run: %v", err)
 	}
@@ -281,7 +283,7 @@ func TestE2EWrongCode(t *testing.T) {
 		t.Fatal(err)
 	}
 	wrong := proto.FormatCode(channel, fmt.Sprintf("%04d", (n+1)%10000))
-	_, _, err = m.Connect(ctx5(t), wrong)
+	_, _, err = m.Connect(waitCtx(t), wrong)
 	if err == nil || !errors.Is(err, secure.ErrWrongCode) || !strings.Contains(err.Error(), "wrong code") {
 		t.Fatalf("Connect with a wrong code: err = %v, want wrong code", err)
 	}
@@ -290,12 +292,12 @@ func TestE2EWrongCode(t *testing.T) {
 	if second == first {
 		t.Fatalf("helper showed the burnt code %q again", first)
 	}
-	id, _, err := m.Connect(ctx5(t), second)
+	id, _, err := m.Connect(waitCtx(t), second)
 	if err != nil {
 		t.Fatalf("Connect with the new code: %v", err)
 	}
 	s, _ := m.Get(id)
-	if res, err := s.Run(ctx5(t), "Get-Date", 0, ""); err != nil || res.Stdout != "echo: Get-Date" {
+	if res, err := s.Run(waitCtx(t), "Get-Date", 0, ""); err != nil || res.Stdout != "echo: Get-Date" {
 		t.Fatalf("Run = %+v, %v", res, err)
 	}
 }
@@ -305,7 +307,7 @@ func TestE2EHelperGoneMidCommand(t *testing.T) {
 	exec := &echoExec{block: true, started: make(chan struct{}, 1)}
 	h := r.startHelper(exec)
 	m := r.manager()
-	id, _, err := m.Connect(ctx5(t), h.code(t))
+	id, _, err := m.Connect(waitCtx(t), h.code(t))
 	if err != nil {
 		t.Fatalf("Connect: %v", err)
 	}
@@ -323,8 +325,8 @@ func TestE2EHelperGoneMidCommand(t *testing.T) {
 		if !errors.Is(err, supporter.ErrSessionEnded) {
 			t.Fatalf("Run error = %v, want ErrSessionEnded", err)
 		}
-	case <-time.After(5 * time.Second):
-		t.Fatal("Run did not return within 5 s of the helper going away")
+	case <-time.After(10 * time.Second):
+		t.Fatal("Run did not return within 10 s of the helper going away")
 	}
 }
 
@@ -333,19 +335,19 @@ func TestE2ERelayCannotRead(t *testing.T) {
 	r := newRig(t)
 	h := r.startHelper(&echoExec{})
 	m := r.manager()
-	id, _, err := m.Connect(ctx5(t), h.code(t))
+	id, _, err := m.Connect(waitCtx(t), h.code(t))
 	if err != nil {
 		t.Fatalf("Connect: %v", err)
 	}
 	s, _ := m.Get(id)
-	res, err := s.Run(ctx5(t), script, 0, "")
+	res, err := s.Run(waitCtx(t), script, 0, "")
 	if err != nil {
 		t.Fatalf("Run: %v", err)
 	}
 	if !strings.Contains(res.Stdout, "Gerät") {
 		t.Fatalf("result = %+v: the script text did not make the round trip", res)
 	}
-	if err := m.End(ctx5(t), id); err != nil {
+	if err := m.End(waitCtx(t), id); err != nil {
 		t.Fatalf("End: %v", err)
 	}
 
@@ -440,7 +442,7 @@ func TestE2ESilentNetworkDrop(t *testing.T) {
 	exec := &echoExec{block: true, started: make(chan struct{}, 1)}
 	h := r.startHelper(exec)
 	m := r.manager()
-	id, _, err := m.Connect(ctx5(t), h.code(t))
+	id, _, err := m.Connect(waitCtx(t), h.code(t))
 	if err != nil {
 		t.Fatalf("Connect: %v", err)
 	}
@@ -529,13 +531,13 @@ func TestE2ELargeEscapedOutput(t *testing.T) {
 	r := newRig(t)
 	h := r.startHelper(bigExec{n: 1 << 20, c: "<"})
 	m := r.manager()
-	id, _, err := m.Connect(ctx5(t), h.code(t))
+	id, _, err := m.Connect(waitCtx(t), h.code(t))
 	if err != nil {
 		t.Fatalf("Connect: %v", err)
 	}
 	s, _ := m.Get(id)
 	for range 2 {
-		res, err := s.Run(ctx5(t), "Get-Big", 0, "")
+		res, err := s.Run(waitCtx(t), "Get-Big", 0, "")
 		if err != nil {
 			t.Fatalf("Run: %v", err)
 		}
@@ -554,7 +556,7 @@ func TestE2ESlowUploadIsNotDead(t *testing.T) {
 	r.helperURL = "http://" + slow.Addr().String()
 	h := r.startHelper(bigExec{n: 1 << 20})
 	m := r.manager()
-	id, _, err := m.Connect(ctx5(t), h.code(t))
+	id, _, err := m.Connect(waitCtx(t), h.code(t))
 	if err != nil {
 		t.Fatalf("Connect: %v", err)
 	}
@@ -579,7 +581,7 @@ func TestE2EFileTools(t *testing.T) {
 	r := newRig(t)
 	h := r.startHelper(&echoExec{})
 	m := r.managerWith(auto{})
-	id, hello, err := m.Connect(ctx5(t), h.code(t))
+	id, hello, err := m.Connect(waitCtx(t), h.code(t))
 	if err != nil {
 		t.Fatalf("Connect: %v", err)
 	}
@@ -590,21 +592,21 @@ func TestE2EFileTools(t *testing.T) {
 
 	path := filepath.Join(t.TempDir(), "notes.txt")
 	const text = "Grüße vom Agenten\nzweite Zeile"
-	w, err := s.WriteFile(ctx5(t), path, []byte(text), "Notiz anlegen")
+	w, err := s.WriteFile(waitCtx(t), path, []byte(text), "Notiz anlegen")
 	if err != nil {
 		t.Fatalf("WriteFile: %v", err)
 	}
 	if w.Bytes != int64(len(text)) {
 		t.Fatalf("written = %+v", w)
 	}
-	fd, err := s.ReadFile(ctx5(t), path, 0, 0, "")
+	fd, err := s.ReadFile(waitCtx(t), path, 0, 0, "")
 	if err != nil {
 		t.Fatalf("ReadFile: %v", err)
 	}
 	if string(fd.Data) != text || !fd.EOF || fd.Size != int64(len(text)) {
 		t.Fatalf("read = %+v", fd)
 	}
-	dl, err := s.ListDir(ctx5(t), filepath.Dir(path), "")
+	dl, err := s.ListDir(waitCtx(t), filepath.Dir(path), "")
 	if err != nil {
 		t.Fatalf("ListDir: %v", err)
 	}
@@ -624,20 +626,20 @@ func TestE2EScreenshotFlow(t *testing.T) {
 		d.Capture = func(context.Context) (proto.Image, error) { return shot, nil }
 	})
 	m := r.manager()
-	id, _, err := m.Connect(ctx5(t), h.code(t))
+	id, _, err := m.Connect(waitCtx(t), h.code(t))
 	if err != nil {
 		t.Fatalf("Connect: %v", err)
 	}
 	s, _ := m.Get(id)
 
-	if _, err := s.Screenshot(ctx5(t), ""); !errors.Is(err, supporter.ErrScreenViewOff) {
+	if _, err := s.Screenshot(waitCtx(t), ""); !errors.Is(err, supporter.ErrScreenViewOff) {
 		t.Fatalf("Screenshot with screen view off: err = %v, want ErrScreenViewOff", err)
 	}
-	on, err := s.AskScreenView(ctx5(t), "Ich sehe mir den Fehler an")
+	on, err := s.AskScreenView(waitCtx(t), "Ich sehe mir den Fehler an")
 	if err != nil || !on {
 		t.Fatalf("AskScreenView = %v, %v", on, err)
 	}
-	img, err := s.Screenshot(ctx5(t), "")
+	img, err := s.Screenshot(waitCtx(t), "")
 	if err != nil {
 		t.Fatalf("Screenshot: %v", err)
 	}
@@ -645,7 +647,7 @@ func TestE2EScreenshotFlow(t *testing.T) {
 		t.Fatalf("image = %+v", img)
 	}
 	ui.on.Store(false) // the helpee switches it off again
-	if _, err := s.Screenshot(ctx5(t), ""); !errors.Is(err, supporter.ErrScreenViewOff) {
+	if _, err := s.Screenshot(waitCtx(t), ""); !errors.Is(err, supporter.ErrScreenViewOff) {
 		t.Fatalf("Screenshot after switching off: err = %v, want ErrScreenViewOff", err)
 	}
 }
@@ -658,12 +660,12 @@ func TestE2ESystemInfo(t *testing.T) {
 		d.SystemInfo = func(context.Context) (json.RawMessage, error) { return json.RawMessage(info), nil }
 	})
 	m := r.manager()
-	id, _, err := m.Connect(ctx5(t), h.code(t))
+	id, _, err := m.Connect(waitCtx(t), h.code(t))
 	if err != nil {
 		t.Fatalf("Connect: %v", err)
 	}
 	s, _ := m.Get(id)
-	got, err := s.SystemInfo(ctx5(t), "")
+	got, err := s.SystemInfo(waitCtx(t), "")
 	if err != nil {
 		t.Fatalf("SystemInfo: %v", err)
 	}

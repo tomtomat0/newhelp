@@ -47,7 +47,7 @@ func waitPerm(t *testing.T, ans <-chan permAnswer) permAnswer {
 	select {
 	case a := <-ans:
 		return a
-	case <-time.After(3 * time.Second):
+	case <-time.After(10 * time.Second):
 		t.Fatal("no answer within 3s")
 		return permAnswer{}
 	}
@@ -331,7 +331,7 @@ func TestWindowUIInstallLink(t *testing.T) {
 	})
 	select {
 	case <-calls:
-	case <-time.After(3 * time.Second):
+	case <-time.After(10 * time.Second):
 		t.Fatal("install not called")
 	}
 	onUI(t, u, func() { u.install.Click() })

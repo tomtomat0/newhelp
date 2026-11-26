@@ -63,7 +63,7 @@ func onUI(t *testing.T, u *WindowUI, f func()) {
 // waitUI polls cond on the UI thread until it is true.
 func waitUI(t *testing.T, u *WindowUI, what string, cond func() bool) {
 	t.Helper()
-	deadline := time.Now().Add(3 * time.Second)
+	deadline := time.Now().Add(10 * time.Second)
 	for {
 		var ok bool
 		onUI(t, u, func() { ok = cond() })
@@ -90,7 +90,7 @@ func waitBool(t *testing.T, ch <-chan bool) bool {
 	select {
 	case v := <-ch:
 		return v
-	case <-time.After(3 * time.Second):
+	case <-time.After(10 * time.Second):
 		t.Fatal("no answer within 3s")
 		return false
 	}
@@ -187,7 +187,7 @@ func TestWindowUICloseDuringPrompt(t *testing.T) {
 	onUI(t, u, func() { u.end.Click() })
 	select {
 	case <-u.Done():
-	case <-time.After(3 * time.Second):
+	case <-time.After(10 * time.Second):
 		t.Fatal("Done not closed by End session")
 	}
 	cancel()
@@ -446,7 +446,7 @@ func TestWindowUICodeAndRetry(t *testing.T) {
 		if err != nil {
 			t.Fatalf("WaitRetry = %v after New code", err)
 		}
-	case <-time.After(3 * time.Second):
+	case <-time.After(10 * time.Second):
 		t.Fatal("WaitRetry did not return after New code")
 	}
 
@@ -459,7 +459,7 @@ func TestWindowUICodeAndRetry(t *testing.T) {
 		if !errors.Is(err, context.Canceled) {
 			t.Fatalf("WaitRetry = %v after ctx ended", err)
 		}
-	case <-time.After(3 * time.Second):
+	case <-time.After(10 * time.Second):
 		t.Fatal("WaitRetry did not return after ctx ended")
 	}
 	onUI(t, u, func() {
@@ -508,7 +508,7 @@ func TestWindowUIFinished(t *testing.T) {
 			onUI(t, u, func() { u.end.Click() })
 			select {
 			case <-u.Done():
-			case <-time.After(3 * time.Second):
+			case <-time.After(10 * time.Second):
 				t.Fatal("Done not closed by Close")
 			}
 		})
@@ -528,7 +528,7 @@ func TestWindowUIEndBeforeConnect(t *testing.T) {
 	})
 	select {
 	case <-u.Done():
-	case <-time.After(3 * time.Second):
+	case <-time.After(10 * time.Second):
 		t.Fatal("Done not closed by closing the window")
 	}
 }

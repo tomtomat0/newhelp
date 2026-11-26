@@ -16,7 +16,7 @@ func TestE2ETimeoutThenNextCommand(t *testing.T) {
 	r := newRig(t)
 	h := r.startHelper(helper.NewPowerShellExecutor(1 << 20))
 	m := r.manager()
-	id, _, err := m.Connect(ctx5(t), h.code(t))
+	id, _, err := m.Connect(waitCtx(t), h.code(t))
 	if err != nil {
 		t.Fatalf("Connect: %v", err)
 	}

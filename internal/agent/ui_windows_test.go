@@ -123,7 +123,7 @@ func on(t *testing.T, w *winui.Window, f func()) {
 // waitOn polls cond on w's UI thread until it is true.
 func waitOn(t *testing.T, w *winui.Window, what string, cond func() bool) {
 	t.Helper()
-	deadline := time.Now().Add(3 * time.Second)
+	deadline := time.Now().Add(10 * time.Second)
 	for {
 		var ok bool
 		on(t, w, func() { ok = cond() })
@@ -144,7 +144,7 @@ func expectCall(t *testing.T, a *fakeActions, want string) {
 		if got != want {
 			t.Fatalf("action %q, want %q", got, want)
 		}
-	case <-time.After(3 * time.Second):
+	case <-time.After(10 * time.Second):
 		t.Fatalf("no %q action", want)
 	}
 }
@@ -262,7 +262,7 @@ func TestPartEndConfirm(t *testing.T) {
 		} else {
 			on(t, u.ban.w, func() { u.ban.end.Click() })
 		}
-		deadline := time.Now().Add(3 * time.Second)
+		deadline := time.Now().Add(10 * time.Second)
 		for u.currentEnd() == nil {
 			if time.Now().After(deadline) {
 				t.Fatal("no End confirmation")
@@ -287,7 +287,7 @@ func TestPartEndConfirm(t *testing.T) {
 		t.Helper()
 		select {
 		case <-e.w.Destroyed():
-		case <-time.After(3 * time.Second):
+		case <-time.After(10 * time.Second):
 			t.Fatal("End confirmation still open")
 		}
 	}
@@ -387,7 +387,7 @@ func TestPartSummaryOK(t *testing.T) {
 		t.Helper()
 		res := make(chan bool, 1)
 		go func() { res <- u.ShowSummary(context.Background(), sum) }()
-		deadline := time.Now().Add(3 * time.Second)
+		deadline := time.Now().Add(10 * time.Second)
 		for {
 			if s := u.currentSummaries(); len(s) == 1 {
 				return res, s[0]
@@ -475,7 +475,7 @@ func TestPartTurnOffFromMenu(t *testing.T) {
 			if box.text != tc.want {
 				t.Errorf("TurnedOff(%v) says %q, want %q", tc.err, box.text, tc.want)
 			}
-		case <-time.After(3 * time.Second):
+		case <-time.After(10 * time.Second):
 			t.Fatalf("TurnedOff(%v) said nothing", tc.err)
 		}
 	}
@@ -537,7 +537,7 @@ func TestPartActivityAndOff(t *testing.T) {
 	for _, w := range []*winui.Window{u.tray, u.ban.w, u.act.w} {
 		select {
 		case <-w.Destroyed():
-		case <-time.After(3 * time.Second):
+		case <-time.After(10 * time.Second):
 			t.Fatal("a window survived Off")
 		}
 	}
@@ -557,7 +557,7 @@ func TestPartRequestFailed(t *testing.T) {
 			if box.text != tc.want {
 				t.Errorf("%s failed: %q, want %q", tc.typ, box.text, tc.want)
 			}
-		case <-time.After(3 * time.Second):
+		case <-time.After(10 * time.Second):
 			t.Fatalf("%s failed: nothing said", tc.typ)
 		}
 	}

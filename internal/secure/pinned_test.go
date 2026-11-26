@@ -91,8 +91,8 @@ func TestPinnedWrongDeviceKey(t *testing.T) {
 	if !errors.Is(sup.err, ErrPeerKey) {
 		t.Fatalf("supporter err = %v, want ErrPeerKey", sup.err)
 	}
-	if dev.err == nil {
-		t.Fatal("device handshake succeeded without M3")
+	if dev.err == nil || errors.Is(dev.err, ErrPeerKey) {
+		t.Fatalf("device err = %v, want a closed connection (M3 never sent)", dev.err)
 	}
 }
 
@@ -136,12 +136,14 @@ func TestPinnedDevicePinsOtherSupporter(t *testing.T) {
 	otherPub, _ := newEd(t)
 	a, b := transport.Pipe()
 	dev, sup := runPinned(ctx, a, b, testDeviceID, testDeviceID, k.devKey, otherPub, k.supKey, k.devPub)
-	if !errors.Is(sup.err, ErrPeerKey) || dev.err == nil {
+	// The device never gets M3: its error is the closed connection.
+	if !errors.Is(sup.err, ErrPeerKey) || dev.err == nil || errors.Is(dev.err, ErrPeerKey) {
 		t.Fatalf("device %v, supporter %v", dev.err, sup.err)
 	}
 }
 
-// pinnedKeyPair is a fresh X25519 ephemeral for hand-driven messages.
+// ephemeral is a fresh X25519 key and its public bytes, for hand-driven
+// messages.
 func ephemeral(t *testing.T) (*ecdh.PrivateKey, []byte) {
 	t.Helper()
 	e, err := ecdh.X25519().GenerateKey(rand.Reader)
@@ -159,13 +161,17 @@ func TestPinnedRelaySwapsKeys(t *testing.T) {
 
 	devA, midA := transport.Pipe() // device <-> middle
 	midB, supB := transport.Pipe() // middle <-> supporter
+	for _, c := range []transport.MsgConn{devA, midA, midB, supB} {
+		defer c.Close()
+	}
+	// The middle's ephemerals, made here: t.Fatal only on the test goroutine.
+	_, eS := ephemeral(t)
+	_, eD := ephemeral(t)
 
 	// The middle acts as the supporter towards the device ...
 	midDevDone := make(chan struct{})
 	go func() {
 		defer close(midDevDone)
-		e, eS := ephemeral(t)
-		_ = e
 		if err := midA.WriteMessage(ctx, pinnedMsg(pinnedM1, eS)); err != nil {
 			return
 		}
@@ -181,12 +187,11 @@ func TestPinnedRelaySwapsKeys(t *testing.T) {
 	midSupDone := make(chan struct{})
 	go func() {
 		defer close(midSupDone)
-		eS, err := readPinned(ctx, midB, pinnedM1, pinnedM1Len)
+		supES, err := readPinned(ctx, midB, pinnedM1, pinnedM1Len)
 		if err != nil {
 			return
 		}
-		_, eD := ephemeral(t)
-		th := pinnedTranscript(testDeviceID, k.supPub, mPubB, eS, eD)
+		th := pinnedTranscript(testDeviceID, k.supPub, mPubB, supES, eD)
 		sig := ed25519.Sign(mKeyB, signedPinned(pinnedDevSig, th))
 		midB.WriteMessage(ctx, pinnedMsg(pinnedM2, append(append([]byte{}, eD...), sig...)))
 	}()
@@ -283,8 +288,8 @@ func TestPinnedDeviceIDBound(t *testing.T) {
 	if !errors.Is(sup.err, ErrPeerKey) {
 		t.Fatalf("supporter err = %v, want ErrPeerKey", sup.err)
 	}
-	if dev.err == nil {
-		t.Fatal("device handshake succeeded with a different device ID")
+	if dev.err == nil || errors.Is(dev.err, ErrPeerKey) {
+		t.Fatalf("device err = %v, want a closed connection (M3 never sent)", dev.err)
 	}
 }
 

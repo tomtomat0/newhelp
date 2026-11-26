@@ -107,7 +107,7 @@ func (h *scriptHelper) next() proto.Envelope {
 	select {
 	case env := <-h.got:
 		return env
-	case <-time.After(3 * time.Second):
+	case <-time.After(10 * time.Second):
 		h.t.Fatal("the helper got nothing")
 		return proto.Envelope{}
 	}

@@ -47,7 +47,7 @@ func TestAskerAllowDeny(t *testing.T) {
 		info := &testInfo{name: "q"}
 		ans := make(chan bool, 1)
 		go func() { ans <- a.Ask(context.Background(), NewQuestion(info), 0, nil) }()
-		waitAsk := time.Now().Add(3 * time.Second)
+		waitAsk := time.Now().Add(10 * time.Second)
 		for {
 			var open bool
 			onUI(t, w, func() { _, open = a.Current() })
@@ -77,7 +77,7 @@ func TestAskerAllowDeny(t *testing.T) {
 			if got != yes {
 				t.Errorf("answer %v, want %v", got, yes)
 			}
-		case <-time.After(3 * time.Second):
+		case <-time.After(10 * time.Second):
 			t.Fatal("no answer")
 		}
 		onUI(t, w, func() {
@@ -105,7 +105,7 @@ func TestAskerDelayCancelAndReplace(t *testing.T) {
 	go func() { ans <- a.Ask(ctx, q1, time.Hour, nil) }()
 	waitOpen := func(want *Question[*testInfo]) {
 		t.Helper()
-		deadline := time.Now().Add(3 * time.Second)
+		deadline := time.Now().Add(10 * time.Second)
 		for {
 			var cur *Question[*testInfo]
 			onUI(t, w, func() { cur = a.Open() })

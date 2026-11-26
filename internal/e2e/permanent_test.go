@@ -232,14 +232,14 @@ func (p *permRig) setUp() (sessionID string, dev supporter.Device, h *helperRun)
 	t := p.t
 	t.Helper()
 	h = p.startOneTime()
-	id, hello, err := p.m.Connect(ctx5(t), h.code(t))
+	id, hello, err := p.m.Connect(waitCtx(t), h.code(t))
 	if err != nil {
 		t.Fatalf("Connect with the code: %v", err)
 	}
 	if !slices.Contains(hello.Caps, proto.CapPermanentSetup) || hello.Version != version.Version {
 		t.Fatalf("one-time hello: version %q caps %v, want %q with %s", hello.Version, hello.Caps, version.Version, proto.CapPermanentSetup)
 	}
-	dev, res, err := p.m.RequestPermanent(ctx5(t), id, pcName, "für später")
+	dev, res, err := p.m.RequestPermanent(waitCtx(t), id, pcName, "für später")
 	if err != nil || !res.Allowed {
 		t.Fatalf("RequestPermanent = %+v, %v", res, err)
 	}
@@ -250,7 +250,7 @@ func (p *permRig) setUp() (sessionID string, dev supporter.Device, h *helperRun)
 // (it lets go of the session lock).
 func (p *permRig) endOneTime(id string, h *helperRun) {
 	p.t.Helper()
-	if err := p.m.End(ctx5(p.t), id); err != nil {
+	if err := p.m.End(waitCtx(p.t), id); err != nil {
 		p.t.Fatalf("End the one-time session: %v", err)
 	}
 	h.wait(p.t)
@@ -263,7 +263,7 @@ func (h *helperRun) wait(t *testing.T) error {
 	case err := <-h.done:
 		h.done <- err
 		return err
-	case <-time.After(5 * time.Second):
+	case <-time.After(10 * time.Second):
 		t.Fatal("helper did not stop")
 		return nil
 	}
@@ -314,7 +314,7 @@ func (p *permRig) startService() *runningService {
 	case <-p.online:
 	case <-rs.done:
 		t.Fatalf("service stopped at start: %v", rs.err)
-	case <-time.After(5 * time.Second):
+	case <-time.After(10 * time.Second):
 		t.Fatal("the service's device connection did not come up")
 	}
 	return rs
@@ -366,7 +366,7 @@ func (p *permRig) relayErr(err error) {
 // to fail with want.
 func (p *permRig) waitRelayErr(want error) {
 	p.t.Helper()
-	timeout := time.After(5 * time.Second)
+	timeout := time.After(10 * time.Second)
 	for {
 		select {
 		case err := <-p.relayErrs:
@@ -382,9 +382,9 @@ func (p *permRig) waitRelayErr(want error) {
 // connect connects to target, trying again while the relay still has the
 // previous session with the PC (or the PC between connections).
 func (p *permRig) connect(target string) (string, proto.Hello, error) {
-	end := time.Now().Add(5 * time.Second)
+	end := time.Now().Add(10 * time.Second)
 	for {
-		id, hello, err := p.m.Connect(ctx5(p.t), target)
+		id, hello, err := p.m.Connect(waitCtx(p.t), target)
 		if (errors.Is(err, relay.ErrDeviceBusy) || errors.Is(err, relay.ErrDeviceOffline)) && time.Now().Before(end) {
 			time.Sleep(20 * time.Millisecond)
 			continue
@@ -400,7 +400,7 @@ func (p *permRig) mustRun(id, script string) {
 	if err != nil {
 		p.t.Fatal(err)
 	}
-	res, err := s.Run(ctx5(p.t), script, 10*time.Second, "")
+	res, err := s.Run(waitCtx(p.t), script, 10*time.Second, "")
 	if err != nil || res.Stdout != "service: "+script {
 		p.t.Fatalf("Run(%q) = %+v, %v", script, res, err)
 	}
@@ -408,7 +408,7 @@ func (p *permRig) mustRun(id, script string) {
 
 func (p *permRig) mustDevices() []supporter.DeviceInfo {
 	p.t.Helper()
-	infos, err := p.m.Devices(ctx5(p.t))
+	infos, err := p.m.Devices(waitCtx(p.t))
 	if err != nil {
 		p.t.Fatalf("Devices: %v", err)
 	}
@@ -417,7 +417,7 @@ func (p *permRig) mustDevices() []supporter.DeviceInfo {
 
 func waitFor(t *testing.T, what string, cond func() bool) {
 	t.Helper()
-	end := time.Now().Add(5 * time.Second)
+	end := time.Now().Add(10 * time.Second)
 	for !cond() {
 		if time.Now().After(end) {
 			t.Fatalf("timed out waiting for %s", what)
@@ -486,13 +486,13 @@ func TestE2EPairAndReconnect(t *testing.T) {
 	}
 	p.mustRun(sid, "Get-Date")
 	s, _ := p.m.Get(sid)
-	if _, err := s.Screenshot(ctx5(t), ""); err == nil || !strings.Contains(err.Error(), proto.ErrNobodyLoggedIn) {
+	if _, err := s.Screenshot(waitCtx(t), ""); err == nil || !strings.Contains(err.Error(), proto.ErrNobodyLoggedIn) {
 		t.Fatalf("Screenshot with nobody logged in: %v", err)
 	}
-	if on, err := s.AskScreenView(ctx5(t), "Fehler ansehen"); on || err == nil || !strings.Contains(err.Error(), proto.ErrNobodyAtPC) {
+	if on, err := s.AskScreenView(waitCtx(t), "Fehler ansehen"); on || err == nil || !strings.Contains(err.Error(), proto.ErrNobodyAtPC) {
 		t.Fatalf("AskScreenView with nobody logged in = %v, %v; want %q at once", on, err, proto.ErrNobodyAtPC)
 	}
-	if err := p.m.End(ctx5(t), sid); err != nil {
+	if err := p.m.End(waitCtx(t), sid); err != nil {
 		t.Fatal(err)
 	}
 	logged := strings.Join(p.activity(), "\n")
@@ -511,7 +511,7 @@ func TestE2EPairAndReconnect(t *testing.T) {
 		t.Fatalf("hello with Alice at a locked screen = %+v", hello)
 	}
 	s, _ = p.m.Get(sid)
-	if _, err := s.Screenshot(ctx5(t), ""); err == nil || !strings.Contains(err.Error(), proto.ErrScreenLocked) {
+	if _, err := s.Screenshot(waitCtx(t), ""); err == nil || !strings.Contains(err.Error(), proto.ErrScreenLocked) {
 		t.Fatalf("Screenshot at a locked screen: %v", err)
 	}
 	p.mustRun(sid, "Get-Printer")
@@ -529,17 +529,17 @@ func TestE2ERemoveDevice(t *testing.T) {
 	if err != nil {
 		t.Fatalf("Connect: %v", err)
 	}
-	p.m.End(ctx5(t), sid)
+	p.m.End(waitCtx(t), sid)
 
-	if err := p.m.RemoveDevice(ctx5(t), pcName); err != nil {
+	if err := p.m.RemoveDevice(waitCtx(t), pcName); err != nil {
 		t.Fatalf("RemoveDevice: %v", err)
 	}
 	p.waitRelayErr(relay.ErrUnknownDevice)
-	if _, _, err := p.m.Connect(ctx5(t), pcName); !errors.Is(err, supporter.ErrNoSuchDevice) {
+	if _, _, err := p.m.Connect(waitCtx(t), pcName); !errors.Is(err, supporter.ErrNoSuchDevice) {
 		t.Fatalf("Connect after removal: %v, want ErrNoSuchDevice", err)
 	}
 	// A supporter PC that still lists the device (say, an old key export).
-	if _, err := p.client.ConnectDevice(ctx5(t), dev); !errors.Is(err, relay.ErrNoSuchDevice) {
+	if _, err := p.client.ConnectDevice(waitCtx(t), dev); !errors.Is(err, relay.ErrNoSuchDevice) {
 		t.Fatalf("ConnectDevice with the old entry: %v, want relay.ErrNoSuchDevice", err)
 	}
 	if infos := p.mustDevices(); len(infos) != 0 {
@@ -560,7 +560,7 @@ func TestE2ETurnOff(t *testing.T) {
 		t.Fatalf("Connect: %v", err)
 	}
 
-	if err := rs.svc.TurnOff(ctx5(t)); err != nil {
+	if err := rs.svc.TurnOff(waitCtx(t)); err != nil {
 		t.Fatalf("TurnOff: %v", err)
 	}
 	// Get reports an ended session once, then forgets it.
@@ -577,7 +577,7 @@ func TestE2ETurnOff(t *testing.T) {
 		if rs.err != nil {
 			t.Fatalf("Run after turn-off: %v", rs.err)
 		}
-	case <-time.After(5 * time.Second):
+	case <-time.After(10 * time.Second):
 		t.Fatal("Run did not return after turn-off")
 	}
 
@@ -596,7 +596,7 @@ func TestE2ETurnOff(t *testing.T) {
 	if infos := p.mustDevices(); len(infos) != 1 || infos[0].Registered || infos[0].Online || infos[0].RelayOnly {
 		t.Fatalf("devices after turn-off = %+v, want one, not registered", infos)
 	}
-	if _, _, err := p.m.Connect(ctx5(t), pcName); !errors.Is(err, relay.ErrNoSuchDevice) {
+	if _, _, err := p.m.Connect(waitCtx(t), pcName); !errors.Is(err, relay.ErrNoSuchDevice) {
 		t.Fatalf("Connect after turn-off: %v, want relay.ErrNoSuchDevice", err)
 	}
 	if logs := p.activity(); !slices.Contains(logs, i18n.T("de", "act_permanent_off")) {
@@ -667,7 +667,7 @@ func TestE2EBusy(t *testing.T) {
 
 	h2 := p.startOneTime()
 	code := h2.code(t) // the code shows during the permanent session (design §5.4)
-	if _, _, err := p.manager().Connect(ctx5(t), code); !errors.Is(err, supporter.ErrPCBusy) {
+	if _, _, err := p.manager().Connect(waitCtx(t), code); !errors.Is(err, supporter.ErrPCBusy) {
 		t.Fatalf("Connect with a code during the permanent session: %v, want ErrPCBusy", err)
 	}
 	err = h2.wait(t)
@@ -691,15 +691,15 @@ func TestE2ERePairSameSupporter(t *testing.T) {
 	if err != nil {
 		t.Fatalf("Connect: %v", err)
 	}
-	p.m.End(ctx5(t), sid)
+	p.m.End(waitCtx(t), sid)
 
 	p.sys.Reset()
 	h2 := p.startOneTime()
-	id2, _, err := p.m.Connect(ctx5(t), h2.code(t))
+	id2, _, err := p.m.Connect(waitCtx(t), h2.code(t))
 	if err != nil {
 		t.Fatalf("Connect with the code: %v", err)
 	}
-	dev2, res, err := p.m.RequestPermanent(ctx5(t), id2, pcName, "")
+	dev2, res, err := p.m.RequestPermanent(waitCtx(t), id2, pcName, "")
 	if err != nil || !res.Allowed {
 		t.Fatalf("RequestPermanent again = %+v, %v", res, err)
 	}

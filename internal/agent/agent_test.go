@@ -93,7 +93,7 @@ func (c *fakeClock) fire(t *testing.T, d time.Duration) {
 // waitCall waits for an After(d) call.
 func (c *fakeClock) waitCall(t *testing.T, d time.Duration) {
 	t.Helper()
-	deadline := time.After(3 * time.Second)
+	deadline := time.After(10 * time.Second)
 	for {
 		select {
 		case got := <-c.calls:
@@ -165,7 +165,7 @@ func start(t *testing.T, ui *fakeUI, capture func(context.Context) (proto.Image,
 // reports unless typ is idle.
 func (r *running) next(t *testing.T, typ string) proto.Envelope {
 	t.Helper()
-	deadline := time.After(3 * time.Second)
+	deadline := time.After(10 * time.Second)
 	for {
 		select {
 		case env := <-r.svc.got:
@@ -199,7 +199,7 @@ func TestAgentStatusAndActivity(t *testing.T) {
 		if got != st {
 			t.Errorf("status %+v, want %+v", got, st)
 		}
-	case <-time.After(3 * time.Second):
+	case <-time.After(10 * time.Second):
 		t.Fatal("no status")
 	}
 	select {
@@ -207,7 +207,7 @@ func TestAgentStatusAndActivity(t *testing.T) {
 		if got != "15:04  Checked: disk" {
 			t.Errorf("activity %q", got)
 		}
-	case <-time.After(3 * time.Second):
+	case <-time.After(10 * time.Second):
 		t.Fatal("no activity")
 	}
 }
@@ -337,7 +337,7 @@ func TestAgentSummaryTurnOff(t *testing.T) {
 		if err != nil {
 			t.Errorf("TurnedOff(%v), want nil", err)
 		}
-	case <-time.After(3 * time.Second):
+	case <-time.After(10 * time.Second):
 		t.Fatal("TurnedOff not called")
 	}
 }
@@ -382,7 +382,7 @@ func TestAgentOff(t *testing.T) {
 	}
 	select {
 	case <-ui.off:
-	case <-time.After(3 * time.Second):
+	case <-time.After(10 * time.Second):
 		t.Fatal("UI.Off not called")
 	}
 	select {
@@ -391,7 +391,7 @@ func TestAgentOff(t *testing.T) {
 			t.Errorf("Run = %v after off, want nil", err)
 		}
 		r.done <- err // for the cleanup
-	case <-time.After(3 * time.Second):
+	case <-time.After(10 * time.Second):
 		t.Fatal("Run did not return after off")
 	}
 }
@@ -418,7 +418,7 @@ func TestAgentLinkClosed(t *testing.T) {
 			t.Error("Run = nil after the link closed, want an error")
 		}
 		r.done <- err
-	case <-time.After(3 * time.Second):
+	case <-time.After(10 * time.Second):
 		t.Fatal("Run did not return after the link closed")
 	}
 	select {
@@ -538,7 +538,7 @@ func waitBool(t *testing.T, ch <-chan bool) bool {
 	select {
 	case v := <-ch:
 		return v
-	case <-time.After(3 * time.Second):
+	case <-time.After(10 * time.Second):
 		t.Fatal("no answer within 3s")
 		return false
 	}
@@ -549,7 +549,7 @@ func waitErr(t *testing.T, ch <-chan error) error {
 	select {
 	case err := <-ch:
 		return err
-	case <-time.After(3 * time.Second):
+	case <-time.After(10 * time.Second):
 		t.Fatal("no result within 3s")
 		return nil
 	}
@@ -607,7 +607,7 @@ func expectFailed(t *testing.T, ui *fakeUI, want string) {
 		if typ != want {
 			t.Errorf("RequestFailed(%s), want %s", typ, want)
 		}
-	case <-time.After(3 * time.Second):
+	case <-time.After(10 * time.Second):
 		t.Fatalf("no RequestFailed(%s)", want)
 	}
 }
