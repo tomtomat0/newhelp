@@ -403,25 +403,6 @@ func decodeUTF16(b []byte, be bool) (string, bool) {
 	return string(utf16.Decode(units)), true
 }
 
-// deviceLine is the text of one list_devices entry; relayDown says the
-// relay could not be asked, so the state is unknown.
-func deviceLine(i supporter.DeviceInfo, relayDown bool) string {
-	state := "online"
-	switch {
-	case i.RelayOnly:
-		return fmt.Sprintf("%s  relay only (no key on this PC; remove with supporter devices remove %s)  %s", i.Name, i.ID, i.ID)
-	case relayDown:
-		state = "state unknown"
-	case !i.Registered:
-		state = "not registered at the relay (set permanent access up again in a live session)"
-	case !i.Online && i.LastSeen.IsZero():
-		state = "offline"
-	case !i.Online:
-		state = "offline (last seen " + i.LastSeen.Local().Format("2006-01-02 15:04") + ")"
-	}
-	return fmt.Sprintf("%s  %s  %s", i.Name, state, i.ID)
-}
-
 // New returns the MCP server for m's sessions.
 func New(m *supporter.Manager) *mcp.Server {
 	s := mcp.NewServer(&mcp.Implementation{Name: "remotehelp", Version: "0.1.0"}, nil)
@@ -477,7 +458,7 @@ func New(m *supporter.Manager) *mcp.Server {
 		var lines []string
 		for _, i := range infos {
 			out.Devices = append(out.Devices, deviceOut{ID: i.ID, Name: i.Name, Online: i.Online, LastSeen: i.LastSeen, Registered: i.Registered, RelayOnly: i.RelayOnly})
-			lines = append(lines, deviceLine(i, err != nil))
+			lines = append(lines, i.Line(err != nil))
 		}
 		if len(lines) == 0 {
 			lines = append(lines, "No PCs with permanent access.")

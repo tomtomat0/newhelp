@@ -149,6 +149,26 @@ type DeviceInfo struct {
 	RelayOnly  bool
 }
 
+// Line is the one-line text of the PC in a list, for the CLI and the AI
+// agent alike: "<name>  <state>  <id>". relayDown says the relay could not
+// be asked, so the state is unknown.
+func (d DeviceInfo) Line(relayDown bool) string {
+	state := "online"
+	switch {
+	case d.RelayOnly:
+		return fmt.Sprintf("%s  relay only (no key on this PC; remove with supporter devices remove %s)  %s", d.Name, d.ID, d.ID)
+	case relayDown:
+		state = "state unknown"
+	case !d.Registered:
+		state = "not registered at the relay (set permanent access up again in a live session)"
+	case !d.Online && d.LastSeen.IsZero():
+		state = "offline"
+	case !d.Online:
+		state = "offline (last seen " + d.LastSeen.Local().Format("2006-01-02 15:04") + ")"
+	}
+	return fmt.Sprintf("%s  %s  %s", d.Name, state, d.ID)
+}
+
 // Devices returns the paired PCs in the device list with their state at the
 // relay, then the devices only the relay lists (RelayOnly). If the relay
 // can't be asked, it returns the device list without that state, and the

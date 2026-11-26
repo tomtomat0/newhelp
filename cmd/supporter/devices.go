@@ -25,24 +25,6 @@ type deviceAPI interface {
 	RemoveDevice(ctx context.Context, target string) error
 }
 
-// deviceLine is the line of one PC in the list.
-func deviceLine(i supporter.DeviceInfo, relayDown bool) string {
-	state := "online"
-	switch {
-	case i.RelayOnly:
-		return fmt.Sprintf("%s  relay only (no key on this PC; remove with supporter devices remove %s)  %s", i.Name, i.ID, i.ID)
-	case relayDown:
-		state = "state unknown"
-	case !i.Registered:
-		state = "not registered at the relay (set permanent access up again in a live session)"
-	case !i.Online && i.LastSeen.IsZero():
-		state = "offline"
-	case !i.Online:
-		state = "offline (last seen " + i.LastSeen.Local().Format("2006-01-02 15:04") + ")"
-	}
-	return fmt.Sprintf("%s  %s  %s", i.Name, state, i.ID)
-}
-
 // devicesList prints the PCs with permanent access. If the relay can't be
 // asked, the PCs are listed without their state and the error is returned.
 func devicesList(ctx context.Context, out io.Writer, m deviceAPI) error {
@@ -54,7 +36,7 @@ func devicesList(ctx context.Context, out io.Writer, m deviceAPI) error {
 		fmt.Fprintln(out, "No PCs with permanent access.")
 	}
 	for _, i := range infos {
-		fmt.Fprintln(out, deviceLine(i, err != nil))
+		fmt.Fprintln(out, i.Line(err != nil))
 	}
 	return err
 }
