@@ -10,23 +10,35 @@ import (
 	"golang.org/x/sys/windows"
 )
 
-// partArgs are the session part's arguments.
-const partArgs = "agent"
+// partArgs are the session part's arguments, before the pipe's name.
+const partArgs = "agent --pipe "
 
 // userLauncher starts exe's session part as the user of a session.
-type userLauncher struct{ exe string }
+type userLauncher struct {
+	exe   string
+	names func(sessionID uint32) (string, bool)
+}
 
-// UserLauncher returns the Launcher that starts `"exe" agent` in a session
-// as its logged-on user (not elevated: WTSQueryUserToken gives the
+// UserLauncher returns the Launcher that starts `"exe" agent --pipe NAME`,
+// NAME being the session's pipe from names (no name yet: Launch fails and
+// the service tries again), in a session as its logged-on user (not elevated: WTSQueryUserToken gives the
 // filtered token of an administrator) on the interactive desktop, with the
 // user's own environment, in exe's folder. exe is the installed helper.exe
 // in the program folder, which only administrators can change. It needs
 // SYSTEM.
-func UserLauncher(exe string) Launcher { return userLauncher{exe} }
+func UserLauncher(exe string, names func(sessionID uint32) (string, bool)) Launcher {
+	return userLauncher{exe, names}
+}
 
-func partCommandLine(exe string) string { return `"` + exe + `" ` + partArgs }
+// partCommandLine is the part's command line. A pipe name has no spaces or
+// quotes (ValidPipeName), so it needs no quoting.
+func partCommandLine(exe, pipe string) string { return `"` + exe + `" ` + partArgs + pipe }
 
 func (l userLauncher) Launch(sessionID uint32) (Proc, error) {
+	pipe, ok := l.names(sessionID)
+	if !ok || !ValidPipeName(sessionID, pipe) {
+		return nil, fmt.Errorf("service: no pipe for session %d yet", sessionID)
+	}
 	var user windows.Token
 	if err := windows.WTSQueryUserToken(sessionID, &user); err != nil {
 		return nil, fmt.Errorf("service: user token of session %d: %w", sessionID, err)
@@ -47,7 +59,7 @@ func (l userLauncher) Launch(sessionID uint32) (Proc, error) {
 	if err != nil {
 		return nil, err
 	}
-	cmd, err := windows.UTF16PtrFromString(partCommandLine(l.exe))
+	cmd, err := windows.UTF16PtrFromString(partCommandLine(l.exe, pipe))
 	if err != nil {
 		return nil, err
 	}

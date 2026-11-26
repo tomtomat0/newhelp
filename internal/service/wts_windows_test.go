@@ -94,7 +94,8 @@ func TestLauncherNeedsSystem(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	p, err := UserLauncher(exe).Launch(ownSession(t))
+	named := func(id uint32) (string, bool) { n, err := NewPipeName(id); return n, err == nil }
+	p, err := UserLauncher(exe, named).Launch(ownSession(t))
 	if err == nil {
 		p.Kill()
 		t.Fatal("Launch worked without SYSTEM")
@@ -105,8 +106,16 @@ func TestLauncherNeedsSystem(t *testing.T) {
 }
 
 func TestPartCommandLine(t *testing.T) {
-	if got := partCommandLine(`C:\Program Files\RemoteHelp\helper.exe`); got != `"C:\Program Files\RemoteHelp\helper.exe" agent` {
+	const pipe = `\\.\pipe\RemoteHelp.1.0123456789abcdef0123456789abcdef`
+	if got := partCommandLine(`C:\Program Files\RemoteHelp\helper.exe`, pipe); got != `"C:\Program Files\RemoteHelp\helper.exe" agent --pipe `+pipe {
 		t.Errorf("command line %q", got)
+	}
+	// No pipe name for the session yet: Launch fails before doing anything.
+	if _, err := UserLauncher(`C:\x.exe`, func(uint32) (string, bool) { return "", false }).Launch(1); err == nil {
+		t.Error("Launch without a pipe name worked")
+	}
+	if _, err := UserLauncher(`C:\x.exe`, func(uint32) (string, bool) { return `\\.\pipe\RemoteHelp.1`, true }).Launch(1); err == nil {
+		t.Error("Launch with an old-style pipe name worked")
 	}
 }
 

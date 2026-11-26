@@ -7,7 +7,6 @@ import (
 	"os"
 	"path/filepath"
 	"runtime"
-	"strconv"
 	"strings"
 	"sync"
 	"time"
@@ -20,17 +19,19 @@ import (
 )
 
 // The named pipe between the service and the session part (plan Decision
-// 8): one per session, `\\.\pipe\RemoteHelp.<session ID>`, byte mode,
-// frames of link.MaxFrame at most (transport.FromStream). The handles are
-// overlapped and wrapped with os.NewFile, so they go through the Go
-// runtime's poller: closing a connection ends a read or write waiting on
-// it.
+// 8): one per session, under a name nobody can guess that the service makes
+// up each time it serves the session (`\.\pipe\RemoteHelp.<session
+// ID>.<32 random hex>`, see pipename_windows.go), byte mode, frames of
+// link.MaxFrame at most (transport.FromStream). The handles are overlapped
+// and wrapped with os.NewFile, so they go through the Go runtime's poller:
+// closing a connection ends a read or write waiting on it.
 //
 // The service accepts a client only if the client process is in the
 // session and runs the installed helper.exe (checkClient); the part accepts
 // the server only if it is the RemoteHelp service's process (DialPipe).
-// Someone else holding the name first is denial of service only: the
-// service tries again every 30 s, and parts refuse that server.
+// The first instance is made with FILE_FLAG_FIRST_PIPE_INSTANCE, so the
+// service never joins a pipe someone else made; if that fails, a session
+// pipe gets a new name (after 30 s). Only SYSTEM may add instances.
 
 // ErrWrongServer is DialPipe's error when the pipe's server is not the
 // process it should be (someone else holds the name).
@@ -50,11 +51,6 @@ const (
 	// there or all its instances are busy.
 	dialRetry = 100 * time.Millisecond
 )
-
-// PipeName is the pipe of session sessionID.
-func PipeName(sessionID uint32) string {
-	return `\\.\pipe\RemoteHelp.` + strconv.FormatUint(uint64(sessionID), 10)
-}
 
 // PipeSDDL is the pipe's access: full control for SYSTEM, read and write
 // for the session's user (FILE_GENERIC_READ|FILE_GENERIC_WRITE without
@@ -78,6 +74,28 @@ type pipeOpts struct {
 	logf      func(format string, args ...any)
 }
 
+// pipeNamer names the pipe servePipes serves: first is the name to start
+// with; taken is called when the first instance of name can't be made
+// (someone holds it, or it failed) and returns the name to try next, after
+// the retry wait; ready is called once the first instance of name is made
+// (clients may be told the name now) and gone when name is no longer served.
+type pipeNamer struct {
+	first func() (string, error)
+	taken func(name string) (string, error)
+	ready func(name string)
+	gone  func(name string)
+}
+
+// fixedPipe is the pipeNamer of the one name name, tried again when taken.
+func fixedPipe(name string) pipeNamer {
+	return pipeNamer{
+		first: func() (string, error) { return name, nil },
+		taken: func(string) (string, error) { return name, nil },
+		ready: func(string) {},
+		gone:  func(string) {},
+	}
+}
+
 // ServePipes serves the pipe name (made with the access sddl) until ctx
 // ends: there is always one instance listening, and each client that
 // passes check is handed to serve on a goroutine of its own. serve owns the
@@ -87,10 +105,17 @@ type pipeOpts struct {
 // the name is taken, ServePipes tries again every 30 s. It returns ctx's
 // error, or at once an error for a bad sddl.
 func ServePipes(ctx context.Context, name, sddl string, check ClientCheck, serve func(transport.MsgConn)) error {
-	return servePipes(ctx, name, sddl, check, serve, pipeOpts{retry: pipeRetry, closeWait: partGrace})
+	return servePipes(ctx, fixedPipe(name), sddl, check, serve, pipeOpts{retry: pipeRetry, closeWait: partGrace})
 }
 
-func servePipes(ctx context.Context, name, sddl string, check ClientCheck, serve func(transport.MsgConn), o pipeOpts) error {
+// ServeSessionPipe serves session sessionID's pipe as ServePipes does, under
+// a name from names (made up, not guessable, published once its first
+// instance is made, and made up anew if that fails).
+func ServeSessionPipe(ctx context.Context, names *PipeTable, sessionID uint32, sddl string, check ClientCheck, serve func(transport.MsgConn)) error {
+	return servePipes(ctx, names.namer(sessionID), sddl, check, serve, pipeOpts{retry: pipeRetry, closeWait: partGrace})
+}
+
+func servePipes(ctx context.Context, n pipeNamer, sddl string, check ClientCheck, serve func(transport.MsgConn), o pipeOpts) error {
 	sd, err := windows.SecurityDescriptorFromString(sddl)
 	if err != nil {
 		return fmt.Errorf("service: pipe access %q: %w", sddl, err)
@@ -99,6 +124,11 @@ func servePipes(ctx context.Context, name, sddl string, check ClientCheck, serve
 	if logf == nil {
 		logf = func(string, ...any) {}
 	}
+	name, err := n.first()
+	if err != nil {
+		return fmt.Errorf("service: pipe name: %w", err)
+	}
+	defer func() { n.gone(name) }()
 
 	var (
 		mu    sync.Mutex
@@ -143,12 +173,22 @@ func servePipes(ctx context.Context, name, sddl string, check ClientCheck, serve
 					return ctx.Err()
 				case <-time.After(o.retry):
 				}
+				if first {
+					// Never join an instance someone else made: (with a
+					// session namer) a new name.
+					if nn, err := n.taken(name); err == nil {
+						name = nn
+					}
+				}
 				continue
 			}
 			mu.Lock()
 			owned++
 			mu.Unlock()
 			next = h
+			if first {
+				n.ready(name)
+			}
 		}
 		h := next
 		next = 0

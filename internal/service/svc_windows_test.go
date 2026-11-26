@@ -362,3 +362,58 @@ func TestHandlerReconcile(t *testing.T) {
 	g.want(g.pipes, "stop 7")
 	g.stop(svc.Stop)
 }
+
+// TestHandlerPipeNames: with a PipeTable, every pipe server gets a new name
+// before it starts (so the launcher has it at once, also for a logon), a
+// new user in the same session a new one, and the names are withdrawn as
+// the service starts and stops.
+func TestHandlerPipeNames(t *testing.T) {
+	g := newHRig(t)
+	d := newMemDir()
+	g.h.table = NewPipeTable(d)
+	names := make(chan string, 8)
+	g.h.pipes = func(ctx context.Context, id uint32, sid string) {
+		n, ok := g.h.table.Name(id)
+		if !ok {
+			n = "none"
+		}
+		names <- n
+		<-ctx.Done()
+	}
+	next := func() string {
+		t.Helper()
+		select {
+		case n := <-names:
+			return n
+		case <-time.After(5 * time.Second):
+			t.Fatal("no pipe server started")
+		}
+		return ""
+	}
+	d.Publish(9, "stale") // left by a service that crashed
+	g.sess.logon(1, "S-1-5-21-1")
+	g.start()
+	n1 := next()
+	if !ValidPipeName(1, n1) {
+		t.Fatalf("name at start %q", n1)
+	}
+	if _, err := d.Lookup(9); !errors.Is(err, ErrNoPipe) || d.clearCount() != 1 {
+		t.Fatal("the stale name was not cleared at start")
+	}
+	// Another user in session 1 (a logoff the shell missed): a new name.
+	g.sess.logon(1, "S-1-5-21-2")
+	g.change(windows.WTS_SESSION_LOGON, 1)
+	g.want(g.events, "logoff 1")
+	n2 := next()
+	g.want(g.events, "logon 1")
+	if !ValidPipeName(1, n2) || n2 == n1 {
+		t.Fatalf("name for the new user %q (was %q)", n2, n1)
+	}
+	if got, _ := g.h.table.Name(1); got != n2 {
+		t.Fatalf("launcher's name %q, want %q", got, n2)
+	}
+	g.stop(svc.Stop)
+	if _, ok := g.h.table.Name(1); ok || d.clearCount() != 2 {
+		t.Fatalf("names not cleared at stop (clears %d)", d.clearCount())
+	}
+}

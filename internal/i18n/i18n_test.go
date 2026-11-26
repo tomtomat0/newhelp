@@ -161,3 +161,29 @@ func TestTf(t *testing.T) {
 		t.Errorf("Tf without args = %q", got)
 	}
 }
+
+// TestServiceFailedStrings: the session part's fallback texts, for when it
+// cannot reach the service although it is installed (wording for owner
+// sign-off).
+func TestServiceFailedStrings(t *testing.T) {
+	for _, k := range []string{"tray_service_failed", "menu_details", "service_failed_info", "turn_off_unreachable",
+		"conn_wrong_server", "conn_no_pipe", "conn_failed"} {
+		for _, lang := range []string{"en", "de"} {
+			if got := T(lang, k); got == "" || got == k {
+				t.Errorf("%s %s missing", lang, k)
+			}
+		}
+	}
+	// The tray tooltip has room for 127 characters.
+	for _, lang := range []string{"en", "de"} {
+		if n := len([]rune(T(lang, "tray_service_failed"))); n > 127 {
+			t.Errorf("%s tray_service_failed is %d characters", lang, n)
+		}
+	}
+	if got := T("en", "tray_service_failed"); got != "RemoteHelp: permanent access may be on; the connection to the service failed." {
+		t.Errorf("en tray_service_failed = %q", got)
+	}
+	if got := T("de", "tray_service_failed"); got != "RemoteHelp: Der dauerhafte Zugang ist vielleicht an; die Verbindung zum Dienst ist fehlgeschlagen." {
+		t.Errorf("de tray_service_failed = %q", got)
+	}
+}

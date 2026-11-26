@@ -72,6 +72,12 @@ type pserver struct {
 
 func startPipes(t *testing.T, name, sddl string, check ClientCheck, retry time.Duration) *pserver {
 	t.Helper()
+	return startNamedPipes(t, fixedPipe(name), sddl, check, retry)
+}
+
+// startNamedPipes is startPipes with names from n.
+func startNamedPipes(t *testing.T, n pipeNamer, sddl string, check ClientCheck, retry time.Duration) *pserver {
+	t.Helper()
 	ctx, cancel := context.WithCancel(context.Background())
 	p := &pserver{conns: make(chan transport.MsgConn, 16), logs: make(chan string, 64), cancel: cancel, done: make(chan error, 1)}
 	opts := pipeOpts{retry: retry, closeWait: 200 * time.Millisecond, logf: func(f string, a ...any) {
@@ -81,7 +87,7 @@ func startPipes(t *testing.T, name, sddl string, check ClientCheck, retry time.D
 		}
 	}}
 	go func() {
-		p.err = servePipes(ctx, name, sddl, check, func(c transport.MsgConn) { p.conns <- c }, opts)
+		p.err = servePipes(ctx, n, sddl, check, func(c transport.MsgConn) { p.conns <- c }, opts)
 		close(p.done)
 	}()
 	t.Cleanup(func() { p.stop(t) })
@@ -147,10 +153,7 @@ func exchange(t *testing.T, a, b transport.MsgConn, msg string) {
 	}
 }
 
-func TestPipeNameAndSDDL(t *testing.T) {
-	if got := PipeName(3); got != `\\.\pipe\RemoteHelp.3` {
-		t.Errorf("PipeName = %q", got)
-	}
+func TestPipeSDDL(t *testing.T) {
 	if got := PipeSDDL("S-1-5-21-1"); got != "D:P(A;;GA;;;SY)(A;;0x12019b;;;S-1-5-21-1)" {
 		t.Errorf("PipeSDDL = %q", got)
 	}

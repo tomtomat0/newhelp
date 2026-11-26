@@ -593,7 +593,11 @@ supporter, the one-time helper and the service core together, but with
 fakes for everything Windows does: they can't cover the service control
 manager, WTS sessions, starting the session part with CreateProcessAsUser,
 Program Files, HKLM (Apps & features), the Start menu, UAC, DPAPI on a real
-install, or the named pipes between the service and each user's session.
+install, or the named pipes between the service and each user's session
+(random names, published in `HKLM\SOFTWARE\RemoteHelp\Pipes`: the tests use
+a key in HKCU). Nothing in the steps below changes because of the random
+names; `reg query HKLM\SOFTWARE\RemoteHelp\Pipes` shows one value per
+logged-on session while the service runs.
 The owner runs this on real hardware.
 
 Setup: PC A (supporter, runs the relay) as in the M2 smoke test, steps 1
@@ -773,6 +777,22 @@ Record the results in the PR description.
   administrator rights; while it is on, every logged-in session has the
   tray icon, a connected session shows the banner, and sessions the client
   may have missed get a summary at the next login.
+- The service talks to each session's tray part over a named pipe whose
+  name it makes up each time it serves the session
+  (`\\.\pipe\RemoteHelp.<session ID>.<32 random hex digits>`), so another
+  user can't take the name before the session exists. The service makes
+  the pipe's first instance (never joining one someone else made; if that
+  fails it makes up a new name), passes the name to the tray part on its
+  command line (`helper.exe agent --pipe NAME`) and publishes it for the
+  Start menu turn-off in `HKLM\SOFTWARE\RemoteHelp\Pipes` (a value per
+  session; only SYSTEM and Administrators can change the key, Users can
+  read it; removed when the service stops). The part still accepts the
+  server only if it is the RemoteHelp service's process. If it can't reach
+  the service although the service is installed, it still shows a tray
+  icon, "RemoteHelp: permanent access may be on; the connection to the
+  service failed.", whose menu explains what that means and offers turning
+  off; it keeps trying and becomes the normal icon once the service
+  answers. The turn-off then says what failed instead of "not responding".
 - Updates: the PC installs only a `helper.exe` whose manifest is signed by
   the release key built into it (Ed25519; the signature is checked before
   anything in the manifest is used), whose version is strictly newer than

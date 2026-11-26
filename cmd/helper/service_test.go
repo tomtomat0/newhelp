@@ -8,6 +8,7 @@ import (
 
 	"github.com/tomtomat0/newhelp/internal/device"
 	"github.com/tomtomat0/newhelp/internal/i18n"
+	"github.com/tomtomat0/newhelp/internal/service"
 )
 
 func TestServiceLang(t *testing.T) {
@@ -35,7 +36,7 @@ func TestServiceDeps(t *testing.T) {
 	store := device.NewFileStore()
 	var lines []string
 	var diag []string
-	d := serviceDeps(store, func(l string) { lines = append(lines, l) }, func(f string, a ...any) { diag = append(diag, f) })
+	d := serviceDeps(store, service.NewPipeTable(nil), func(l string) { lines = append(lines, l) }, func(f string, a ...any) { diag = append(diag, f) })
 	if d.Store != store || d.Summaries != store {
 		t.Error("Store and Summaries must be the same FileStore")
 	}

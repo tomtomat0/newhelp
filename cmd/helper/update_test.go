@@ -10,6 +10,7 @@ import (
 
 	"github.com/tomtomat0/newhelp/internal/device"
 	"github.com/tomtomat0/newhelp/internal/install/installtest"
+	"github.com/tomtomat0/newhelp/internal/service"
 	"github.com/tomtomat0/newhelp/internal/version"
 )
 
@@ -49,7 +50,7 @@ func TestServiceDepsNoKeyNoUpdater(t *testing.T) {
 	if releaseKey != "" {
 		t.Skip("built with a release key")
 	}
-	d := serviceDeps(device.NewFileStore(), func(string) {}, func(string, ...any) {})
+	d := serviceDeps(device.NewFileStore(), service.NewPipeTable(nil), func(string) {}, func(string, ...any) {})
 	if d.Updater != nil || d.OnRelayReady != nil {
 		t.Fatal("updater without a release key")
 	}

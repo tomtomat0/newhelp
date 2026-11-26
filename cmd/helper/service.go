@@ -42,8 +42,9 @@ func runService() int {
 	}
 	store := device.NewFileStore()
 	alog := helper.NewActivityLog(device.DataDir(), serviceLang(store.Load))
-	d := serviceDeps(store, alog.Add, logf)
-	if err := service.RunService(d, func() { alog.Close(logCloseWait) }); err != nil {
+	pipes := service.NewPipeTable(service.PipeRegistry())
+	d := serviceDeps(store, pipes, alog.Add, logf)
+	if err := service.RunService(d, pipes, func() { alog.Close(logCloseWait) }); err != nil {
 		logf("the service could not run: %v", err)
 		return 1
 	}
@@ -60,8 +61,9 @@ func serviceLang(load func() (device.State, error)) string {
 }
 
 // serviceDeps are the service's collaborators: store keeps device.json and
-// summaries.json, log is the activity log's Add, logf the diagnostic log.
-func serviceDeps(store *device.FileStore, log func(string), logf func(string, ...any)) service.Deps {
+// summaries.json, pipes names the session pipes (for the parts' command
+// lines), log is the activity log's Add, logf the diagnostic log.
+func serviceDeps(store *device.FileStore, pipes *service.PipeTable, log func(string), logf func(string, ...any)) service.Deps {
 	sys := install.Windows()
 	exec := helper.NewPowerShellExecutor(maxOutput)
 	lock := device.NewFileLock(device.DataDir(), "")
@@ -71,7 +73,7 @@ func serviceDeps(store *device.FileStore, log func(string), logf func(string, ..
 		Summaries:  store,
 		NewRelay:   service.NewRelay,
 		Sessions:   service.WTSSessions(),
-		Launcher:   service.UserLauncher(install.ExePath(sys)),
+		Launcher:   service.UserLauncher(install.ExePath(sys), pipes.Name),
 		Exec:       exec,
 		Classify:   helper.NewPowerShellClassifier(),
 		SystemInfo: helper.NewSystemInfo(exec),

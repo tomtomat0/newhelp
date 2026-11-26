@@ -28,23 +28,31 @@ const (
 	partDial = 30 * time.Second
 	// turnOffDial is how long `agent --turn-off` waits for the pipe.
 	turnOffDial = 5 * time.Second
+	// fallbackRetry is how often a part showing the fallback tray tries
+	// the service again; fallbackDial is how long each try waits.
+	fallbackRetry = 10 * time.Second
+	fallbackDial  = 2 * time.Second
 )
 
 // turnOffQuestionFlags: Yes/No with No the default.
 const turnOffQuestionFlags = winui.MBYesNo | winui.MBDefButton2 | winui.MBIconWarning | winui.MBSetForeground | winui.MBTopMost
 
-// runAgent is the `agent [--turn-off] [--lang de|en]` role, in the user's
-// session, in the Windows display language unless --lang says otherwise.
-// Plain `agent` is the session part the service starts in every session
-// while permanent access is on (tray, banner, questions, summary); it ends
-// when the service closes the pipe (it stops, or permanent access is
-// turned off), so an uninstall can delete the program. `agent --turn-off`
-// is the Start menu entry: it asks, then turns permanent access off through
-// the service, without administrator rights.
+// runAgent is the `agent [--pipe NAME] [--turn-off] [--lang de|en]` role,
+// in the user's session, in the Windows display language unless --lang
+// says otherwise. Plain `agent` is the session part the service starts in
+// every session while permanent access is on (tray, banner, questions,
+// summary), with its session's pipe name in --pipe; it ends when the
+// service closes the pipe (it stops, or permanent access is turned off), so
+// an uninstall can delete the program. `agent --turn-off` is the Start menu
+// entry: it asks, then turns permanent access off through the service,
+// without administrator rights; it finds the session's pipe in the
+// directory the service publishes (service.PipeRegistry).
 func runAgent(args []string) int {
 	var turnOff bool
+	var pipe string
 	lang, ok := subFlags("agent", args, func(fs *flag.FlagSet) {
 		fs.BoolVar(&turnOff, "turn-off", false, "turn permanent access off")
+		fs.StringVar(&pipe, "pipe", "", "the session's pipe (set by the service)")
 	})
 	if !ok {
 		return 2
@@ -56,36 +64,73 @@ func runAgent(args []string) int {
 		}
 		return 1
 	}
+	dir := service.PipeRegistry()
 	if turnOff {
-		return turnOffFlow(lang, turnOffDeps{
-			servicePID: service.ServicePID,
-			dial: func(ctx context.Context) (transport.MsgConn, error) {
-				return service.DialPipe(ctx, service.PipeName(sid), service.ServicePID)
-			},
-			turnOff: agent.TurnOff,
-			ask: func(text string) bool {
-				return winui.MessageBox(nil, title, text, turnOffQuestionFlags) == winui.IDYes
-			},
-			tell: func(text string, flags uint32) {
-				winui.MessageBox(nil, title, text, flags|winui.MBSetForeground)
-			},
-		})
+		return turnOffFlow(lang, turnOffDepsFor(sid, dir))
 	}
-	return runPart(lang, sid)
+	if !service.ValidPipeName(sid, pipe) {
+		pipe = "" // look it up
+	}
+	return runPart(lang, sid, pipe, dir)
 }
 
-// runPart is the session part of session sid.
-func runPart(lang string, sid uint32) int {
-	ctx, cancel := context.WithTimeout(context.Background(), partDial)
-	c, err := service.DialPipe(ctx, service.PipeName(sid), service.ServicePID)
-	cancel()
-	if err != nil {
+// dialService connects to the pipe name if its server is the RemoteHelp
+// service.
+func dialService(ctx context.Context, name string) (transport.MsgConn, error) {
+	return service.DialPipe(ctx, name, service.ServicePID)
+}
+
+// turnOffDepsFor are the real turnOffFlow collaborators in session sid.
+func turnOffDepsFor(sid uint32, dir service.PipeDirectory) turnOffDeps {
+	return turnOffDeps{
+		servicePID: service.ServicePID,
+		lookup:     func() (string, error) { return dir.Lookup(sid) },
+		dial:       dialService,
+		turnOff:    agent.TurnOff,
+		ask: func(text string) bool {
+			return winui.MessageBox(nil, title, text, turnOffQuestionFlags) == winui.IDYes
+		},
+		tell: func(text string, flags uint32) {
+			winui.MessageBox(nil, title, text, flags|winui.MBSetForeground)
+		},
+	}
+}
+
+// runPart is the session part of session sid; pipe is its pipe's name from
+// the command line ("": look it up in dir).
+func runPart(lang string, sid uint32, pipe string, dir service.PipeDirectory) int {
+	// The tray windows belong to this thread; their Loops must run on it.
+	runtime.LockOSThread()
+	c := connectPart(lang, partDeps{
+		pipe:       pipe,
+		lookup:     func() (string, error) { return dir.Lookup(sid) },
+		dial:       dialService,
+		servicePID: service.ServicePID,
+		fallback: func(reason string, stop <-chan struct{}) error {
+			f, err := agent.NewFallbackUI(lang, reason, func() {
+				runtime.LockOSThread()
+				defer runtime.UnlockOSThread()
+				turnOffFlow(lang, turnOffDepsFor(sid, dir))
+			})
+			if err != nil {
+				return err
+			}
+			go func() {
+				<-stop
+				f.Close()
+			}()
+			f.Loop()
+			return nil
+		},
+		firstWait: partDial,
+		retry:     fallbackRetry,
+		retryWait: fallbackDial,
+	})
+	if c == nil {
 		return 1 // the service starts the part again
 	}
 	defer c.Close()
 
-	// The tray window belongs to this thread; Loop must run on it.
-	runtime.LockOSThread()
 	l := agent.NewLink(c)
 	ui, err := agent.NewPartUI(lang, l)
 	if err != nil {
@@ -107,10 +152,97 @@ func runPart(lang string, sid uint32) int {
 	return 0
 }
 
+// partDeps are connectPart's collaborators.
+type partDeps struct {
+	pipe       string                 // the name from the command line ("": look it up)
+	lookup     func() (string, error) // the published name of the session's pipe
+	dial       func(ctx context.Context, name string) (transport.MsgConn, error)
+	servicePID func() (uint32, error)
+	// fallback shows the fallback tray, saying reason, until stop is
+	// closed; an error means it could not be shown.
+	fallback func(reason string, stop <-chan struct{}) error
+
+	firstWait        time.Duration // the first try waits this long for the pipe
+	retry, retryWait time.Duration // then, with the fallback: every retry, waiting retryWait
+}
+
+// connectPart connects the session part to the RemoteHelp service: the
+// pipe named on the command line (else the published one), waiting up to
+// firstWait. If that fails while the service is not installed, there is
+// nothing to show: nil. If it is installed, permanent access may be on, so
+// the client must still see it: the fallback tray says so (with what
+// failed) while connectPart tries the published name (a restarted pipe has
+// a new one) every retry, until a verified service answers (that
+// connection is returned and the part runs as usual) or the service is
+// gone (nil).
+func connectPart(lang string, d partDeps) transport.MsgConn {
+	try := func(name string, wait time.Duration) (transport.MsgConn, error) {
+		if name == "" {
+			n, err := d.lookup()
+			if err != nil {
+				return nil, err
+			}
+			name = n
+		}
+		ctx, cancel := context.WithTimeout(context.Background(), wait)
+		defer cancel()
+		return d.dial(ctx, name)
+	}
+	c, err := try(d.pipe, d.firstWait)
+	if err == nil {
+		return c
+	}
+	if _, perr := d.servicePID(); errors.Is(perr, service.ErrNoService) {
+		return nil
+	}
+	stop, quit, done := make(chan struct{}), make(chan struct{}), make(chan struct{})
+	var got transport.MsgConn
+	go func() {
+		defer close(done)
+		defer close(stop)
+		for {
+			select {
+			case <-quit:
+				return
+			case <-time.After(d.retry):
+			}
+			if _, perr := d.servicePID(); errors.Is(perr, service.ErrNoService) {
+				return
+			}
+			if c, err := try("", d.retryWait); err == nil {
+				got = c
+				return
+			}
+		}
+	}()
+	if ferr := d.fallback(connReason(lang, err), stop); ferr != nil {
+		close(quit)
+		<-done
+		if got != nil {
+			got.Close()
+		}
+		return nil
+	}
+	<-done
+	return got
+}
+
+// connReason says in lang why the service could not be reached.
+func connReason(lang string, err error) string {
+	switch {
+	case errors.Is(err, service.ErrWrongServer):
+		return i18n.T(lang, "conn_wrong_server")
+	case errors.Is(err, service.ErrNoPipe), errors.Is(err, context.DeadlineExceeded):
+		return i18n.T(lang, "conn_no_pipe")
+	}
+	return i18n.T(lang, "conn_failed")
+}
+
 // turnOffDeps are turnOffFlow's collaborators.
 type turnOffDeps struct {
 	servicePID func() (uint32, error)
-	dial       func(ctx context.Context) (transport.MsgConn, error)
+	lookup     func() (string, error) // the session's published pipe
+	dial       func(ctx context.Context, name string) (transport.MsgConn, error)
 	turnOff    func(ctx context.Context, c transport.MsgConn, confirm func(supporter string) bool) (string, bool, error)
 	ask        func(text string) bool          // a Yes/No question, No the default
 	tell       func(text string, flags uint32) // a message
@@ -118,12 +250,18 @@ type turnOffDeps struct {
 
 // turnOffFlow is `agent --turn-off`: no RemoteHelp service means permanent
 // access is not on, and there is nothing to do; otherwise it connects to
-// the service over this session's pipe, asks turn_off_q with the
-// supporter's name, and turns permanent access off. Everything that fails
-// is told in plain words.
+// the service over this session's pipe (its published name), asks
+// turn_off_q with the supporter's name, and turns permanent access off.
+// Everything that fails is told in plain words; a service that is running
+// but can't be reached (no pipe published, or another program answers)
+// names the problem instead of "not responding".
 func turnOffFlow(lang string, d turnOffDeps) int {
 	failed := func(key string) int {
 		d.tell(i18n.T(lang, key), winui.MBIconError)
+		return 1
+	}
+	unreachable := func(err error) int {
+		d.tell(i18n.Tf(lang, "turn_off_unreachable", connReason(lang, err)), winui.MBIconError)
 		return 1
 	}
 	if _, err := d.servicePID(); err != nil {
@@ -134,11 +272,15 @@ func turnOffFlow(lang string, d turnOffDeps) int {
 		// Installed but not running: it starts again, so it is not off.
 		return failed("turn_off_failed")
 	}
+	name, err := d.lookup()
+	if err != nil {
+		return unreachable(err)
+	}
 	ctx, cancel := context.WithTimeout(context.Background(), turnOffDial)
-	c, err := d.dial(ctx)
+	c, err := d.dial(ctx, name)
 	cancel()
 	if err != nil {
-		return failed("turn_off_failed")
+		return unreachable(err)
 	}
 	_, done, err := d.turnOff(context.Background(), c, func(supporter string) bool {
 		name := agent.DisplayName(lang, supporter)

@@ -26,18 +26,21 @@ const (
 
 // RunService runs the service under the service control manager (the
 // `service` role): New(d).Run with a pipe per interactive session, served
-// with ServePart for the installed helper.exe's parts. If Run finds no
-// pairing (ErrNotPaired), the service removes itself (d.Remove); after a
-// turn-off Run has done that already. stopping, if not nil, is called once
+// with ServePart for the installed helper.exe's parts under the names in
+// names (made up per session and served pipe, published through its
+// directory, given to the parts by d.Launcher). If Run finds no pairing
+// (ErrNotPaired), the service removes itself (d.Remove); after a turn-off
+// Run has done that already. stopping, if not nil, is called once
 // everything has ended, before the service reports it has stopped (to let
 // the activity log write its last lines).
-func RunService(d Deps, stopping func()) error {
+func RunService(d Deps, names *PipeTable, stopping func()) error {
 	s := New(d)
 	exe := install.ExePath(install.Windows())
 	logf := d.Logf
 	if logf == nil {
 		logf = func(string, ...any) {}
 	}
+	names.logf = logf
 	h := &handler{
 		run:      s.Run,
 		event:    s.SessionEvent,
@@ -45,8 +48,9 @@ func RunService(d Deps, stopping func()) error {
 		sessions: d.Sessions,
 		closing:  stopping,
 		logf:     logf,
+		table:    names,
 		pipes: func(ctx context.Context, id uint32, sid string) {
-			err := servePipes(ctx, PipeName(id), PipeSDDL(sid), ClientCheck{Session: id, Image: exe},
+			err := servePipes(ctx, names.namer(id), PipeSDDL(sid), ClientCheck{Session: id, Image: exe},
 				func(c transport.MsgConn) { s.ServePart(ctx, id, c) },
 				pipeOpts{retry: pipeRetry, closeWait: partGrace, logf: logf})
 			if err != nil && ctx.Err() == nil {
@@ -80,6 +84,10 @@ type handler struct {
 	event    func(EventKind, uint32)
 	remove   func() error
 	sessions Sessions
+	// table, if not nil, holds the session pipes' names: a new name is
+	// made up for each pipe server before it starts (so the launcher has it
+	// at once), and every name is withdrawn as the service starts and stops.
+	table *PipeTable
 	// pipes serves session id's pipe for the user sid until ctx ends.
 	pipes   func(ctx context.Context, id uint32, sid string)
 	closing func()
@@ -105,6 +113,9 @@ func (h *handler) Execute(args []string, r <-chan svc.ChangeRequest, s chan<- sv
 	}
 	h.served = map[uint32]*servedPipe{}
 	h.last = map[uint32]*servedPipe{}
+	if h.table != nil {
+		h.table.clear() // names left by a service that did not stop cleanly
+	}
 	pipesCtx, stopPipes := context.WithCancel(context.Background())
 	defer stopPipes()
 	runCtx, stopRun := context.WithCancel(context.Background())
@@ -170,6 +181,9 @@ loop:
 	}
 	stopPipes()
 	h.wg.Wait()
+	if h.table != nil {
+		h.table.clear()
+	}
 	if h.closing != nil {
 		h.closing()
 	}
@@ -237,6 +251,11 @@ func (h *handler) startSession(ctx context.Context, id uint32, notify bool) {
 // startPipes starts the session's pipe server, once its last one (which
 // may still hold the name) has ended.
 func (h *handler) startPipes(ctx context.Context, id uint32, sid string) {
+	if h.table != nil {
+		if _, err := h.table.fresh(id); err != nil {
+			h.logf("session %d: pipe name: %v", id, err) // the server makes one up later
+		}
+	}
 	pctx, cancel := context.WithCancel(ctx)
 	sp := &servedPipe{sid: sid, cancel: cancel, done: make(chan struct{})}
 	prev := h.last[id]
