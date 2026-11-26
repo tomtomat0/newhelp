@@ -132,9 +132,26 @@ type fakeApprover struct {
 	approErr error
 	// onChoose and onApprove, if set, run when the human is asked.
 	onChoose, onApprove func()
+	// confirm and confirmErr answer ConfirmPermanent.
+	confirm    bool
+	confirmErr error
 
 	mu    sync.Mutex
 	calls []Approval
+	perms []PermanentRequest
+}
+
+func (a *fakeApprover) ConfirmPermanent(_ context.Context, r PermanentRequest) (bool, error) {
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	a.perms = append(a.perms, r)
+	return a.confirm, a.confirmErr
+}
+
+func (a *fakeApprover) Perms() []PermanentRequest {
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	return append([]PermanentRequest(nil), a.perms...)
 }
 
 func (a *fakeApprover) ChooseMode(context.Context) (proto.Mode, error) {
@@ -1323,6 +1340,12 @@ func (a *waitApprover) ChooseMode(context.Context) (proto.Mode, error) {
 }
 
 func (a *waitApprover) Approve(ctx context.Context, _ Approval) (bool, error) {
+	a.asked <- struct{}{}
+	<-ctx.Done()
+	return false, ctx.Err()
+}
+
+func (a *waitApprover) ConfirmPermanent(ctx context.Context, _ PermanentRequest) (bool, error) {
 	a.asked <- struct{}{}
 	<-ctx.Done()
 	return false, ctx.Err()

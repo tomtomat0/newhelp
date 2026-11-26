@@ -2,13 +2,16 @@ package supporter
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"slices"
 	"strconv"
+	"strings"
 	"sync"
 	"time"
 
 	"github.com/tomtomat0/newhelp/internal/proto"
+	"github.com/tomtomat0/newhelp/internal/relay"
 )
 
 // SessionInfo describes an open session.
@@ -45,9 +48,13 @@ func NewManager(c *Client) *Manager {
 // outcomes, connects, mode changes and ends, for the supporter to watch.
 func (m *Manager) Feed() *Feed { return m.feed }
 
-// Connect connects to the helpee showing code and returns the new session's ID.
-func (m *Manager) Connect(ctx context.Context, code string) (string, proto.Hello, error) {
-	s, err := m.c.Connect(ctx, code)
+// Connect connects to target and returns the new session's ID: an 8-digit
+// code the helpee read out (Client.Connect), or else the ID or the name
+// (case-insensitively) of a paired PC (Client.ConnectDevice). Anything else
+// is an *UnknownDeviceError naming the paired PCs, or for a target of only
+// digits the code's error.
+func (m *Manager) Connect(ctx context.Context, target string) (string, proto.Hello, error) {
+	s, err := m.connect(ctx, target)
 	if err != nil {
 		return "", proto.Hello{}, err
 	}
@@ -64,6 +71,133 @@ func (m *Manager) Connect(ctx context.Context, code string) (string, proto.Hello
 		s.event(opEnd, "", "ended ("+s.endReason()+")", true)
 	}()
 	return id, hello, nil
+}
+
+func (m *Manager) connect(ctx context.Context, target string) (*Session, error) {
+	_, _, codeErr := proto.ParseCode(target)
+	if codeErr == nil {
+		return m.c.Connect(ctx, target)
+	}
+	d, err := m.find(target)
+	if err != nil {
+		if errors.Is(err, ErrNoSuchDevice) && codeLike(target) {
+			return nil, codeErr
+		}
+		return nil, err
+	}
+	return m.c.ConnectDevice(ctx, d)
+}
+
+// codeLike says s has only digits, spaces and dashes, with a digit: a
+// mistyped code rather than a PC's name.
+func codeLike(s string) bool {
+	digit := false
+	for _, r := range s {
+		switch {
+		case r >= '0' && r <= '9':
+			digit = true
+		case r != ' ' && r != '-':
+			return false
+		}
+	}
+	return digit
+}
+
+// find returns the paired PC whose ID or name is target, or an
+// *UnknownDeviceError.
+func (m *Manager) find(target string) (Device, error) {
+	list, err := m.c.devices()
+	if err != nil {
+		return Device{}, err
+	}
+	d, err := list.Find(target)
+	if !errors.Is(err, ErrNoSuchDevice) {
+		return d, err
+	}
+	devs, err := list.List()
+	if err != nil {
+		return Device{}, fmt.Errorf("device list: %w", err)
+	}
+	ue := &UnknownDeviceError{Target: strings.TrimSpace(target)}
+	for _, d := range devs {
+		ue.Known = append(ue.Known, d.Name)
+	}
+	return Device{}, ue
+}
+
+// RequestPermanent asks to set up permanent access to session id's PC (see
+// Session.RequestPermanent).
+func (m *Manager) RequestPermanent(ctx context.Context, id, pcName, note string) (Device, proto.PairResult, error) {
+	s, err := m.Get(id)
+	if err != nil {
+		return Device{}, proto.PairResult{}, err
+	}
+	return s.RequestPermanent(ctx, pcName, note)
+}
+
+// DeviceInfo is a paired PC with its state at the relay: Online, and when
+// the relay last saw it connected; Registered is false for a PC the relay
+// does not list (or when the relay could not be asked).
+type DeviceInfo struct {
+	ID, Name   string
+	Online     bool
+	LastSeen   time.Time
+	Registered bool
+}
+
+// Devices returns the paired PCs in the device list with their state at the
+// relay. If the relay can't be asked, it returns the list without that
+// state, and the error.
+func (m *Manager) Devices(ctx context.Context) ([]DeviceInfo, error) {
+	list, err := m.c.devices()
+	if err != nil {
+		return nil, err
+	}
+	devs, err := list.List()
+	if err != nil {
+		return nil, fmt.Errorf("device list: %w", err)
+	}
+	infos := make([]DeviceInfo, 0, len(devs))
+	for _, d := range devs {
+		infos = append(infos, DeviceInfo{ID: d.ID, Name: d.Name})
+	}
+	status, err := m.c.api().ListDevices(ctx)
+	if err != nil {
+		return infos, fmt.Errorf("could not get the PCs' state from the relay: %w", err)
+	}
+	byID := make(map[string]relay.DeviceStatus, len(status))
+	for _, st := range status {
+		byID[st.ID] = st
+	}
+	for i := range infos {
+		if st, ok := byID[infos[i].ID]; ok {
+			infos[i].Online, infos[i].LastSeen, infos[i].Registered = st.Online, st.LastSeen, true
+		}
+	}
+	return infos, nil
+}
+
+// RemoveDevice removes the paired PC whose ID or name is target: first at
+// the relay (one it does not know is fine), which ends a session with it and
+// closes its connection, then from the device list. If the relay can't be
+// asked, nothing is removed. Only the human supporter removes PCs (the CLI);
+// the agent has no tool for it.
+func (m *Manager) RemoveDevice(ctx context.Context, target string) error {
+	d, err := m.find(target)
+	if err != nil {
+		return err
+	}
+	if err := m.c.api().RemoveDevice(ctx, d.ID); err != nil && !errors.Is(err, relay.ErrNoSuchDevice) {
+		return fmt.Errorf("the relay did not remove %q (nothing was removed; try again): %w", d.Name, err)
+	}
+	list, err := m.c.devices()
+	if err != nil {
+		return err
+	}
+	if err := list.Remove(d.ID); err != nil && !errors.Is(err, ErrNoSuchDevice) {
+		return err
+	}
+	return nil
 }
 
 // StopCurrent stops the request in flight on session id (see

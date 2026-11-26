@@ -7,6 +7,7 @@ package supporter
 
 import (
 	"context"
+	"crypto/ed25519"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -55,16 +56,23 @@ const (
 	endTimeout       = 5 * time.Second
 )
 
-// helloTimeout bounds the wait for the helpee to allow the session.
-var helloTimeout = 2 * time.Minute
+// helloTimeout bounds the wait for the helpee to allow the session;
+// deviceHelloTimeout the same for a PC with permanent access, whose Allow
+// prompt (when it asks at all) waits 120 s.
+var (
+	helloTimeout       = 2 * time.Minute
+	deviceHelloTimeout = 150 * time.Second
+)
 
 // Approver puts decisions to the human supporter. ChooseMode is asked after
 // the handshake and before the session is requested; Approve when the helper
-// says a script or a file write needs approval. An error counts as the safe
-// answer: supervised mode, change declined.
+// says a script or a file write needs approval; ConfirmPermanent before the
+// helpee is asked to set up permanent access. An error counts as the safe
+// answer: supervised mode, change declined, permanent access not set up.
 type Approver interface {
 	ChooseMode(ctx context.Context) (proto.Mode, error)
 	Approve(ctx context.Context, a Approval) (bool, error)
+	ConfirmPermanent(ctx context.Context, r PermanentRequest) (bool, error)
 }
 
 // Client connects to helpees through a relay.
@@ -75,6 +83,13 @@ type Client struct {
 	Approver Approver
 	// Audit receives one JSON line per request; nil means no audit log.
 	Audit io.Writer
+	// Key is the supporter's long-term key for permanent access. nil (as
+	// in production) loads it with LoadOrCreateKey for each connect and
+	// pairing, so a key imported meanwhile by another process is used.
+	Key ed25519.PrivateKey
+	// Devices is the list of paired PCs; nil means the default file
+	// (LoadDevices). Every operation on it reads the file again.
+	Devices *DeviceList
 
 	auditMu sync.Mutex
 	// feed gets the live feed's events; NewManager sets it, before any
@@ -103,7 +118,10 @@ type Session struct {
 	done    chan struct{} // closed when the session has ended
 }
 
-const reasonEndedBySupporter = "ended by supporter"
+const (
+	reasonEndedBySupporter = "ended by supporter"
+	reasonConnectionLost   = "connection lost"
+)
 
 // Connect pairs with the helper showing code, asks the supporter for the
 // session mode and requests the session. It returns ErrDenied if the helpee
@@ -130,7 +148,14 @@ func (c *Client) Connect(ctx context.Context, code string) (*Session, error) {
 
 	// The session's reader starts now: it answers the relay's keepalive pings
 	// while the supporter chooses the mode.
-	s := c.newSession(ch)
+	return c.start(ctx, c.newSession(ch), helloTimeout, false)
+}
+
+// start asks the supporter for the session mode, requests the session on s
+// (whose reader runs) and waits up to wait for the helper's hello. device
+// says s is a session with a PC with permanent access: one that closes the
+// connection before hello refused it (ErrPCRefused).
+func (c *Client) start(ctx context.Context, s *Session, wait time.Duration, device bool) (*Session, error) {
 	// The start message has no ID, so the hello/denied answer comes to "".
 	reply := s.wait("")
 
@@ -141,7 +166,7 @@ func (c *Client) Connect(ctx context.Context, code string) (*Session, error) {
 		}
 	}
 	if s.ended() {
-		return nil, s.endedErr()
+		return nil, s.startEndedErr(device)
 	}
 	if err := ctx.Err(); err != nil {
 		// Cancelled while the supporter chose: no session is requested.
@@ -150,17 +175,17 @@ func (c *Client) Connect(ctx context.Context, code string) (*Session, error) {
 		return nil, err
 	}
 	if err := s.send(proto.TStart, "", proto.Start{Mode: mode}); err != nil {
-		s.shutdown("connection lost")
-		return nil, s.endedErr()
+		s.shutdown(reasonConnectionLost)
+		return nil, s.startEndedErr(device)
 	}
 
-	timer := time.NewTimer(helloTimeout)
+	timer := time.NewTimer(wait)
 	defer timer.Stop()
 	var env proto.Envelope
 	select {
 	case env = <-reply:
 	case <-s.done:
-		return nil, s.endedErr()
+		return nil, s.startEndedErr(device)
 	case <-timer.C:
 		s.abort()
 		return nil, ErrNoAnswer
@@ -169,8 +194,8 @@ func (c *Client) Connect(ctx context.Context, code string) (*Session, error) {
 		return nil, ctx.Err()
 	}
 
-	switch env.Type {
-	case proto.THello:
+	switch {
+	case env.Type == proto.THello:
 		// Not shared yet: the hello is written without s.mu.
 		if err := json.Unmarshal(env.Body, &s.hello); err != nil {
 			s.abort()
@@ -181,14 +206,27 @@ func (c *Client) Connect(ctx context.Context, code string) (*Session, error) {
 			return nil, fmt.Errorf("helper started the session in %q mode, not %q", s.hello.Mode, mode)
 		}
 		return s, nil
-	case proto.TDenied:
+	case env.Type == proto.TDenied:
 		s.shutdown("denied")
 		<-s.readerDone
 		return nil, ErrDenied
+	case env.Type == proto.TError && errorMessage(env) == proto.ErrPCBusy:
+		s.shutdown("busy")
+		<-s.readerDone
+		return nil, ErrPCBusy
 	default:
 		s.abort()
 		return nil, fmt.Errorf("unexpected %q answer to start: %s", env.Type, errorMessage(env))
 	}
+}
+
+// startEndedErr is the error for a session that ended before hello: for a
+// device session whose connection closed, ErrPCRefused.
+func (s *Session) startEndedErr(device bool) error {
+	if device && s.endReason() == reasonConnectionLost {
+		return ErrPCRefused
+	}
+	return s.endedErr()
 }
 
 func (c *Client) newSession(ch *secure.Channel) *Session {
@@ -213,7 +251,7 @@ func (s *Session) read(ctx context.Context) {
 	for {
 		b, err := s.ch.Recv(ctx)
 		if err != nil {
-			s.shutdown("connection lost")
+			s.shutdown(reasonConnectionLost)
 			return
 		}
 		env, err := proto.Decode(b)
@@ -333,7 +371,7 @@ func (s *Session) StopCurrent(ctx context.Context) error {
 	}
 	// The helper ignores a cancel for a request that has finished meanwhile.
 	if err := s.send(proto.TCancel, id, nil); err != nil {
-		s.shutdown("connection lost")
+		s.shutdown(reasonConnectionLost)
 		err = s.endedErr()
 		s.control(opStop, id, "", mode, err)
 		return err
@@ -384,7 +422,7 @@ func (s *Session) setSupervised(ctx context.Context) error {
 	id := s.newID()
 	reply := s.wait(id)
 	if err := s.send(proto.TSetMode, id, proto.SetMode{Mode: proto.ModeSupervised}); err != nil {
-		s.shutdown("connection lost")
+		s.shutdown(reasonConnectionLost)
 		return s.endedErr()
 	}
 	var env proto.Envelope
@@ -482,9 +520,10 @@ type auditRecord struct {
 	Session  string `json:"session"`
 	Computer string `json:"computer"`
 	Mode     string `json:"mode"` // the mode the request started in
-	Op       string `json:"op"`   // "run", "read_file", "list_dir", "write_file", "screenshot", "system_info" or "ask_screen_view"
+	Op       string `json:"op"`   // "run", "read_file", "list_dir", "write_file", "screenshot", "system_info", "ask_screen_view" or "pair"
 	Path     string `json:"path,omitempty"`
-	Bytes    *int64 `json:"bytes,omitempty"` // bytes read, written (or asked to be written), or received
+	PCName   string `json:"pc_name,omitempty"` // the name a pairing gives the PC
+	Bytes    *int64 `json:"bytes,omitempty"`   // bytes read, written (or asked to be written), or received
 	Approval string `json:"approval"`
 	run      *runAudit
 	Error    string `json:"error,omitempty"`

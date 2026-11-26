@@ -20,7 +20,14 @@ const (
 	opScreenshot    = "screenshot"
 	opSystemInfo    = "system_info"
 	opAskScreenView = "ask_screen_view"
+	opPair          = "pair"
 )
+
+// errUnknownType is a helper's answer to a request it does not know, such
+// as a helper from before M3a to pair_request.
+var errUnknownType = errors.New("helper: " + msgUnknownType)
+
+const msgUnknownType = "unknown message type"
 
 // maxWriteBytes is the most a write_file may write; the helper has the same
 // limit.
@@ -216,6 +223,8 @@ func exchange[T any](ctx context.Context, s *Session, r request, rec *auditRecor
 			return out, ErrScreenViewOff
 		case proto.ErrStopped:
 			return out, ErrStopped
+		case msgUnknownType:
+			return out, errUnknownType
 		default:
 			return out, fmt.Errorf("helper: %s", msg)
 		}
@@ -227,8 +236,15 @@ func exchange[T any](ctx context.Context, s *Session, r request, rec *auditRecor
 // approve asks ap to approve a, closing the question (declined) if the
 // session ends first: nothing is left to approve then.
 func (s *Session) approve(ctx context.Context, ap Approver, a Approval) (bool, error) {
-	ctx, cancel := context.WithCancel(ctx)
+	ctx, cancel := s.whileOpen(ctx)
 	defer cancel()
+	return ap.Approve(ctx, a)
+}
+
+// whileOpen returns a ctx that also ends when the session does, for a
+// question to the supporter that is moot then; cancel must be called.
+func (s *Session) whileOpen(ctx context.Context) (context.Context, context.CancelFunc) {
+	ctx, cancel := context.WithCancel(ctx)
 	go func() {
 		select {
 		case <-s.done:
@@ -236,7 +252,7 @@ func (s *Session) approve(ctx context.Context, ap Approver, a Approval) (bool, e
 		case <-ctx.Done():
 		}
 	}()
-	return ap.Approve(ctx, a)
+	return ctx, cancel
 }
 
 // request sends body as a typ message under a new ID and waits for its reply.
@@ -269,7 +285,7 @@ func (s *Session) request(ctx context.Context, typ string, body any, release *fu
 			s.mu.Unlock()
 			return proto.Envelope{}, fmt.Errorf("%s request too large to send (a message carries at most %d bytes)", typ, secure.MaxPlaintext)
 		}
-		s.shutdown("connection lost")
+		s.shutdown(reasonConnectionLost)
 		return proto.Envelope{}, s.endedErr()
 	}
 	// Sent: from now until its reply, StopCurrent stops it. A reply that
@@ -292,7 +308,7 @@ func (s *Session) request(ctx context.Context, typ string, body any, release *fu
 			// Not the caller's ctx: it has ended. A failed send means the
 			// connection is gone, which ends the session.
 			if err := s.send(proto.TCancel, id, nil); err != nil {
-				s.shutdown("connection lost")
+				s.shutdown(reasonConnectionLost)
 				s.control(opCancel, id, "", mode, s.endedErr())
 			} else {
 				s.control(opCancel, id, outcomeCancelSent, mode, nil)

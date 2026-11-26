@@ -66,6 +66,9 @@ func (supervised) ChooseMode(context.Context) (proto.Mode, error) { return proto
 func (supervised) Approve(context.Context, supporter.Approval) (bool, error) {
 	return false, nil
 }
+func (supervised) ConfirmPermanent(context.Context, supporter.PermanentRequest) (bool, error) {
+	return false, nil
+}
 
 // tap is a TCP proxy that records every byte in both directions.
 type tap struct {
@@ -204,6 +207,9 @@ type auto struct{}
 func (auto) ChooseMode(context.Context) (proto.Mode, error) { return proto.ModeAuto, nil }
 func (auto) Approve(context.Context, supporter.Approval) (bool, error) {
 	return false, errors.New("Auto mode must not ask for approval")
+}
+func (auto) ConfirmPermanent(context.Context, supporter.PermanentRequest) (bool, error) {
+	return false, nil
 }
 
 func (r *rig) managerWith(a supporter.Approver) *supporter.Manager {

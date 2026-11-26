@@ -250,3 +250,38 @@ func TestFeedEndedByHelper(t *testing.T) {
 		t.Fatalf("end event %+v", e[len(e)-1])
 	}
 }
+
+// TestFeedPair: a pairing shows in the feed with the PC name, the
+// supporter's confirmation and its outcome; one not confirmed as declined.
+func TestFeedPair(t *testing.T) {
+	r := newDeviceRig(t)
+	pc := newPC(t)
+	p := &pairFake{res: proto.PairResult{Allowed: true, DeviceID: pc.id, DeviceKey: pc.pub}}
+	a := &fakeApprover{mode: proto.ModeSupervised, confirm: true}
+	m, id := pairingSession(t, r, a, p, nil)
+	live := subscribe(t, m.Feed())
+	live.until("connected (supervised)")
+	if _, _, err := m.RequestPermanent(ctx5(t), id, "Office", ""); err != nil {
+		t.Fatal(err)
+	}
+	a.mu.Lock()
+	a.confirm = false
+	a.mu.Unlock()
+	if _, _, err := m.RequestPermanent(ctx5(t), id, "Home", ""); !errors.Is(err, ErrNotConfirmed) {
+		t.Fatal(err)
+	}
+	type ev struct{ op, detail, outcome string }
+	want := []ev{
+		{"pair", "Office", "waiting for approval"},
+		{"pair", "Office", "running"},
+		{"pair", "Office", "ok"},
+		{"pair", "Home", "waiting for approval"},
+		{"pair", "Home", "declined"},
+	}
+	for i, w := range want {
+		e := live.next()
+		if (ev{e.Op, e.Detail, e.Outcome}) != w || e.SessionID != id {
+			t.Errorf("event %d = %+v, want %+v", i, e, w)
+		}
+	}
+}

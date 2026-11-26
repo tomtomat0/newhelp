@@ -397,3 +397,20 @@ func visible(s string) string {
 	flush()
 	return strings.Join(out, "\n")
 }
+
+// permanentText is what the human supporter confirms before the helpee is
+// asked to set up permanent access (r's fields come from the agent and the
+// helper, so they are escaped, on one line each).
+func permanentText(r PermanentRequest) string {
+	var b strings.Builder
+	fmt.Fprintf(&b, "Set up permanent access to %s (session %s) as \"%s\"?",
+		oneLine(r.Computer), oneLine(r.SessionID), oneLine(r.PCName))
+	if r.Replaces != "" {
+		fmt.Fprintf(&b, "\n\nThis replaces the PC paired as \"%s\".", oneLine(r.Replaces))
+	}
+	if n := approvalNote(r.Note); n != "" {
+		b.WriteString("\n\nAgent's note: " + n)
+	}
+	b.WriteString("\n\nThe helpee will be asked too.\nYes = set up, No = cancel")
+	return b.String()
+}

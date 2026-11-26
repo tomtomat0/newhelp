@@ -62,6 +62,9 @@ func (a *fakeApprover) Approve(_ context.Context, ap supporter.Approval) (bool, 
 	a.calls = append(a.calls, ap)
 	return a.approve, nil
 }
+func (a *fakeApprover) ConfirmPermanent(context.Context, supporter.PermanentRequest) (bool, error) {
+	return false, nil
+}
 
 // config sets up the helper and the supporter for a test.
 type config struct {

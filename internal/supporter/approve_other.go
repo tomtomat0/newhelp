@@ -34,6 +34,12 @@ func (DialogApprover) Approve(ctx context.Context, a Approval) (bool, error) {
 	return askTTY(ctx, "RemoteHelp: "+approvalText(a)+" [y/N] ", false)
 }
 
+// ConfirmPermanent asks whether to set up permanent access; the default is
+// No.
+func (DialogApprover) ConfirmPermanent(ctx context.Context, r PermanentRequest) (bool, error) {
+	return askTTY(ctx, "RemoteHelp: "+permanentText(r)+" [y/N] ", false)
+}
+
 func askTTY(ctx context.Context, prompt string, def bool) (bool, error) {
 	if err := ctx.Err(); err != nil {
 		return false, err

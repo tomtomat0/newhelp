@@ -188,7 +188,7 @@ func feedOutcome(rec auditRecord, err error) string {
 	switch {
 	case errors.Is(err, ErrStopped):
 		return outcomeStopped
-	case errors.Is(err, ErrApprovalDeclined):
+	case errors.Is(err, ErrApprovalDeclined), errors.Is(err, ErrNotConfirmed):
 		return outcomeDeclined
 	case err != nil:
 		msg, _, _ := strings.Cut(err.Error(), "\n")
@@ -199,11 +199,14 @@ func feedOutcome(rec auditRecord, err error) string {
 	return outcomeOK
 }
 
-// feedDetail is the feed's detail for a request recorded as rec: the script
-// or the path.
+// feedDetail is the feed's detail for a request recorded as rec: the
+// script, the path, or the name a pairing gives the PC.
 func feedDetail(rec auditRecord) string {
-	if rec.run != nil {
+	switch {
+	case rec.run != nil:
 		return rec.run.Script
+	case rec.PCName != "":
+		return rec.PCName
 	}
 	return rec.Path
 }

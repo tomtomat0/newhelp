@@ -37,6 +37,12 @@ func (DialogApprover) Approve(ctx context.Context, a Approval) (bool, error) {
 	return showApproval(ctx, a, approveDelay)
 }
 
+// ConfirmPermanent asks whether to set up permanent access, in a message box
+// with No as the default button.
+func (DialogApprover) ConfirmPermanent(ctx context.Context, r PermanentRequest) (bool, error) {
+	return messageBox(ctx, permanentText(r), windows.MB_DEFBUTTON2)
+}
+
 func messageBox(ctx context.Context, text string, defButton uint32) (bool, error) {
 	if err := ctx.Err(); err != nil {
 		return false, err

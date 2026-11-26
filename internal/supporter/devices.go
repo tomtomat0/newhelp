@@ -131,6 +131,24 @@ func (l *DeviceList) Put(d Device) error {
 	})
 }
 
+// ReplaceByName adds the device in place of every device with the same name
+// (case-insensitively) or the same ID: pairing a PC again under a name that
+// is taken, once the supporter confirmed the replacement.
+func (l *DeviceList) ReplaceByName(d Device) error {
+	if d.ID == "" || strings.TrimSpace(d.Name) == "" {
+		return errors.New("a device needs an ID and a name")
+	}
+	return l.update(func(devs []Device) ([]Device, error) {
+		kept := devs[:0:0]
+		for _, e := range devs {
+			if e.ID != d.ID && !strings.EqualFold(e.Name, d.Name) {
+				kept = append(kept, e)
+			}
+		}
+		return append(kept, d), nil
+	})
+}
+
 // Remove deletes the device with that ID; ErrNoSuchDevice if there is none.
 func (l *DeviceList) Remove(id string) error {
 	return l.update(func(devs []Device) ([]Device, error) {
