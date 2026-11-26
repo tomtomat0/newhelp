@@ -170,9 +170,20 @@ func (s *Service) handlePart(ctx context.Context, p *part, env proto.Envelope) (
 		p.kind = h.Kind
 		p.mu.Unlock()
 		if h.Kind == link.KindPart {
+			// Checked and registered at once: a turn-off either finds it
+			// among the parts (and tells it off) or has happened already.
 			s.mu.Lock()
-			s.parts[p] = true
+			off := s.off
+			if !off {
+				s.parts[p] = true
+			}
 			s.mu.Unlock()
+			if off {
+				// Permanent access is off already (the service is going): a
+				// part started now must not show "Tom can connect".
+				p.notify(link.TOff, nil)
+				return "", nil
+			}
 			s.presenceChanged()
 		}
 		p.notify(link.TStatus, s.status())

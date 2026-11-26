@@ -42,6 +42,9 @@ type PairDeps struct {
 	// RelayURL is the relay the device connects to; Lang the helpee's
 	// language, kept in the state for the service and the Start menu entry.
 	RelayURL, Lang string
+	// ShortcutRelay is the relay for the Start menu entry (Install): "" when
+	// the program has RelayURL built in.
+	ShortcutRelay string
 	// Ask is the setup dialog: it asks the helpee q and returns whether they
 	// allowed it and also allowed screen view when they are not there. When
 	// ctx ends it returns (false, false).
@@ -118,7 +121,7 @@ func Pair(ctx context.Context, d PairDeps, supporter string, r proto.PairRequest
 		ScreenAway:    screenAway,
 		Paired:        now(),
 	}
-	if err := Install(d.Sys, d.Self, d.Version, d.Lang); err != nil {
+	if err := Install(d.Sys, d.Self, d.Version, d.Lang, d.ShortcutRelay); err != nil {
 		return proto.PairResult{}, err
 	}
 	if saved, created, err := enablePermanent(d.Sys, d.Store, st); err != nil {

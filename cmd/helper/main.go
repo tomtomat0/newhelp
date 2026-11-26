@@ -209,7 +209,7 @@ func runWindow(relayURL, lang string, noAdmin bool) int {
 		// program installed, only with administrator rights.
 		d.Lock = sessionLock(device.NewFileLock(device.DataDir(), ""), device.NewFileStore().Load)
 		d.Pair = pairer(relayURL, lang, ui.AskPermanent)
-		ui.SetInstall(installer(lang))
+		ui.SetInstall(installer(relayURL, lang))
 	}
 	clientDone := make(chan struct{})
 	go func() {

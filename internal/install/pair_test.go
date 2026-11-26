@@ -442,3 +442,18 @@ func TestPairEmptyNameFallback(t *testing.T) {
 		t.Errorf("question %+v", q)
 	}
 }
+
+// TestPairShortcutRelay (M2): setting permanent access up from a helper
+// started with a relay that is not built in gives the Start menu entry that
+// relay.
+func TestPairShortcutRelay(t *testing.T) {
+	f := newPair(t)
+	f.deps.ShortcutRelay = "ws://10.0.0.5:8080"
+	key := supporterKey(t)
+	if _, err := install.Pair(context.Background(), f.deps, "Anna", proto.PairRequest{PCName: "PC", SupporterKey: key}); err != nil {
+		t.Fatal(err)
+	}
+	if sc := f.sys.Shortcuts()[startMenu(f.sys, "RemoteHelp.lnk")]; sc.Args != `--relay "ws://10.0.0.5:8080"` {
+		t.Fatalf("Start menu entry %+v", sc)
+	}
+}

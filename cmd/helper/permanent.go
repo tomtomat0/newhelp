@@ -33,22 +33,24 @@ func pairer(relayURL, lang string, ask func(context.Context, install.Question) (
 		installing.Lock()
 		defer installing.Unlock()
 		return install.Pair(ctx, install.PairDeps{
-			Sys:      install.Windows(),
-			Store:    device.NewFileStore(),
-			Self:     self,
-			Version:  version.Version,
-			RelayURL: relayURL,
-			Lang:     lang,
-			Ask:      ask,
-			Forget:   forgetDevice,
+			Sys:           install.Windows(),
+			Store:         device.NewFileStore(),
+			Self:          self,
+			Version:       version.Version,
+			RelayURL:      relayURL,
+			ShortcutRelay: install.ShortcutRelay(relayURL, defaultRelay),
+			Lang:          lang,
+			Ask:           ask,
+			Forget:        forgetDevice,
 		}, supporter, r)
 	}
 }
 
 // installer is the window's install link: it installs this program as
 // `helper.exe install` does. It is nil (no link) when this program is
-// already installed (Program Files has the same file).
-func installer(lang string) func() error {
+// already installed (Program Files has the same file). relayURL is the
+// relay this helper uses, for the Start menu entry.
+func installer(relayURL, lang string) func() error {
 	sys := install.Windows()
 	self, err := os.Executable()
 	if err != nil {
@@ -60,6 +62,6 @@ func installer(lang string) func() error {
 	return func() error {
 		installing.Lock()
 		defer installing.Unlock()
-		return install.Install(sys, self, version.Version, lang)
+		return install.Install(sys, self, version.Version, lang, install.ShortcutRelay(relayURL, defaultRelay))
 	}
 }

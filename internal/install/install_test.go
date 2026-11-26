@@ -98,7 +98,7 @@ func TestExePathAndShortcutNames(t *testing.T) {
 func TestInstallFresh(t *testing.T) {
 	sys := installtest.New()
 	sys.Size = 9 << 20
-	if err := install.Install(sys, self, "1.2.3", "en"); err != nil {
+	if err := install.Install(sys, self, "1.2.3", "en", ""); err != nil {
 		t.Fatal(err)
 	}
 	checkCalls(t, sys, append([]string{
@@ -128,7 +128,7 @@ func TestInstallSameFileNoCopy(t *testing.T) {
 	sys := installtest.New()
 	sys.Same = true
 	sys.SetState(install.ServiceRunning)
-	if err := install.Install(sys, exe(sys), "1.2.3", "de"); err != nil {
+	if err := install.Install(sys, exe(sys), "1.2.3", "de", ""); err != nil {
 		t.Fatal(err)
 	}
 	checkCalls(t, sys, append([]string{"SameFile " + exe(sys) + " " + exe(sys)}, installTail(sys)...))
@@ -140,7 +140,7 @@ func TestInstallSameFileNoCopy(t *testing.T) {
 func TestInstallReplacesStopsService(t *testing.T) {
 	sys := installtest.New()
 	sys.SetState(install.ServiceRunning)
-	if err := install.Install(sys, self, "1.2.3", "en"); err != nil {
+	if err := install.Install(sys, self, "1.2.3", "en", ""); err != nil {
 		t.Fatal(err)
 	}
 	checkCalls(t, sys, append([]string{
@@ -159,7 +159,7 @@ func TestInstallReplacesStopsService(t *testing.T) {
 func TestInstallStoppedServiceStaysStopped(t *testing.T) {
 	sys := installtest.New()
 	sys.SetState(install.ServiceStopped)
-	if err := install.Install(sys, self, "1.2.3", "en"); err != nil {
+	if err := install.Install(sys, self, "1.2.3", "en", ""); err != nil {
 		t.Fatal(err)
 	}
 	checkCalls(t, sys, append([]string{
@@ -175,7 +175,7 @@ func TestInstallCopyFailsRestartsService(t *testing.T) {
 	sys.SetState(install.ServiceRunning)
 	boom := errors.New("disk full")
 	sys.Fail("CopyFile", boom)
-	if err := install.Install(sys, self, "1.2.3", "en"); !errors.Is(err, boom) {
+	if err := install.Install(sys, self, "1.2.3", "en", ""); !errors.Is(err, boom) {
 		t.Fatalf("err = %v", err)
 	}
 	checkCalls(t, sys, []string{
@@ -429,12 +429,12 @@ func TestRemovePermanentGoesOn(t *testing.T) {
 func TestInstallKeepsNewerProgram(t *testing.T) {
 	sys := installtest.New()
 	sys.SetState(install.ServiceRunning)
-	if err := install.Install(sys, self, "1.4.0", "en"); err != nil {
+	if err := install.Install(sys, self, "1.4.0", "en", ""); err != nil {
 		t.Fatal(err)
 	}
 	sys.Reset()
 	// An older one-time helper (installed 1.4.0 came from an update, say).
-	if err := install.Install(sys, self, "1.3.9", "en"); err != nil {
+	if err := install.Install(sys, self, "1.3.9", "en", ""); err != nil {
 		t.Fatal(err)
 	}
 	checkCalls(t, sys, append([]string{
@@ -455,7 +455,7 @@ func TestInstallReplacesSameOrOlderVersion(t *testing.T) {
 		sys := installtest.New()
 		sys.SetUninstallEntry(install.UninstallEntry{DisplayVersion: installed})
 		sys.Reset()
-		if err := install.Install(sys, self, "1.4.0", "en"); err != nil {
+		if err := install.Install(sys, self, "1.4.0", "en", ""); err != nil {
 			t.Fatal(err)
 		}
 		if !slices.Contains(sys.Calls(), "CopyFile "+self+" "+exe(sys)) {
@@ -471,7 +471,7 @@ func TestInstallNewerEntryButNoProgram(t *testing.T) {
 	sys := installtest.New()
 	sys.SetUninstallEntry(install.UninstallEntry{DisplayVersion: "9.0.0"})
 	sys.Fail("FileSize", errors.New("not found"))
-	install.Install(sys, self, "1.4.0", "en")
+	install.Install(sys, self, "1.4.0", "en", "")
 	if !slices.Contains(sys.Calls(), "CopyFile "+self+" "+exe(sys)) {
 		t.Fatal("a missing program was not put back")
 	}
@@ -479,7 +479,7 @@ func TestInstallNewerEntryButNoProgram(t *testing.T) {
 
 func TestSetDisplayVersion(t *testing.T) {
 	sys := installtest.New()
-	if err := install.Install(sys, self, "1.0.0", "en"); err != nil {
+	if err := install.Install(sys, self, "1.0.0", "en", ""); err != nil {
 		t.Fatal(err)
 	}
 	if err := install.SetDisplayVersion(sys, "1.1.0"); err != nil {
@@ -488,5 +488,45 @@ func TestSetDisplayVersion(t *testing.T) {
 	e := sys.Entry()
 	if e.DisplayVersion != "1.1.0" || e.UninstallString != `"`+exe(sys)+`" uninstall` {
 		t.Fatalf("entry %+v", e)
+	}
+}
+
+// TestInstallShortcutRelay (M2): a helper that uses a relay that is not
+// built in (its command line named it, as in the smoke test) puts it in the
+// Start menu entry, so the installed one-time helper reaches it too; with
+// the built-in relay the entry has no arguments.
+func TestInstallShortcutRelay(t *testing.T) {
+	if got := install.ShortcutRelay("ws://10.0.0.5:8080", ""); got != "ws://10.0.0.5:8080" {
+		t.Errorf("ShortcutRelay without a built-in relay = %q", got)
+	}
+	if got := install.ShortcutRelay("wss://relay.example", "wss://relay.example"); got != "" {
+		t.Errorf("ShortcutRelay of the built-in relay = %q", got)
+	}
+	if got := install.ShortcutRelay("wss://other.example", "wss://relay.example"); got != "wss://other.example" {
+		t.Errorf("ShortcutRelay of another relay = %q", got)
+	}
+
+	sys := installtest.New()
+	if err := install.Install(sys, self, "1.2.3", "en", "ws://10.0.0.5:8080"); err != nil {
+		t.Fatal(err)
+	}
+	want := installtest.Shortcut{Target: exe(sys), Args: `--relay "ws://10.0.0.5:8080"`, Desc: "RemoteHelp"}
+	if sc := sys.Shortcuts()[startMenu(sys, "RemoteHelp.lnk")]; sc != want {
+		t.Errorf("shortcut = %+v, want %+v", sc, want)
+	}
+	// Installing again with the built-in relay drops the argument.
+	if err := install.Install(sys, self, "1.2.3", "en", ""); err != nil {
+		t.Fatal(err)
+	}
+	if sc := sys.Shortcuts()[startMenu(sys, "RemoteHelp.lnk")]; sc.Args != "" {
+		t.Errorf("shortcut args %q, want none", sc.Args)
+	}
+	// An address that can't be quoted is refused before anything is done.
+	sys = installtest.New()
+	if err := install.Install(sys, self, "1.2.3", "en", `ws://x" --evil "`); err == nil {
+		t.Fatal("a relay with a quote was accepted")
+	}
+	if len(sys.Shortcuts()) != 0 || sys.Entry() != nil {
+		t.Fatal("installed anyway")
 	}
 }

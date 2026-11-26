@@ -614,7 +614,9 @@ a step says otherwise.
    administrator's password. The window shows **RemoteHelp auf diesem PC
    installieren**: click it. "RemoteHelp ist installiert" appears;
    `C:\Program Files\RemoteHelp\helper.exe` exists, the Start menu has
-   **RemoteHelp**, and Apps & features lists RemoteHelp with its version.
+   **RemoteHelp** (its target ends in `--relay "ws://<A-ip>:8080"`, since
+   this build has no relay built in), and Apps & features lists RemoteHelp
+   with its version.
    Start RemoteHelp from the Start menu: it is the one-time helper (UAC
    again), without the install link.
 2. Connect from Claude with the code. Ask Claude to set up permanent access

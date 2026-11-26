@@ -52,13 +52,20 @@ func turnOffShortcuts(sys System) []string {
 // running service is stopped for the copy and started again after), makes
 // the Start menu entry RemoteHelp.lnk and the Apps & features entry. It
 // needs administrator rights. lang is the helpee's language; nothing
-// Install makes depends on it yet.
+// Install makes depends on it yet. relay, if not "", is the relay the
+// installing helper uses although it is not built in (its command line
+// named it): the Start menu entry passes it on with --relay, so the
+// installed one-time helper reaches the same relay (ShortcutRelay).
 //
 // A newer installed program (an automatic update brought it, as the Apps &
 // features version says) is never replaced by an older self: it stays, and
 // so does its version in the entry.
-func Install(sys System, self, version, lang string) error {
+func Install(sys System, self, version, lang, relay string) error {
 	exe := ExePath(sys)
+	args, err := shortcutArgs(relay)
+	if err != nil {
+		return err
+	}
 	same, err := sys.SameFile(self, exe)
 	if err != nil {
 		return fmt.Errorf("install: compare %s: %w", exe, err)
@@ -78,7 +85,7 @@ func Install(sys System, self, version, lang string) error {
 	if err != nil {
 		return err
 	}
-	if err := sys.CreateShortcut(filepath.Join(sys.StartMenuDir(), shortcutName), exe, "", productName); err != nil {
+	if err := sys.CreateShortcut(filepath.Join(sys.StartMenuDir(), shortcutName), exe, args, productName); err != nil {
 		return fmt.Errorf("install: Start menu entry: %w", err)
 	}
 	if err := sys.SetUninstallEntry(e); err != nil {
@@ -340,4 +347,29 @@ func samePath(a, b string) bool {
 func exists(sys System, path string) bool {
 	_, err := sys.FileSize(path)
 	return err == nil
+}
+
+// ShortcutRelay is the relay for Install's Start menu entry: relay, the one
+// the installing helper uses, unless it is builtin, the one built into the
+// program (then the entry needs none).
+func ShortcutRelay(relay, builtin string) string {
+	if relay == builtin {
+		return ""
+	}
+	return relay
+}
+
+// shortcutArgs are the Start menu entry's arguments for relay ("" for
+// none). The address is quoted; one with a quote or a control character
+// can't be.
+func shortcutArgs(relay string) (string, error) {
+	if relay == "" {
+		return "", nil
+	}
+	for _, r := range relay {
+		if r == '"' || r < 0x20 || r == 0x7f {
+			return "", fmt.Errorf("install: relay address %q can't go in the Start menu entry", relay)
+		}
+	}
+	return `--relay "` + relay + `"`, nil
 }

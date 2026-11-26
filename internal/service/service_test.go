@@ -71,6 +71,45 @@ func TestTurnOffFromPart(t *testing.T) {
 	}
 }
 
+// TestPartAfterTurnOffToldOff (M3): a session part that connects while the
+// turn-off is under way (device.json gone, the service not stopped yet) is
+// told off at once, never "Tom can connect".
+func TestPartAfterTurnOffToldOff(t *testing.T) {
+	r := newRig(t)
+	r.sess.Logon(1, alice, true)
+	r.start()
+	off := r.part(1, link.KindTurnOff, nil)
+	first := make(chan string, 1)
+	r.relay.OnForget = func() { // after the Delete, before the service goes
+		r.event("Forget")
+		p := r.rawPart(1, nil)
+		if err := p.lc.Notify(link.TPartHello, link.PartHello{Kind: link.KindPart}); err != nil {
+			first <- "hello: " + err.Error()
+			return
+		}
+		select {
+		case env := <-p.msgs:
+			first <- env.Type
+		case <-time.After(waitLong):
+			first <- "nothing"
+		}
+	}
+	if env, err := off.request(link.TTurnOff, nil); err != nil || env.Type != link.TAck {
+		t.Fatalf("turn_off: %+v, %v", env, err)
+	}
+	select {
+	case got := <-first:
+		if got != link.TOff {
+			t.Fatalf("a part that connected during the turn-off got %q first, want %q", got, link.TOff)
+		}
+	case <-time.After(waitLong):
+		t.Fatal("the late part was not served")
+	}
+	if err := r.waitRun(); err != nil {
+		t.Fatalf("Run = %v", err)
+	}
+}
+
 func TestTurnOffFromEndSession(t *testing.T) {
 	r := newRig(t)
 	r.sess.Logon(1, alice, true)
