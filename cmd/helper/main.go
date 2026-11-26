@@ -3,7 +3,11 @@
 // Command helper is helper.exe, the program the helpee runs: it asks once for
 // administrator rights, shows a window with a code to read to the supporter,
 // asks whether to allow them, and then serves the session until the window
-// is closed.
+// is closed. Only one session runs on a PC at a time: one that finds another
+// connected (a permanent session) is refused, and the run ends. The window
+// also offers to install the program and, when the supporter asks, to set
+// up permanent access (neither with --no-admin; the console flow only keeps
+// to one session per PC).
 //
 //	helper.exe [--relay wss://relay.example] [--lang de|en] [--console] [--no-admin]
 //	helper.exe install [--lang de|en]
@@ -34,6 +38,7 @@ import (
 
 	"golang.org/x/sys/windows"
 
+	"github.com/tomtomat0/newhelp/internal/device"
 	"github.com/tomtomat0/newhelp/internal/helper"
 	"github.com/tomtomat0/newhelp/internal/i18n"
 	"github.com/tomtomat0/newhelp/internal/proto"
@@ -175,10 +180,20 @@ func runWindow(relayURL, lang string, noAdmin bool) int {
 	alog := activityLog(lang)
 	defer alog.Close(logCloseWait) // after Loop: the session's last lines
 
+	d := deps(ui, lang, ui.WaitRetry, alog)
+	if !noAdmin {
+		// One session per PC; permanent access can be set up, and the
+		// program installed, only with administrator rights.
+		d.Lock = sessionLock(device.NewFileLock(device.DataDir(), ""), device.NewFileStore().Load)
+		d.Pair = pairer(relayURL, lang, ui.AskPermanent)
+		ui.SetInstall(installer(lang))
+	}
 	clientDone := make(chan struct{})
 	go func() {
 		defer close(clientDone)
-		err := helper.RunClient(ctx, relayURL, deps(ui, lang, ui.WaitRetry, alog), ui.ShowCode)
+		// A session refused because the PC is busy ends the run too
+		// (Finished says who is connected): no new code.
+		err := helper.RunClient(ctx, relayURL, d, ui.ShowCode)
 		if ctx.Err() == nil {
 			ui.Finished(err) // the window stays until the helpee closes it
 		}
@@ -233,8 +248,12 @@ func runConsole(relayURL, lang string, noAdmin bool) int {
 	alog := activityLog(lang)
 	defer alog.Close(logCloseWait) // on every return below, Ctrl+C and closing the console too
 
+	d := deps(ui, lang, ui.WaitRetry, alog)
+	if !noAdmin {
+		d.Lock = sessionLock(device.NewFileLock(device.DataDir(), ""), device.NewFileStore().Load)
+	}
 	ui.Say("connecting")
-	err := helper.RunClient(ctx, relayURL, deps(ui, lang, ui.WaitRetry, alog), ui.ShowCode)
+	err := helper.RunClient(ctx, relayURL, d, ui.ShowCode)
 	if ctx.Err() != nil {
 		return 0 // the helpee closed the console
 	}
@@ -247,6 +266,9 @@ func runConsole(relayURL, lang string, noAdmin bool) int {
 	switch {
 	case errors.Is(err, helper.ErrDenied):
 		ui.Say("denied")
+	case errors.Is(err, helper.ErrPCBusy):
+		ui.Say("busy_permanent", helper.BusyName(lang, err))
+		code = 1
 	case err != nil:
 		if !ui.HasEnded() {
 			ui.Say("error", err)

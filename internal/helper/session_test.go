@@ -2111,6 +2111,20 @@ func TestSessionLockRefusesBusy(t *testing.T) {
 	}
 }
 
+// TestSessionLockBusyErrorKept: the *BusyError Lock returns is kept in
+// Serve's error, so the helpee is told who is connected.
+func TestSessionLockBusyErrorKept(t *testing.T) {
+	fl := &fakeLock{err: &BusyError{Supporter: "Anna"}}
+	h := newHarnessDeps(t, true, func(d *Deps) { d.Lock = fl.Lock })
+	h.send(proto.TStart, "", proto.Start{Mode: proto.ModeSupervised})
+	h.recvType(proto.TError, "", nil)
+	err := h.wait()
+	var be *BusyError
+	if !errors.Is(err, ErrPCBusy) || !errors.As(err, &be) || be.Supporter != "Anna" {
+		t.Fatalf("Serve = %v, want ErrPCBusy with BusyError{Anna}", err)
+	}
+}
+
 // TestSessionLockNotBeforeStart: the lock is taken only once a valid start
 // has come, never for a bad first message.
 func TestSessionLockNotBeforeStart(t *testing.T) {

@@ -9,6 +9,7 @@ import (
 	"time"
 
 	"github.com/tomtomat0/newhelp/internal/i18n"
+	"github.com/tomtomat0/newhelp/internal/install"
 	"github.com/tomtomat0/newhelp/internal/proto"
 	"github.com/tomtomat0/newhelp/internal/winui"
 )
@@ -43,6 +44,11 @@ const maxStatus = 300
 // button appears) cannot consent.
 const allowDelay = time.Second
 
+// PermanentAllowDelay is how long Allow stays disabled once the permanent
+// access setup question opens: it gives more away than a session, so the
+// helpee gets longer to read it.
+const PermanentAllowDelay = 2 * time.Second
+
 // errWindowClosed is returned by WaitRetry when the window is gone.
 var errWindowClosed = errors.New("the window was closed")
 
@@ -67,6 +73,7 @@ type WindowUI struct {
 	bannerEdges           [2]*winui.Control // coloured strips left and right of bannerText
 	codeTitle, code, hint *winui.Control
 	newCode               *winui.Control
+	install               *winui.Control // "Install RemoteHelp on this PC", under the code
 	prompt, allow, deny   *winui.Control
 	status, screen        *winui.Control
 	actTitle, activity    *winui.Control
@@ -79,12 +86,23 @@ type WindowUI struct {
 	ended                 bool          // Ended has been called
 	finished              bool          // Finished has been called
 	allowDelay            time.Duration // allowDelay; tests set it
+	permDelay             time.Duration // PermanentAllowDelay; tests set it
+	installFunc           func() error  // SetInstall's f; nil: no link
+	installing, installed bool          // installFunc is running / has succeeded
+
+	// The permanent access setup panel, shown in place of prompt, with
+	// permScreen: also allow screen view when the helpee is away.
+	permQ, permNote, permBody, permHonest, permReplaces, permScreen *winui.Control
 }
 
 // question is an open Allow/Deny question.
 type question struct {
-	screen bool      // a screen view question, not the Allow question
-	answer chan bool // gets the answer; buffered
+	screen    bool      // a screen view question, not the Allow question
+	permanent bool      // the permanent access setup question
+	answer    chan bool // gets the answer; buffered
+	// screenAway is, for a permanent question answered Allow, whether the
+	// screen view box was ticked. It is set before the answer is sent.
+	screenAway bool
 }
 
 // NewWindowUI creates the helpee's window in lang ("de" or "en"); noAdmin
@@ -95,7 +113,8 @@ func NewWindowUI(lang string, noAdmin bool) (*WindowUI, error) {
 }
 
 func newWindowUI(lang string, noAdmin, hidden bool) (*WindowUI, error) {
-	u := &WindowUI{lang: lang, done: make(chan struct{}), mode: proto.ModeSupervised, allowDelay: allowDelay}
+	u := &WindowUI{lang: lang, done: make(chan struct{}), mode: proto.ModeSupervised,
+		allowDelay: allowDelay, permDelay: PermanentAllowDelay}
 	title := "RemoteHelp"
 	if noAdmin {
 		title = u.text("title_no_admin")
@@ -129,14 +148,24 @@ func newWindowUI(lang string, noAdmin, hidden bool) (*WindowUI, error) {
 	u.code.SetFont(28, true)
 	u.hint = w.Label(margin, 0, inner, 36, u.text("code_hint"))
 	u.newCode = w.Button(margin, 0, 150, 30, u.text("btn_new_code"), u.newCodeClicked)
+	u.install = w.Button(margin, 0, 150, 30, u.text("install_link"), u.installClicked)
 	u.prompt = w.Label(margin, 0, inner, 68, "")
 	u.prompt.SetFont(11, false)
+	// The setup panel; its check box comes before Deny and Allow in the Tab
+	// order and only says what to set up (it answers nothing).
+	u.permQ = w.Label(margin, 0, inner, 40, "")
+	u.permQ.SetFont(11, true)
+	u.permNote = w.Label(margin, 0, inner, 20, "")
+	u.permBody = w.Label(margin, 0, inner, 80, "")
+	u.permHonest = w.Label(margin, 0, inner, 48, "")
+	u.permReplaces = w.Label(margin, 0, inner, 20, "")
+	u.permScreen = w.CheckBox(margin, 0, inner, 24, u.text("perm_screen"), nil)
 	// Neither button is the default: Enter answers nothing. Deny is made
 	// first so it is the first Tab stop.
 	u.deny = w.Button(margin+142, 0, 130, 34, u.text("btn_deny"), func() { u.answer(false) })
 	u.allow = w.Button(margin, 0, 130, 34, u.text("btn_allow"), func() { u.answer(true) })
 	u.status = w.Label(margin, 0, inner, 36, "")
-	for _, c := range []*winui.Control{u.codeTitle, u.code, u.hint, u.newCode, u.prompt, u.allow, u.deny, u.status} {
+	for _, c := range append([]*winui.Control{u.codeTitle, u.code, u.hint, u.newCode, u.install, u.status}, u.questionControls()...) {
 		c.Show(false)
 	}
 
@@ -166,12 +195,19 @@ func (u *WindowUI) Done() <-chan struct{} { return u.done }
 // layout stacks the shown parts of the window below the banner: the code
 // (or New code), the question and the status line (as high as their text
 // needs), the screen view check box and the activity list, which takes the
-// rest of the room above End session. It works from the actual client
-// height, which is less than winHeight on a screen too small for it (UI
-// thread).
+// rest of the room above End session. The permanent access setup panel
+// needs that room too, so while it is open the status line, the check box
+// and the activity list are hidden (nothing runs meanwhile: the session
+// serves one request at a time). It works from the actual client height,
+// which is less than winHeight on a screen too small for it (UI thread).
 func (u *WindowUI) layout() {
 	if u.end == nil {
 		return // still being made
+	}
+	panel := u.ask != nil && u.ask.permanent
+	u.status.Show(!panel && u.status.Text() != "")
+	for _, c := range []*winui.Control{u.screen, u.actTitle, u.activity} {
+		c.Show(!panel)
 	}
 	_, height := u.w.ClientSize()
 	endY := height - 12 - endH
@@ -189,7 +225,12 @@ func (u *WindowUI) layout() {
 	place(u.code, margin, inner, 52, 2)
 	place(u.hint, margin, inner, 36, 2)
 	place(u.newCode, margin, 150, 30, 12)
+	place(u.install, margin, max(u.install.TextWidth(u.install.Text())+24, 150), 30, 12)
 	place(u.prompt, margin, inner, max(u.prompt.TextHeight(), 20), 6)
+	for _, c := range []*winui.Control{u.permQ, u.permNote, u.permBody, u.permHonest, u.permReplaces} {
+		place(c, margin, inner, max(c.TextHeight(), 20), 6)
+	}
+	place(u.permScreen, margin, inner, 24, 6)
 	if u.deny.Visible() {
 		u.deny.Move(margin+142, y, 130, 34)
 	}
@@ -284,6 +325,48 @@ func (u *WindowUI) showCodePanel(on bool) {
 	if !on {
 		u.newCode.Show(false)
 	}
+	u.showInstall()
+}
+
+// showInstall shows the install link under the code while there is one to
+// offer (UI thread).
+func (u *WindowUI) showInstall() {
+	u.install.Show(u.installFunc != nil && !u.installed && u.code.Visible())
+}
+
+// SetInstall shows an "Install RemoteHelp on this PC" button under the code,
+// which runs f (off the UI thread) and then says whether it worked; after a
+// failure it can be clicked again, after success it goes. nil hides it.
+func (u *WindowUI) SetInstall(f func() error) {
+	u.post(func() {
+		u.installFunc = f
+		u.install.Enable(!u.installing)
+		u.showInstall()
+	})
+}
+
+// installClicked handles the install link (UI thread).
+func (u *WindowUI) installClicked() {
+	f := u.installFunc
+	if f == nil || u.installing || u.installed {
+		return
+	}
+	u.installing = true
+	u.install.Enable(false)
+	go func() {
+		err := f()
+		u.post(func() {
+			u.installing = false
+			if err == nil {
+				u.installed = true
+				u.setStatus(u.text("installed"))
+			} else {
+				u.setStatus(u.text("install_failed", err))
+			}
+			u.install.Enable(true)
+			u.showInstall()
+		})
+	}()
 }
 
 // ShowCode shows the code to read out. Every code after the first follows a
@@ -309,11 +392,16 @@ func (u *WindowUI) Status(key string, args ...any) {
 	u.post(func() { u.setStatus(text) })
 }
 
-// openQuestion shows q with text in place of the code and draws the
-// helpee's attention (UI thread). Focus moves to the activity list so a key
-// pressed meanwhile can't answer it, and Allow stays disabled for
-// allowDelay so a click meant for something else can't either.
-func (u *WindowUI) openQuestion(q *question, text string) {
+// questionControls are the controls of every kind of question.
+func (u *WindowUI) questionControls() []*winui.Control {
+	return []*winui.Control{u.prompt, u.permQ, u.permNote, u.permBody, u.permHonest, u.permReplaces, u.permScreen, u.allow, u.deny}
+}
+
+// openQuestion shows q in place of the code, show making its text visible,
+// and draws the helpee's attention (UI thread). Focus moves to the activity
+// list so a key pressed meanwhile can't answer it, and Allow stays disabled
+// for delay so a click meant for something else can't either.
+func (u *WindowUI) openQuestion(q *question, delay time.Duration, show func()) {
 	if u.ask != nil {
 		old := u.ask
 		u.closeQuestion(old)
@@ -321,11 +409,11 @@ func (u *WindowUI) openQuestion(q *question, text string) {
 	}
 	u.ask = q
 	u.showCodePanel(false)
-	u.prompt.SetText(text)
+	show()
 	u.activity.Focus()
-	u.allow.Enable(u.allowDelay <= 0)
-	if u.allowDelay > 0 {
-		time.AfterFunc(u.allowDelay, func() {
+	u.allow.Enable(delay <= 0)
+	if delay > 0 {
+		time.AfterFunc(delay, func() {
 			u.w.Post(func() {
 				if u.ask == q {
 					u.allow.Enable(true)
@@ -333,10 +421,15 @@ func (u *WindowUI) openQuestion(q *question, text string) {
 			})
 		})
 	}
-	for _, c := range []*winui.Control{u.prompt, u.allow, u.deny} {
-		c.Show(true)
-	}
+	u.allow.Show(true)
+	u.deny.Show(true)
 	u.w.Flash()
+}
+
+// showPrompt shows text as an Allow/Deny question (UI thread).
+func (u *WindowUI) showPrompt(text string) {
+	u.prompt.SetText(text)
+	u.prompt.Show(true)
 }
 
 // closeQuestion hides q if it is still open (UI thread).
@@ -345,7 +438,7 @@ func (u *WindowUI) closeQuestion(q *question) {
 		return
 	}
 	u.ask = nil
-	for _, c := range []*winui.Control{u.prompt, u.allow, u.deny} {
+	for _, c := range u.questionControls() {
 		c.Show(false)
 	}
 }
@@ -355,6 +448,9 @@ func (u *WindowUI) answer(allow bool) {
 	q := u.ask
 	if q == nil {
 		return
+	}
+	if q.permanent {
+		q.screenAway = allow && u.permScreen.Checked()
 	}
 	u.closeQuestion(q)
 	if allow && q.screen {
@@ -389,8 +485,47 @@ func (u *WindowUI) AskAllow(ctx context.Context, supporter string, mode proto.Mo
 	name := supporterName(supporter)
 	return u.askQuestion(ctx, q, func() {
 		u.mode, u.supporter = mode, name
-		u.openQuestion(q, u.text("allow_prompt", name, modeText(u.lang, mode)))
+		u.openQuestion(q, u.allowDelay, func() { u.showPrompt(u.text("allow_prompt", name, modeText(u.lang, mode))) })
 	})
+}
+
+// AskPermanent is the permanent access setup question (install.PairDeps.Ask):
+// it says what letting q.Supporter connect later means, with the
+// supporter's note and the supporter whose access it replaces if there are
+// any, and a check box, unticked, to also allow screen view when the helpee
+// is away. Allow stays disabled for PermanentAllowDelay; neither button
+// answers Enter. It returns whether the helpee allowed it and ticked the
+// box; (false, false), closing the panel, when ctx ends.
+func (u *WindowUI) AskPermanent(ctx context.Context, q install.Question) (allow, screenAway bool) {
+	pq := &question{permanent: true, answer: make(chan bool, 1)}
+	// install.Pair has made them printable and cut; again, to be sure.
+	name := supporterName(q.Supporter)
+	note := noteOr(q.Note, "")
+	replaces := noteOr(q.Replaces, "")
+	if !u.askQuestion(ctx, pq, func() {
+		u.openQuestion(pq, u.permDelay, func() {
+			u.permQ.SetText(u.text("perm_q", name))
+			u.permBody.SetText(u.text("perm_body", name))
+			u.permHonest.SetText(u.text("perm_honest", name))
+			u.permNote.SetText("")
+			if note != "" {
+				u.permNote.SetText(u.text("perm_note", name, note))
+			}
+			u.permReplaces.SetText("")
+			if replaces != "" {
+				u.permReplaces.SetText(u.text("perm_replaces", replaces))
+			}
+			u.permScreen.SetChecked(false)
+			for _, c := range []*winui.Control{u.permQ, u.permBody, u.permHonest, u.permScreen} {
+				c.Show(true)
+			}
+			u.permNote.Show(note != "")
+			u.permReplaces.Show(replaces != "")
+		})
+	}) {
+		return false, false
+	}
+	return true, pq.screenAway // set before the answer was sent
 }
 
 // AskScreenView asks the helpee to let supporter see the screen, giving the
@@ -405,7 +540,7 @@ func (u *WindowUI) AskScreenView(ctx context.Context, supporter, note string) bo
 		text = u.text("screen_prompt_note", name, note)
 	}
 	return u.askQuestion(ctx, q, func() {
-		u.openQuestion(q, text)
+		u.openQuestion(q, u.allowDelay, func() { u.showPrompt(text) })
 	})
 }
 
@@ -553,6 +688,8 @@ func (u *WindowUI) Finished(err error) {
 		switch {
 		case errors.Is(err, ErrDenied):
 			status = u.text("denied")
+		case errors.Is(err, ErrPCBusy):
+			status = u.text("busy_permanent", BusyName(u.lang, err))
 		case err == nil || u.ended:
 			status = u.text("ended")
 		case errors.Is(err, ErrRelayUnreachable):

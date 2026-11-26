@@ -47,6 +47,14 @@ var ErrDenied = errors.New("helper: session denied by the helpee")
 // another one holds the PC; the supporter was told proto.ErrPCBusy.
 var ErrPCBusy = errors.New("helper: " + proto.ErrPCBusy)
 
+// BusyError is the error a Deps.Lock may return when another session holds
+// the PC. Supporter names the supporter it most likely is (the one the PC is
+// paired with; "" if not known), for the helpee's message. Serve's error
+// wraps Lock's error, so errors.As finds it.
+type BusyError struct{ Supporter string }
+
+func (e *BusyError) Error() string { return "another session holds this PC" }
+
 // EndReason, as the cause of Serve's ctx (context.WithCancelCause), is the
 // reason the helper sends with end when the session ends because ctx did,
 // instead of "helper closed": the service ends a permanent session with
@@ -298,9 +306,9 @@ func Serve(ctx context.Context, ch Chan, supporter string, d Deps) error {
 		release, lockErr := d.Lock()
 		if lockErr != nil {
 			if err := s.send(proto.TError, startID, proto.Error{Message: proto.ErrPCBusy}); err != nil {
-				return fmt.Errorf("%w (%v): %w", ErrPCBusy, lockErr, err)
+				return fmt.Errorf("%w (%w): %w", ErrPCBusy, lockErr, err)
 			}
-			return fmt.Errorf("%w (%v)", ErrPCBusy, lockErr)
+			return fmt.Errorf("%w (%w)", ErrPCBusy, lockErr)
 		}
 		if release != nil {
 			defer release()

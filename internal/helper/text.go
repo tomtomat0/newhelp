@@ -1,6 +1,7 @@
 package helper
 
 import (
+	"errors"
 	"fmt"
 	"strings"
 	"unicode/utf8"
@@ -112,4 +113,17 @@ func activityText(lang string, mode proto.Mode, kind ActivityKind, detail string
 		line += ": " + detail
 	}
 	return line, true
+}
+
+// BusyName is the supporter the busy_permanent text names for err, a
+// session refused with ErrPCBusy: its BusyError's supporter, made printable
+// and cut, or "Your supporter" in lang if it names none.
+func BusyName(lang string, err error) string {
+	var be *BusyError
+	if errors.As(err, &be) {
+		if name := noteOr(be.Supporter, ""); name != "" {
+			return name
+		}
+	}
+	return i18n.T(lang, "your_supporter")
 }
