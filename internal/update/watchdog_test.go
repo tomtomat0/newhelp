@@ -282,6 +282,42 @@ func TestWatchdogRelayDownNotBlamed(t *testing.T) {
 			t.Fatalf("blamed after %v, want about 4 minutes", took)
 		}
 	})
+	t.Run("relay flaps every window: the hard limit wins", func(t *testing.T) {
+		// N1: the relay fails every probe inside a window but answers each
+		// window's end (here: it answers only at whole 2 minutes), so every
+		// deadline sees "up again" after a failure. A fresh window is
+		// given only before MaxBlameWait; at 30:00 the old version is
+		// restored without blame (the new one never had a whole window with
+		// the relay answering, the same rule as for the relay-down limit),
+		// and it may be tried again.
+		r := newWRig(t)
+		r.srv.decideManifest(func() int {
+			if r.clk.Now().Sub(t0)%(2*time.Minute) == 0 {
+				return 0
+			}
+			return 503
+		})
+		err, took := r.run(nil)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if took < update.MaxBlameWait || took > update.MaxBlameWait+2*time.Minute+time.Minute {
+			t.Fatalf("ended after %v, want by %v + the fresh window", took, update.MaxBlameWait)
+		}
+		r.is("helper.exe", oldBody)
+		if r.files.Exists(r.path("helper.bad.exe")) {
+			t.Fatal("blamed: helper.bad.exe kept")
+		}
+		if p := r.pending(); p != (update.Pending{Skip: "0.9.0"}) {
+			t.Fatalf("update.json %+v, want the old skip only", p)
+		}
+		if n := count(r.rec.Calls(), "GET manifest"); n > 70 {
+			t.Fatalf("%d probes", n)
+		}
+		if calls := r.fileCalls(); calls[len(calls)-1] != "Start" {
+			t.Fatalf("not started again: %q", calls)
+		}
+	})
 	t.Run("relay back, reconnects in the fresh window", func(t *testing.T) {
 		// The relay returns at 5:30, just before the 6:00 probe; the new
 		// service is still in its reconnect backoff and confirms at 6:50.

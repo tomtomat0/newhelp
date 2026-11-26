@@ -209,6 +209,10 @@ func (w *Watchdog) replace(ctx context.Context, from, to string) error {
 // probe has failed, a relay that answers again gives the new version (which
 // may be waiting out its reconnect backoff) a fresh relayBackWindow first.
 // So an outage that ends before the window does still never blames it.
+// A fresh window is given only before MaxBlameWait: the hard limit always
+// wins, so a relay that fails probes inside every window but answers at
+// each window's end ends the wait by MaxBlameWait + relayBackWindow (plus a
+// probe and a poll), restoring the old version without blame.
 func (w *Watchdog) waitConfirm(ctx context.Context, p Pending, started time.Time) (confirmed, blame bool, err error) {
 	deadline, hard := started.Add(ConfirmWindow), started.Add(MaxBlameWait)
 	relayDown := false
@@ -239,14 +243,20 @@ func (w *Watchdog) waitConfirm(ctx context.Context, p Pending, started time.Time
 		now := w.now()
 		lastProbe = now
 		switch {
-		case up && relayDown:
+		case up && !relayDown:
+			// A whole window with the relay answering every probe.
+			return false, true, nil
+		case !now.Before(hard):
+			// The hard limit always wins: the relay failed a probe in this
+			// window (or answers not at all), so the new version had no fair
+			// window; restore without blame. A fresh window is given only
+			// before hard, so the wait ends by hard + relayBackWindow (plus
+			// a probe and a poll).
+			return false, false, nil
+		case up:
 			w.logf("update: the relay answers again; RemoteHelp %s gets %v more to reconnect", p.To, relayBackWindow)
 			relayDown = false
 			deadline = now.Add(relayBackWindow)
-		case up:
-			return false, true, nil
-		case !now.Before(hard):
-			return false, false, nil
 		default:
 			relayDown = true
 			deadline = earlier(now.Add(blameExtend), hard)

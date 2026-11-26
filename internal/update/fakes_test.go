@@ -45,19 +45,25 @@ type server struct {
 	// onManifest, if set, is called on each manifest request before it is
 	// answered.
 	onManifest func()
+	// manifestStatus, if set, decides each manifest request's status (0:
+	// served), instead of status.
+	manifestStatus func() int
 }
 
 func newServer(t *testing.T, rec *updatetest.Recorder) *server {
 	s := &server{rec: rec}
 	s.srv = httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		s.mu.Lock()
-		m, exe, status, hook := s.manifest, s.exe, s.status, s.onManifest
+		m, exe, status, hook, decide := s.manifest, s.exe, s.status, s.onManifest, s.manifestStatus
 		s.mu.Unlock()
 		switch r.URL.Path {
 		case "/v1/update/manifest":
 			s.rec.Record("GET manifest")
 			if hook != nil {
 				hook()
+			}
+			if decide != nil {
+				status = decide()
 			}
 			if status != 0 {
 				w.WriteHeader(status)
@@ -299,4 +305,12 @@ func (s *server) onManifestRequest(f func()) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	s.onManifest = f
+}
+
+// decideManifest sets the function that decides each manifest request's
+// status (0: served).
+func (s *server) decideManifest(f func() int) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.manifestStatus = f
 }

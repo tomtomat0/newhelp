@@ -128,7 +128,9 @@ waits up to 30 minutes while the relay does not answer, then puts the
 previous version back without skipping the new one. Once the relay answers
 again after any of these checks failed (also an outage that ends within the
 first 2 minutes), the new version gets 2 more minutes to reconnect before it
-is blamed. Installing an older one-time `helper.exe` over a newer
+is blamed; no such extra time starts after the 30 minutes, so a relay that
+keeps failing and answering again also ends with the previous version put
+back without skipping the new one. Installing an older one-time `helper.exe` over a newer
 auto-updated one keeps the newer program.
 
 **PCs set up before updates existed** (M3a builds, version 0.0.0, no release

@@ -13,9 +13,11 @@ import (
 func TestWatchdogWithinCheckGuard(t *testing.T) {
 	beforeStart := stopWait + // the old service stops
 		(replaceTries-1)*replaceRetry // Replace retried
-	// The hard limit of the confirm wait, then at worst: a 30 s probe that
-	// began just before it, a poll, the final probe (timing out too).
-	wait := MaxBlameWait + probeTimeout + confirmPoll + probeTimeout
+	// The confirm wait at worst: a fresh window can still start just before
+	// the hard limit (never after it, N1), so it ends before
+	// MaxBlameWait+relayBackWindow; then a 30 s probe that began just before
+	// that, a poll, and the final probe (timing out too).
+	wait := MaxBlameWait + relayBackWindow + probeTimeout + confirmPoll + probeTimeout
 	rollback := stopTimeout + // stop the new version
 		(replaceTries-1)*replaceRetry // Replace retried
 	worst := beforeStart + wait + rollback
