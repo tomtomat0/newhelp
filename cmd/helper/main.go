@@ -13,6 +13,7 @@
 //	helper.exe install [--lang de|en]
 //	helper.exe uninstall [--lang de|en]
 //	helper.exe service
+//	helper.exe agent [--turn-off] [--lang de|en]
 //
 // --console uses the console instead of the window (no screen view);
 // --no-admin skips asking for administrator rights, for testing.
@@ -26,7 +27,10 @@
 //
 // service is the RemoteHelp service when permanent access is on, started
 // by Windows as LocalSystem (`"…\helper.exe" service`); it starts the
-// session part (`helper.exe agent`) in each user's session.
+// session part (`helper.exe agent`) in each user's session, which shows the
+// tray icon while permanent access is on, the banner while someone is
+// connected, the questions and the summaries; `agent --turn-off` (the Start
+// menu entry) turns permanent access off without administrator rights.
 package main
 
 import (
@@ -95,6 +99,8 @@ func run() int {
 			return runUninstall(os.Args[2:])
 		case "finish-uninstall":
 			return runFinishUninstall(os.Args[2:])
+		case "agent":
+			return runAgent(os.Args[2:])
 		}
 	}
 

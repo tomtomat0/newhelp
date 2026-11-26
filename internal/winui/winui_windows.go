@@ -2,6 +2,7 @@ package winui
 
 import (
 	"errors"
+	"runtime"
 	"strings"
 	"sync"
 	"unsafe"
@@ -84,6 +85,8 @@ var (
 
 const (
 	wsOverlapped   = 0x00000000
+	wsPopup        = 0x80000000
+	wsBorder       = 0x00800000
 	wsCaption      = 0x00C00000
 	wsSysMenu      = 0x00080000
 	wsMinimizeBox  = 0x00020000
@@ -99,6 +102,7 @@ const (
 
 	wsExTopmost    = 0x00000008
 	wsExClientEdge = 0x00000200
+	wsExToolWindow = 0x00000080
 
 	cwUseDefault = 0x80000000
 
@@ -112,6 +116,7 @@ const (
 	wmCtlColorStatic  = 0x0138
 	wmLButtonUp       = 0x0202
 	wmLButtonDblClk   = 0x0203
+	wmRButtonUp       = 0x0205
 	wmDPIChanged      = 0x02E0
 	wmApp             = 0x8000
 	wmRun             = wmApp + 1 // run the functions queued by Post
@@ -128,6 +133,7 @@ const (
 	swMinimize        = 6
 	swRestore         = 9
 	msgfltAllow       = 1
+	swpNoSize         = 0x0001
 	swpNoMove         = 0x0002
 	swpNoZOrder       = 0x0004
 	swpNoActivate     = 0x0010
@@ -135,6 +141,8 @@ const (
 	flashwAll         = 0x00000003
 	flashwTimerNoFG   = 0x0000000C
 	idiInformation    = 32516
+	idiApplication    = 32512
+	spiGetWorkArea    = 0x0030
 	idcArrow          = 32512
 	colorWindow       = 5
 	colorWindowText   = 8
@@ -145,6 +153,8 @@ const (
 	dpiAwarenessPerMonitorV2 = ^uintptr(3)
 	// gwlStyle is GWL_STYLE (-16).
 	gwlStyle = ^uintptr(15)
+	// gwlExStyle is GWL_EXSTYLE (-20).
+	gwlExStyle = ^uintptr(19)
 )
 
 // Message box flags for MessageBox.
@@ -155,6 +165,8 @@ const (
 	MBIconWarning     = 0x00000030
 	MBIconInformation = 0x00000040
 	MBSetForeground   = 0x00010000
+	MBDefButton2      = 0x00000100
+	MBTopMost         = 0x00040000
 )
 
 // MessageBox results.
@@ -230,6 +242,9 @@ type Options struct {
 	// be smaller than Width x Height when the screen's work area is (see
 	// ClientSize), so lay out from ClientSize.
 	OnResize func(cx, cy int)
+	// Popup makes a window without title bar, close box or taskbar button,
+	// with a thin border: a banner. Alt+F4 still calls OnClose.
+	Popup bool
 }
 
 // Window is a top-level window and its controls. Its methods, except Post,
@@ -249,6 +264,11 @@ type Window struct {
 
 	trayOn  bool
 	trayTip string
+	// trayWanted: AddTray was called and RemoveTray not since, so the icon
+	// is added again (or at last) when Explorer's taskbar starts.
+	trayWanted bool
+	trayIcon   TrayIcon
+	trayMenu   []MenuItem
 	// taskbarFilterErr is why TaskbarCreated could not be let through
 	// UIPI, if it could not (see allowTaskbarCreated).
 	taskbarFilterErr error
@@ -359,13 +379,11 @@ func NewWindow(o Options) (*Window, error) {
 		byID:   map[uint16]*Control{},
 		nextID: firstControlID,
 		gone:   make(chan struct{}),
-	}
-	var ex uintptr
-	if o.TopMost {
-		ex |= wsExTopmost
+		// M2 shows the tray only while connected.
+		trayIcon: TrayConnected,
 	}
 	inst, _, _ := procGetModuleHandleW.Call(0)
-	hwnd, _, err := procCreateWindowExW.Call(ex,
+	hwnd, _, err := procCreateWindowExW.Call(w.exStyle(),
 		uintptr(unsafe.Pointer(utf16Ptr(className))),
 		uintptr(unsafe.Pointer(utf16Ptr(o.Title))),
 		w.style(),
@@ -407,14 +425,21 @@ func allowTaskbarCreated(hwnd uintptr) error {
 }
 
 func (w *Window) style() uintptr {
+	if w.opts.Popup {
+		return wsPopup | wsBorder | wsClipChildren
+	}
 	return wsOverlapped | wsCaption | wsSysMenu | wsMinimizeBox | wsClipChildren
 }
 
 func (w *Window) exStyle() uintptr {
+	var ex uintptr
 	if w.opts.TopMost {
-		return wsExTopmost
+		ex |= wsExTopmost
 	}
-	return 0
+	if w.opts.Popup {
+		ex |= wsExToolWindow
+	}
+	return ex
 }
 
 // resize sets the window's size so its client area is Width x Height DIPs
@@ -463,6 +488,78 @@ var workAreaOf = func(hwnd uintptr) (rect, bool) {
 		return rect{}, false
 	}
 	return mi.Work, true
+}
+
+// primaryWorkArea returns the primary monitor's work area (the screen less
+// the taskbar) in pixels. Tests replace it.
+var primaryWorkArea = func() (rect, bool) {
+	var r rect
+	if ok, _, _ := procSystemParametersInfoW.Call(spiGetWorkArea, 0, uintptr(unsafe.Pointer(&r)), 0); ok == 0 {
+		return rect{}, false
+	}
+	return r, true
+}
+
+// MoveTopCentre moves the window to the top centre of the primary monitor's
+// work area, keeping its size.
+func (w *Window) MoveTopCentre() {
+	work, ok := primaryWorkArea()
+	if !ok {
+		return
+	}
+	var r rect
+	procGetWindowRect.Call(w.hwnd, uintptr(unsafe.Pointer(&r)))
+	cx := r.Right - r.Left
+	x := work.Left + (work.Right-work.Left-cx)/2
+	procSetWindowPos.Call(w.hwnd, 0, uintptr(x), uintptr(work.Top), 0, 0, swpNoSize|swpNoZOrder|swpNoActivate)
+}
+
+// MoveCentre moves the window to the centre of the primary monitor's work
+// area, keeping its size.
+func (w *Window) MoveCentre() {
+	work, ok := primaryWorkArea()
+	if !ok {
+		return
+	}
+	var r rect
+	procGetWindowRect.Call(w.hwnd, uintptr(unsafe.Pointer(&r)))
+	x := work.Left + (work.Right-work.Left-(r.Right-r.Left))/2
+	y := work.Top + max(0, (work.Bottom-work.Top-(r.Bottom-r.Top))/2)
+	procSetWindowPos.Call(w.hwnd, 0, uintptr(x), uintptr(y), 0, 0, swpNoSize|swpNoZOrder|swpNoActivate)
+}
+
+// SetClientSize makes the client area cx x cy DIPs (shrunk to fit the work
+// area, as at creation). It does not move the controls.
+func (w *Window) SetClientSize(cx, cy int) {
+	w.opts.Width, w.opts.Height = cx, cy
+	w.resize()
+}
+
+// Start makes a window on a new goroutine locked to its own OS thread: it
+// calls NewWindow(o), then setup (on that thread, to add the controls), then
+// Loop. It returns once setup has run, or NewWindow's error.
+func Start(o Options, setup func(w *Window)) (*Window, error) {
+	type made struct {
+		w   *Window
+		err error
+	}
+	ready := make(chan made, 1)
+	go func() {
+		runtime.LockOSThread()
+		defer runtime.UnlockOSThread()
+		w, err := NewWindow(o)
+		if err != nil {
+			ready <- made{nil, err}
+			return
+		}
+		if setup != nil {
+			setup(w)
+		}
+		ready <- made{w, nil}
+		w.Loop()
+	}()
+	m := <-ready
+	return m.w, m.err
 }
 
 // ClientSize returns the size of the client area in DIPs. It is Width x
@@ -714,6 +811,9 @@ func wndProc(hwnd, m, wp, lp uintptr) uintptr {
 		return 0
 	case wmCommand:
 		id := uint16(wp)
+		if lp == 0 && runMenuItem(w.trayMenu, id) {
+			return 0 // a tray menu command
+		}
 		switch id {
 		case idCancel: // Esc
 			if w.opts.EscCloses {
@@ -745,15 +845,23 @@ func wndProc(hwnd, m, wp, lp uintptr) uintptr {
 		return 0
 	case wmTray:
 		switch uint16(lp) {
-		case wmLButtonUp, wmLButtonDblClk:
-			w.restore()
+		case wmLButtonUp, wmRButtonUp:
+			if len(w.trayMenu) > 0 {
+				w.showTrayMenu()
+			} else if uint16(lp) == wmLButtonUp {
+				w.restore()
+			}
+		case wmLButtonDblClk:
+			if len(w.trayMenu) == 0 {
+				w.restore()
+			}
 		}
 		return 0
 	case wmNCDestroy:
 		w.cleanup()
 		procPostQuitMessage.Call(0)
 	}
-	if m == taskbarCreated && taskbarCreated != 0 && w.trayOn {
+	if m == taskbarCreated && taskbarCreated != 0 && (w.trayOn || w.trayWanted) {
 		w.trayOn = false
 		w.AddTray(w.trayTip)
 	}

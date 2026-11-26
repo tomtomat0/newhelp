@@ -299,6 +299,9 @@ func (c *Control) SetDefault() {
 	c.send(bmSetStyle, bsDefPushButton, 1)
 }
 
+// IsDefault reports whether the button is the default button (SetDefault).
+func (c *Control) IsDefault() bool { return c.w.defID == c.id }
+
 // AddLine appends s to a list box, drops the oldest lines beyond 500 and
 // scrolls to the end.
 func (c *Control) AddLine(s string) {

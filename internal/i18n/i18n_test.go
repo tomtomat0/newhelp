@@ -111,3 +111,37 @@ func TestBriefStrings(t *testing.T) {
 		}
 	}
 }
+
+// TestSessionPartStrings: the session part's texts, as the M3a plan gives
+// them.
+func TestSessionPartStrings(t *testing.T) {
+	want := map[string][2]string{
+		"tray_permanent":      {"RemoteHelp: %s can connect to this PC.", "RemoteHelp: %s kann sich mit diesem PC verbinden."},
+		"tray_connected_perm": {"RemoteHelp: %s is connected", "RemoteHelp: %s ist verbunden"},
+		"menu_activity":       {"Show activity", "Aktivität anzeigen"},
+		"menu_turn_off":       {"Turn off permanent access", "Dauerhaften Zugang ausschalten"},
+		"menu_end":            {"End session", "Sitzung beenden"},
+		"banner_permanent":    {"● %s is connected – %s", "● %s ist verbunden – %s"},
+		"end_confirm":         {"End the session with %s?", "Sitzung mit %s beenden?"},
+		"btn_end_turn_off":    {"End and turn off permanent access", "Beenden und dauerhaften Zugang ausschalten"},
+		"btn_cancel":          {"Cancel", "Abbrechen"},
+		"btn_ok":              {"OK", "OK"},
+		"summary_title":       {"While you were away", "Während Sie nicht da waren"},
+		"summary_head": {"%s was connected to this PC from %s to %s. This was done:",
+			"%s war von %s bis %s mit diesem PC verbunden. Das wurde gemacht:"},
+		"turn_off_q": {"Turn off permanent access for %s? %s will no longer be able to connect to this PC without you.",
+			"Dauerhaften Zugang für %s ausschalten? %s kann sich dann nicht mehr ohne Sie mit diesem PC verbinden."},
+		"turn_off_done": {"Permanent access is off.", "Der dauerhafte Zugang ist ausgeschaltet."},
+		"turn_off_none": {"Permanent access is not on.", "Der dauerhafte Zugang ist nicht eingeschaltet."},
+		"turn_off_failed": {"RemoteHelp is not responding. Try again in a minute.",
+			"RemoteHelp antwortet nicht. Versuchen Sie es in einer Minute noch einmal."},
+	}
+	for k, w := range want {
+		if got := T("en", k); got != w[0] {
+			t.Errorf("en %s = %q, want %q", k, got, w[0])
+		}
+		if got := T("de", k); got != w[1] {
+			t.Errorf("de %s = %q, want %q", k, got, w[1])
+		}
+	}
+}
