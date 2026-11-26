@@ -3,12 +3,12 @@ package agent
 import (
 	"context"
 	"errors"
-	"fmt"
 	"runtime"
 	"strings"
 	"sync"
 	"time"
 
+	"github.com/tomtomat0/newhelp/internal/helper"
 	"github.com/tomtomat0/newhelp/internal/i18n"
 	"github.com/tomtomat0/newhelp/internal/link"
 	"github.com/tomtomat0/newhelp/internal/proto"
@@ -39,15 +39,6 @@ const (
 	// maxLine is the most characters of an activity or summary line shown.
 	maxLine = 300
 )
-
-// Banner colours, as 0x00BBGGRR (M2's connected banner).
-const (
-	connectedFG = 0x00FFFFFF
-	connectedBG = 0x00327D2E // green, RGB(46,125,50)
-)
-
-// allowDelay is how long Allow stays disabled once a question opens (M2).
-const allowDelay = time.Second
 
 // resync is how long after a click on the screen view box the boxes show
 // the service's state again (it says nothing if it refuses to switch on).
@@ -108,14 +99,14 @@ type actWin struct {
 	u                                *PartUI
 	w                                *winui.Window
 	prompt, allow, deny, title, list *winui.Control
-	ask                              *question
+	asker                            *winui.Asker[*question]
 	shown, placed                    bool
 }
 
-// question is an open Allow/Deny question.
+// question is an Allow/Deny question in the activity window.
 type question struct {
-	screen bool
-	answer chan bool // buffered
+	text   string
+	screen bool // a screen view question
 }
 
 // endWin is the End session confirmation.
@@ -140,7 +131,7 @@ type sumWin struct {
 func NewPartUI(lang string, a Actions) (*PartUI, error) { return newPartUI(lang, a, false) }
 
 func newPartUI(lang string, a Actions, hidden bool) (*PartUI, error) {
-	u := &PartUI{lang: lang, a: a, hidden: hidden, allowDelay: allowDelay, sums: map[*sumWin]bool{}}
+	u := &PartUI{lang: lang, a: a, hidden: hidden, allowDelay: winui.AllowDelay, sums: map[*sumWin]bool{}}
 	u.msgBox = func(owner *winui.Window, text string, flags uint32) int {
 		return winui.MessageBox(owner, title, text, flags)
 	}
@@ -164,52 +155,16 @@ func newPartUI(lang string, a Actions, hidden bool) (*PartUI, error) {
 // NewPartUI.
 func (u *PartUI) Loop() { u.tray.Loop() }
 
-// Wait waits until the client has closed the messages TurnedOff showed.
+// Wait waits until the client has closed the messages TurnedOff and
+// RequestFailed showed.
 // Call it after Loop, before exiting.
 func (u *PartUI) Wait() { u.notices.Wait() }
 
-func (u *PartUI) text(key string, args ...any) string {
-	s := i18n.T(u.lang, key)
-	if len(args) > 0 {
-		s = fmt.Sprintf(s, args...)
-	}
-	return s
-}
+func (u *PartUI) text(key string, args ...any) string { return i18n.Tf(u.lang, key, args...) }
 
 // name is the supporter's name fit to show: printable, cut, "Your
 // supporter" if nothing is left.
 func (u *PartUI) name(s string) string { return DisplayName(u.lang, s) }
-
-// modeText names mode as the Allow question does.
-func (u *PartUI) modeText(mode proto.Mode) string {
-	if mode == proto.ModeAuto {
-		return u.text("mode_auto")
-	}
-	return u.text("mode_supervised")
-}
-
-// bannerMode names mode as M2's banner does (shorter).
-func (u *PartUI) bannerMode(mode proto.Mode) string {
-	if mode == proto.ModeAuto {
-		return u.text("banner_auto")
-	}
-	return u.text("mode_supervised")
-}
-
-// call runs f on w's thread and waits; false if w is gone.
-func call(w *winui.Window, f func()) bool {
-	ran := make(chan struct{})
-	w.Post(func() {
-		f()
-		close(ran)
-	})
-	select {
-	case <-ran:
-		return true
-	case <-w.Destroyed():
-		return false
-	}
-}
 
 // SetStatus shows the status: the tray (always, with the connected icon and
 // End session while connected) and the banner while connected.
@@ -280,14 +235,19 @@ func (u *PartUI) retryTray() {
 }
 
 // showActivity opens the activity window (any thread).
-func (u *PartUI) showActivity() { u.act.w.Post(u.act.show) }
+func (u *PartUI) showActivity() {
+	u.act.w.Post(func() {
+		u.act.show()
+		u.act.w.Flash()
+	})
+}
 
 // screenClicked switches screen view on or off from the banner's box or the
 // menu (any thread). Ticking it while the supporter asks answers Allow.
 func (u *PartUI) screenClicked(on bool) {
 	u.act.w.Post(func() {
-		if on && u.act.ask != nil && u.act.ask.screen {
-			u.act.answer(true)
+		if q, open := u.act.asker.Current(); on && open && q.screen {
+			u.act.asker.Answer(true)
 			return
 		}
 		u.a.ScreenView(on)
@@ -326,7 +286,22 @@ func (u *PartUI) TurnedOff(err error) {
 	default:
 		key, icon = "turn_off_failed", winui.MBIconError
 	}
-	text := u.text(key)
+	u.notice(u.text(key), icon)
+}
+
+// RequestFailed tells the client plainly that their End session or screen
+// view switch did not go through.
+func (u *PartUI) RequestFailed(typ string, err error) {
+	key := "screen_failed"
+	if typ == link.TEndSession {
+		key = "end_failed"
+	}
+	u.notice(u.text(key), winui.MBIconError)
+}
+
+// notice shows text in a message box of its own, on its own thread, so no
+// window waits for it; Wait waits for it.
+func (u *PartUI) notice(text string, icon uint32) {
 	u.notices.Add(1)
 	go func() {
 		defer u.notices.Done()
@@ -378,7 +353,7 @@ func (u *PartUI) newBanner() (*bannerWin, error) {
 		b.text.SetSingleLine(true)
 		b.text.SetFont(10, true)
 		for _, c := range []*winui.Control{b.edge, b.text} {
-			c.SetColors(connectedFG, connectedBG)
+			c.SetColors(winui.ConnectedFG, winui.ConnectedBG)
 		}
 		b.screen = w.CheckBox(0, 10, 160, 24, u.text("screen_toggle"), u.screenClicked)
 		b.end = w.Button(0, 5, 120, btnH, u.text("btn_end"), u.openEnd)
@@ -426,7 +401,7 @@ func (u *PartUI) updateBanner(st link.Status, name string) {
 		}
 		return
 	}
-	b.text.SetText(u.text("banner_permanent", name, u.bannerMode(st.Mode)))
+	b.text.SetText(u.text("banner_permanent", name, helper.BannerMode(u.lang, st.Mode)))
 	b.screen.SetChecked(st.ScreenOn)
 	u.layoutBanner(b) // for the new text
 	if !b.shown {
@@ -451,15 +426,25 @@ func (u *PartUI) newActivity() (*actWin, error) {
 		inner := actW - 2*margin
 		a.prompt = w.Label(margin, 12, inner, 60, "")
 		a.prompt.SetFont(11, false)
+		a.prompt.Show(false)
 		// Neither is the default; Deny comes first in the Tab order.
-		a.deny = w.Button(margin+142, 0, 130, btnH, u.text("btn_deny"), func() { a.answer(false) })
-		a.allow = w.Button(margin, 0, 130, btnH, u.text("btn_allow"), func() { a.answer(true) })
+		a.deny = w.Button(margin+142, 0, 130, btnH, u.text("btn_deny"), nil)
+		a.allow = w.Button(margin, 0, 130, btnH, u.text("btn_allow"), nil)
 		a.title = w.Label(margin, 0, inner, 20, u.text("activity"))
 		a.title.SetFont(9, true)
 		a.list = w.ListBox(margin, 0, inner, 100)
-		for _, c := range []*winui.Control{a.prompt, a.allow, a.deny} {
-			c.Show(false)
-		}
+		// The M2 question panel: the question above the list.
+		a.asker = winui.NewAsker(w, winui.AskerOptions[*question]{
+			Allow: a.allow, Deny: a.deny,
+			Focus: a.list, // a key pressed meanwhile can't answer
+			Show: func(q *question) {
+				a.prompt.SetText(q.text)
+				a.prompt.Show(true)
+				a.show()
+			},
+			Hide:    func(*question) { a.prompt.Show(false) },
+			Changed: a.layout,
+		})
 		a.layout()
 	})
 	if err != nil {
@@ -471,7 +456,7 @@ func (u *PartUI) newActivity() (*actWin, error) {
 // layout stacks the open question (if any) above the activity list (its
 // thread).
 func (a *actWin) layout() {
-	if a.list == nil {
+	if a.asker == nil {
 		return
 	}
 	inner := actW - 2*margin
@@ -501,112 +486,40 @@ func (a *actWin) show() {
 		a.w.MoveCentre()
 	}
 	a.w.Show()
-	a.w.Flash()
 }
 
 // close hides the window; an open question is answered Deny (its thread).
 func (a *actWin) close() {
-	if a.ask != nil {
-		a.answer(false)
-	}
+	a.asker.Answer(false)
 	a.shown = false
 	a.w.Hide()
-}
-
-// open shows q with text (its thread), closing an older one with Deny. The
-// focus goes to the list and Allow stays disabled for allowDelay, so a key
-// or click meant for something else can't answer it.
-func (a *actWin) open(q *question, text string) {
-	if old := a.ask; old != nil {
-		a.closeQuestion(old)
-		old.answer <- false
-	}
-	a.ask = q
-	a.prompt.SetText(text)
-	for _, c := range []*winui.Control{a.prompt, a.allow, a.deny} {
-		c.Show(true)
-	}
-	delay := a.u.allowDelay
-	a.allow.Enable(delay <= 0)
-	if delay > 0 {
-		time.AfterFunc(delay, func() {
-			a.w.Post(func() {
-				if a.ask == q {
-					a.allow.Enable(true)
-				}
-			})
-		})
-	}
-	a.layout()
-	a.show()
-	a.list.Focus()
-}
-
-// closeQuestion hides q if it is still open (its thread).
-func (a *actWin) closeQuestion(q *question) {
-	if q == nil || a.ask != q {
-		return
-	}
-	a.ask = nil
-	for _, c := range []*winui.Control{a.prompt, a.allow, a.deny} {
-		c.Show(false)
-	}
-	a.layout()
 }
 
 // closeScreenQuestion closes an open screen view question with Deny: the
 // session has ended (its thread).
 func (a *actWin) closeScreenQuestion() {
-	if q := a.ask; q != nil && q.screen {
-		a.closeQuestion(q)
-		q.answer <- false
+	if q, open := a.asker.Current(); open && q.screen {
+		a.asker.Cancel()
 	}
 }
 
-// answer answers the open question (its thread).
-func (a *actWin) answer(yes bool) {
-	q := a.ask
-	if q == nil {
-		return
-	}
-	a.closeQuestion(q)
-	q.answer <- yes
-}
-
-// ask shows q and waits for the answer; false when ctx ends (closing it)
-// or the window is gone.
-func (u *PartUI) ask(ctx context.Context, q *question, text string) bool {
-	if ctx.Err() != nil || !call(u.act.w, func() { u.act.open(q, text) }) {
-		return false
-	}
-	select {
-	case yes := <-q.answer:
-		return yes
-	case <-ctx.Done():
-		// Too late (no answer in time, or the link closed): Deny.
-		call(u.act.w, func() { u.act.closeQuestion(q) })
-		return false
-	case <-u.act.w.Destroyed():
-		return false
-	}
-}
-
-// AskAllow asks whether supporter may connect in mode (Allow, Deny).
+// AskAllow asks whether supporter may connect in mode (Allow, Deny; Allow
+// disabled for a second). It returns false, closing the question, when ctx
+// ends.
 func (u *PartUI) AskAllow(ctx context.Context, supporter string, mode proto.Mode) bool {
-	q := &question{answer: make(chan bool, 1)}
-	return u.ask(ctx, q, u.text("allow_prompt", u.name(supporter), u.modeText(mode)))
+	q := &question{text: u.text("allow_prompt", u.name(supporter), helper.ModeText(u.lang, mode))}
+	return u.act.asker.Ask(ctx, winui.NewQuestion(q), u.allowDelay, nil)
 }
 
 // AskScreen asks whether supporter may see the screen, giving note as the
 // reason if there is one.
 func (u *PartUI) AskScreen(ctx context.Context, supporter, note string) bool {
-	q := &question{screen: true, answer: make(chan bool, 1)}
 	name := u.name(supporter)
 	text := u.text("screen_prompt", name)
 	if note = textsafe.Cut(note, maxName); note != "" {
 		text = u.text("screen_prompt_note", name, note)
 	}
-	return u.ask(ctx, q, text)
+	return u.act.asker.Ask(ctx, winui.NewQuestion(&question{text: text, screen: true}), u.allowDelay, nil)
 }
 
 // AddActivity adds line to the activity list (the last 500 lines stay).

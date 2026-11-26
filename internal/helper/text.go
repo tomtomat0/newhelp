@@ -45,10 +45,10 @@ func supporterName(name string) string {
 	return noteOr(name, "?")
 }
 
-// modeText names mode for the helpee in lang, as the Allow question and the
+// ModeText names mode for the helpee in lang, as the Allow question and the
 // activity log say it: "changes need approval" or "automatic – changes
-// without asking".
-func modeText(lang string, mode proto.Mode) string {
+// without asking". The session part uses it too.
+func ModeText(lang string, mode proto.Mode) string {
 	if mode == proto.ModeAuto {
 		return i18n.T(lang, "mode_auto")
 	}
@@ -126,4 +126,14 @@ func BusyName(lang string, err error) string {
 		}
 	}
 	return i18n.T(lang, "your_supporter")
+}
+
+// BannerMode names mode in lang for a connected banner (M2's window and the
+// session part's), which has room for less than the Allow question:
+// "changes need approval" or "changes without asking".
+func BannerMode(lang string, mode proto.Mode) string {
+	if mode == proto.ModeAuto {
+		return i18n.T(lang, "banner_auto")
+	}
+	return i18n.T(lang, "mode_supervised")
 }

@@ -1,6 +1,8 @@
 // Package i18n holds the German and English text the helpee sees.
 package i18n
 
+import "fmt"
+
 // messages maps language to key to text. Texts with placeholders are
 // fmt.Sprintf formats; both languages use the same placeholders.
 var messages = map[string]map[string]string{
@@ -88,6 +90,8 @@ var messages = map[string]map[string]string{
 		"turn_off_none":       "Permanent access is not on.",
 		"turn_off_failed":     "RemoteHelp is not responding. Try again in a minute.",
 		"turn_off_error":      "Permanent access could not be turned off. Try again in a minute.",
+		"end_failed":          "The session could not be ended: RemoteHelp is not responding. Try again in a minute.",
+		"screen_failed":       "Screen view could not be switched: RemoteHelp is not responding. Try again in a minute.",
 	},
 	"de": {
 		"code_title":          "Ihr Code:",
@@ -173,6 +177,8 @@ var messages = map[string]map[string]string{
 		"turn_off_none":       "Der dauerhafte Zugang ist nicht eingeschaltet.",
 		"turn_off_failed":     "RemoteHelp antwortet nicht. Versuchen Sie es in einer Minute noch einmal.",
 		"turn_off_error":      "Der dauerhafte Zugang konnte nicht ausgeschaltet werden. Versuchen Sie es in einer Minute noch einmal.",
+		"end_failed":          "Die Sitzung konnte nicht beendet werden: RemoteHelp antwortet nicht. Versuchen Sie es in einer Minute noch einmal.",
+		"screen_failed":       "Die Bildschirmansicht konnte nicht umgeschaltet werden: RemoteHelp antwortet nicht. Versuchen Sie es in einer Minute noch einmal.",
 	},
 }
 
@@ -186,4 +192,13 @@ func T(lang, key string) string {
 		return s
 	}
 	return key
+}
+
+// Tf is T formatted with args (fmt.Sprintf); without args it is T.
+func Tf(lang, key string, args ...any) string {
+	s := T(lang, key)
+	if len(args) > 0 {
+		s = fmt.Sprintf(s, args...)
+	}
+	return s
 }

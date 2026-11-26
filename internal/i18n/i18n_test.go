@@ -135,6 +135,10 @@ func TestSessionPartStrings(t *testing.T) {
 		"turn_off_none": {"Permanent access is not on.", "Der dauerhafte Zugang ist nicht eingeschaltet."},
 		"turn_off_failed": {"RemoteHelp is not responding. Try again in a minute.",
 			"RemoteHelp antwortet nicht. Versuchen Sie es in einer Minute noch einmal."},
+		"end_failed": {"The session could not be ended: RemoteHelp is not responding. Try again in a minute.",
+			"Die Sitzung konnte nicht beendet werden: RemoteHelp antwortet nicht. Versuchen Sie es in einer Minute noch einmal."},
+		"screen_failed": {"Screen view could not be switched: RemoteHelp is not responding. Try again in a minute.",
+			"Die Bildschirmansicht konnte nicht umgeschaltet werden: RemoteHelp antwortet nicht. Versuchen Sie es in einer Minute noch einmal."},
 	}
 	for k, w := range want {
 		if got := T("en", k); got != w[0] {
@@ -143,5 +147,17 @@ func TestSessionPartStrings(t *testing.T) {
 		if got := T("de", k); got != w[1] {
 			t.Errorf("de %s = %q, want %q", k, got, w[1])
 		}
+	}
+}
+
+func TestTf(t *testing.T) {
+	if got := Tf("de", "end_confirm", "Tom"); got != "Sitzung mit Tom beenden?" {
+		t.Errorf("Tf = %q", got)
+	}
+	if got := Tf("en", "btn_ok"); got != "OK" {
+		t.Errorf("Tf without args = %q", got)
+	}
+	if got := Tf("en", "act_screenshot"); got != T("en", "act_screenshot") {
+		t.Errorf("Tf without args = %q", got)
 	}
 }

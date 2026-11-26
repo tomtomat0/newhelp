@@ -76,6 +76,11 @@ type UI interface {
 	// access is off, a *link.RemoteError if the service could not turn it
 	// off, another error if the service did not answer.
 	TurnedOff(err error)
+	// RequestFailed tells the client that their End session (typ
+	// link.TEndSession) or screen view switch (link.TScreenToggle) failed:
+	// the service answered with an error or not at all, and the link is
+	// still open (a closed link ends the session and the part anyway).
+	RequestFailed(typ string, err error)
 	// Off closes everything: permanent access is off.
 	Off()
 }
@@ -316,7 +321,7 @@ func (l *Link) EndSession(turnOff bool) {
 			l.turnOff(ui, link.TEndSession, link.EndSession{TurnOff: true})
 			return
 		}
-		l.request(requestWait, link.TEndSession, link.EndSession{})
+		l.reportFailure(ui, link.TEndSession, l.request(requestWait, link.TEndSession, link.EndSession{}))
 	})
 }
 
@@ -330,7 +335,25 @@ func (l *Link) TurnOff() {
 // lets the unlocked console's part switch it on; the status it sends then
 // shows whether it is.
 func (l *Link) ScreenView(on bool) {
-	l.spawn(func() { l.request(requestWait, link.TScreenToggle, link.ScreenToggle{On: on}) })
+	ui := l.getUI()
+	l.spawn(func() {
+		l.reportFailure(ui, link.TScreenToggle, l.request(requestWait, link.TScreenToggle, link.ScreenToggle{On: on}))
+	})
+}
+
+// reportFailure tells ui that request typ failed with err, unless it did not
+// fail or the link is closed (the service stopped or turned off: the
+// session is over and the part exits).
+func (l *Link) reportFailure(ui UI, typ string, err error) {
+	if err == nil || l.off.Load() || l.ctx.Err() != nil {
+		return
+	}
+	select {
+	case <-l.lc.Done():
+		return
+	default:
+	}
+	ui.RequestFailed(typ, err)
 }
 
 // TurnOff is `helper.exe agent --turn-off` on c (the session's pipe): it

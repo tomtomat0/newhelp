@@ -180,7 +180,7 @@ func (u *lockedUI) logActivity(kind ActivityKind, detail string) {
 func ActivityLine(lang string, mode proto.Mode, supporter string, kind ActivityKind, detail string) string {
 	switch kind {
 	case ActConnected:
-		return fmt.Sprintf(i18n.T(lang, "log_started"), supporterName(detail), modeText(lang, mode))
+		return fmt.Sprintf(i18n.T(lang, "log_started"), supporterName(detail), ModeText(lang, mode))
 	case ActEnded:
 		return fmt.Sprintf(i18n.T(lang, "log_ended"), supporterName(supporter))
 	}

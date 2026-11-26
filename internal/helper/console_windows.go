@@ -52,11 +52,7 @@ func (u *ConsoleUI) freshInput() *bufio.Reader {
 }
 
 func (u *ConsoleUI) text(key string, args ...any) string {
-	s := i18n.T(u.lang, key)
-	if len(args) > 0 {
-		s = fmt.Sprintf(s, args...)
-	}
-	return s
+	return i18n.Tf(u.lang, key, args...)
 }
 
 // Say prints the text for key, formatted with args, on its own line.
@@ -89,7 +85,7 @@ func (u *ConsoleUI) AskAllow(ctx context.Context, supporter string, mode proto.M
 		err  error
 	}
 	for {
-		fmt.Fprintf(u.out, "\n%s ", u.text("allow_q", supporterName(supporter), modeText(u.lang, mode)))
+		fmt.Fprintf(u.out, "\n%s ", u.text("allow_q", supporterName(supporter), ModeText(u.lang, mode)))
 		// Each line is read on its own goroutine so ctx can end the question;
 		// a read left waiting goes on until the process exits, like
 		// WaitRetry's, and what it reads is dropped.

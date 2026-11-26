@@ -319,7 +319,7 @@ func TestPartAskAllow(t *testing.T) {
 	u := tp.u
 	act := u.act
 	promptOpen := func() bool {
-		return act.ask != nil && act.prompt.Visible() && act.allow.Visible() && act.deny.Visible()
+		return act.asker.Open() != nil && act.prompt.Visible() && act.allow.Visible() && act.deny.Visible()
 	}
 
 	for _, tc := range []struct {
@@ -373,7 +373,7 @@ func TestPartAskAllow(t *testing.T) {
 	if waitBool(t, ans) {
 		t.Error("a cancelled prompt answered yes")
 	}
-	waitOn(t, act.w, "the prompt to close", func() bool { return act.ask == nil && !act.prompt.Visible() })
+	waitOn(t, act.w, "the prompt to close", func() bool { return act.asker.Open() == nil && !act.prompt.Visible() })
 }
 
 func TestPartSummaryOK(t *testing.T) {
@@ -541,4 +541,25 @@ func TestPartActivityAndOff(t *testing.T) {
 			t.Fatal("a window survived Off")
 		}
 	}
+}
+
+// TestPartRequestFailed: a failed End session or screen view switch is told
+// plainly.
+func TestPartRequestFailed(t *testing.T) {
+	tp := newTestPartUI(t, "en")
+	for _, tc := range []struct{ typ, want string }{
+		{link.TEndSession, "The session could not be ended: RemoteHelp is not responding. Try again in a minute."},
+		{link.TScreenToggle, "Screen view could not be switched: RemoteHelp is not responding. Try again in a minute."},
+	} {
+		tp.u.RequestFailed(tc.typ, errors.New("context deadline exceeded"))
+		select {
+		case box := <-tp.boxes:
+			if box.text != tc.want {
+				t.Errorf("%s failed: %q, want %q", tc.typ, box.text, tc.want)
+			}
+		case <-time.After(3 * time.Second):
+			t.Fatalf("%s failed: nothing said", tc.typ)
+		}
+	}
+	tp.u.Wait()
 }

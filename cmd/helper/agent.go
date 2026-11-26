@@ -92,12 +92,17 @@ func runPart(lang string, sid uint32) int {
 		return 1
 	}
 	capture := func(context.Context) (proto.Image, error) { return screen.Shot(maxShot) }
+	runDone := make(chan struct{})
 	go func() {
+		defer close(runDone)
 		l.Run(context.Background(), ui, capture, agent.Idle, nil)
 		ui.Off() // the link is closed: close everything and exit
 	}()
 	ui.Loop()
 	c.Close() // ends Run if the windows went first
+	// Run has made its last TurnedOff or RequestFailed call once it returns:
+	// only then can Wait see every message it showed.
+	<-runDone
 	ui.Wait() // the client reads how turning off went
 	return 0
 }

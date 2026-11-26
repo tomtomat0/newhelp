@@ -20,6 +20,7 @@ type fakeUI struct {
 	status    chan link.Status
 	activity  chan string
 	turnedOff chan error
+	failed    chan string
 	off       chan struct{}
 	offOnce   sync.Once
 
@@ -33,6 +34,7 @@ func newFakeUI() *fakeUI {
 		status:    make(chan link.Status, 16),
 		activity:  make(chan string, 16),
 		turnedOff: make(chan error, 4),
+		failed:    make(chan string, 4),
 		off:       make(chan struct{}),
 	}
 }
@@ -47,7 +49,13 @@ func (u *fakeUI) AskScreen(ctx context.Context, supporter, note string) bool {
 }
 func (u *fakeUI) ShowSummary(ctx context.Context, s link.Summary) bool { return u.summary(ctx, s) }
 func (u *fakeUI) TurnedOff(err error)                                  { u.turnedOff <- err }
-func (u *fakeUI) Off()                                                 { u.offOnce.Do(func() { close(u.off) }) }
+func (u *fakeUI) RequestFailed(typ string, err error) {
+	if err == nil {
+		panic("RequestFailed(nil)")
+	}
+	u.failed <- typ
+}
+func (u *fakeUI) Off() { u.offOnce.Do(func() { close(u.off) }) }
 
 // fakeClock is Run's After: every call gets a channel the test fires.
 type fakeClock struct {
@@ -558,5 +566,48 @@ func TestDisplayName(t *testing.T) {
 		if got := DisplayName(tc.lang, tc.in); got != tc.want {
 			t.Errorf("DisplayName(%q, %q) = %q, want %q", tc.lang, tc.in, got, tc.want)
 		}
+	}
+}
+
+// TestAgentRequestFailed: an End session or screen view request the service
+// answers with an error is reported to the client; a good one is not.
+func TestAgentRequestFailed(t *testing.T) {
+	ui := newFakeUI()
+	r := start(t, ui, nil, nil)
+	var fail atomic.Bool
+	r.svc.reply = func(env proto.Envelope) (string, any) {
+		if fail.Load() {
+			return link.TError, proto.Error{Message: "no"}
+		}
+		return link.TAck, nil
+	}
+	r.part.EndSession(false)
+	r.next(t, link.TEndSession)
+	r.part.ScreenView(false)
+	r.next(t, link.TScreenToggle)
+	select {
+	case typ := <-ui.failed:
+		t.Fatalf("RequestFailed(%s) for an acked request", typ)
+	case <-time.After(150 * time.Millisecond):
+	}
+
+	fail.Store(true)
+	r.part.EndSession(false)
+	r.next(t, link.TEndSession)
+	expectFailed(t, ui, link.TEndSession)
+	r.part.ScreenView(false)
+	r.next(t, link.TScreenToggle)
+	expectFailed(t, ui, link.TScreenToggle)
+}
+
+func expectFailed(t *testing.T, ui *fakeUI, want string) {
+	t.Helper()
+	select {
+	case typ := <-ui.failed:
+		if typ != want {
+			t.Errorf("RequestFailed(%s), want %s", typ, want)
+		}
+	case <-time.After(3 * time.Second):
+		t.Fatalf("no RequestFailed(%s)", want)
 	}
 }
