@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"testing"
 
+	"github.com/tomtomat0/newhelp/internal/proto"
 	"github.com/tomtomat0/newhelp/internal/relay"
 	"github.com/tomtomat0/newhelp/internal/secure"
 	"github.com/tomtomat0/newhelp/internal/supporter"
@@ -52,8 +53,44 @@ func TestConnectErrText(t *testing.T) {
 		{&supporter.SessionEndedError{Reason: "connection lost"}, "Session ended (connection lost)."},
 		{errors.New("connect to relay: dial tcp: refused"), "connect to relay: dial tcp: refused"},
 	} {
-		if got := connectErr(tc.err); got != tc.want {
+		if got := connectErr(tc.err, ""); got != tc.want {
 			t.Errorf("connectErr(%v) = %q, want %q", tc.err, got, tc.want)
+		}
+	}
+}
+
+func TestDeviceErrText(t *testing.T) {
+	for _, tc := range []struct {
+		err  error
+		want string
+	}{
+		{supporter.ErrPCBusy, "Someone else is connected to this PC. Try again later."},
+		{fmt.Errorf("start: %w", supporter.ErrPCBusy), "Someone else is connected to this PC. Try again later."},
+		{relay.ErrDeviceOffline, "Müller is offline. The PC must be switched on and connected to the internet."},
+		{relay.ErrDeviceBusy, "Another connection to this PC is being set up. Try again in a minute."},
+		{relay.ErrNoSuchDevice, "The relay does not know this PC any more: permanent access was turned off on the PC or removed. Set it up again in a live session."},
+		{fmt.Errorf("handshake with the PC: %w", secure.ErrPeerKey), "The PC's key does not match the pairing. Do not trust this connection; tell the human supporter."},
+		{supporter.ErrPCRefused, "The connection to the PC ended before the session started: its permanent access may have been turned off or replaced, or the connection dropped. Try again; if it keeps failing, set permanent access up again in a live session."},
+		{supporter.ErrDenied, "The person at the PC did not allow the session (they ended a session less than an hour ago)."},
+		{&supporter.UnknownDeviceError{Target: "X", Known: []string{"A", "B"}}, `Unknown PC "X". Known: A, B.`},
+		{&supporter.UnknownDeviceError{Target: "X"}, `Unknown PC "X". Known: none.`},
+		{&supporter.SessionEndedError{Reason: proto.ReasonEndedAtPC}, "Session ended (the person at the PC ended the session)."},
+		{&supporter.SessionEndedError{Reason: proto.ReasonTurnedOff}, "Session ended (the person at the PC turned permanent access off; set it up again in a live session)."},
+	} {
+		if got := connectErr(tc.err, "Müller"); got != tc.want {
+			t.Errorf("connectErr(%v) = %q, want %q", tc.err, got, tc.want)
+		}
+	}
+	if got := connectErr(supporter.ErrDenied, ""); got != "The helpee did not allow the session." {
+		t.Errorf("code session denial = %q", got)
+	}
+	for err, want := range map[error]string{
+		supporter.ErrNotConfirmed:    "The supporter did not confirm permanent access.",
+		supporter.ErrPermanentDenied: "The helpee did not allow permanent access.",
+		supporter.ErrNotSupported:    "This helper is too old for permanent access; ask the helpee to download the current helper.exe.",
+	} {
+		if got := permanentErr(err); got != want {
+			t.Errorf("permanentErr(%v) = %q, want %q", err, got, want)
 		}
 	}
 }

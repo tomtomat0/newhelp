@@ -16,6 +16,7 @@ import (
 
 	"github.com/modelcontextprotocol/go-sdk/mcp"
 
+	"github.com/tomtomat0/newhelp/internal/proto"
 	"github.com/tomtomat0/newhelp/internal/relay"
 	"github.com/tomtomat0/newhelp/internal/secure"
 	"github.com/tomtomat0/newhelp/internal/supporter"
@@ -43,7 +44,13 @@ func clampTimeout(sec int) time.Duration {
 }
 
 type connectIn struct {
-	Code string `json:"code" jsonschema:"the 8-digit code the helpee read out"`
+	Code string `json:"code" jsonschema:"the 8-digit code the helpee read out, or the name or ID of a PC with permanent access (see list_devices)"`
+}
+
+type consoleUserOut struct {
+	Name    string `json:"name"`
+	SID     string `json:"sid"`
+	Profile string `json:"profile"`
 }
 
 type connectOut struct {
@@ -53,6 +60,37 @@ type connectOut struct {
 	OSVersion string `json:"os_version"`
 	Lang      string `json:"lang"`
 	Mode      string `json:"mode"`
+	// Permanent sessions only.
+	Permanent   bool            `json:"permanent"`
+	ConsoleUser *consoleUserOut `json:"console_user,omitempty"`
+	Locked      bool            `json:"locked"`
+	IdleSec     int64           `json:"idle_sec"`
+	ScreenAway  bool            `json:"screen_away"`
+}
+
+type permanentIn struct {
+	Session string `json:"session" jsonschema:"session ID from connect, such as s1"`
+	PCName  string `json:"pc_name" jsonschema:"your label for the PC, such as Müller office (at most 40 characters, unique)"`
+	Note    string `json:"note,omitempty" jsonschema:"optional; a few plain words in the helpee's language (see connect's lang) shown to the helpee"`
+}
+
+type permanentOut struct {
+	ID         string `json:"id"`
+	Name       string `json:"name"`
+	ScreenAway bool   `json:"screen_away"`
+}
+
+type deviceOut struct {
+	ID         string    `json:"id"`
+	Name       string    `json:"name"`
+	Online     bool      `json:"online"`
+	LastSeen   time.Time `json:"last_seen,omitzero"`
+	Registered bool      `json:"registered"`
+	RelayOnly  bool      `json:"relay_only,omitempty"`
+}
+
+type devicesOut struct {
+	Devices []deviceOut `json:"devices"`
 }
 
 type listIn struct{}
@@ -170,6 +208,10 @@ var endReasons = map[string]string{
 	"helper closed":      "the helpee closed RemoteHelp",
 	"connection lost":    "connection lost",
 	"ended by supporter": "ended by the supporter",
+	// Permanent sessions: the person at the PC ended it or turned permanent
+	// access off.
+	proto.ReasonEndedAtPC: "the person at the PC ended the session",
+	proto.ReasonTurnedOff: "the person at the PC turned permanent access off; set it up again in a live session",
 }
 
 // sessionErr maps a Manager or Session error to the text the agent sees.
@@ -190,9 +232,31 @@ func sessionErr(err error) string {
 	return err.Error()
 }
 
-// connectErr maps a Connect error to the text the agent sees.
-func connectErr(err error) string {
+// permanentErr maps a RequestPermanent error to the text the agent sees.
+func permanentErr(err error) string {
 	switch {
+	case errors.Is(err, supporter.ErrNotConfirmed):
+		return "The supporter did not confirm permanent access."
+	case errors.Is(err, supporter.ErrPermanentDenied):
+		return "The helpee did not allow permanent access."
+	case errors.Is(err, supporter.ErrNotSupported):
+		return "This helper is too old for permanent access; ask the helpee to download the current helper.exe."
+	}
+	return sessionErr(err)
+}
+
+// connectErr maps a Connect error to the text the agent sees. device is the
+// name or ID the agent gave if it connected to a PC with permanent access,
+// "" for a code.
+func connectErr(err error, device string) string {
+	var unknown *supporter.UnknownDeviceError
+	switch {
+	case errors.As(err, &unknown):
+		known := "none"
+		if len(unknown.Known) > 0 {
+			known = strings.Join(unknown.Known, ", ")
+		}
+		return fmt.Sprintf("Unknown PC %q. Known: %s.", unknown.Target, known)
 	case errors.Is(err, secure.ErrWrongCode):
 		return "Wrong code. Ask the helpee to read the new code shown on their screen."
 	case errors.Is(err, relay.ErrNoSuchChannel):
@@ -203,10 +267,67 @@ func connectErr(err error) string {
 		return "Too many attempts. Wait a minute and try again."
 	case errors.Is(err, supporter.ErrNoAnswer):
 		return "The helpee did not answer the Allow prompt."
+	case errors.Is(err, supporter.ErrDenied) && device != "":
+		return "The person at the PC did not allow the session (they ended a session less than an hour ago)."
 	case errors.Is(err, supporter.ErrDenied):
 		return "The helpee did not allow the session."
+	case errors.Is(err, supporter.ErrPCBusy):
+		return "Someone else is connected to this PC. Try again later."
+	case errors.Is(err, supporter.ErrPCRefused):
+		return "The connection to the PC ended before the session started: its permanent access may have been turned off or replaced, or the connection dropped. Try again; if it keeps failing, set permanent access up again in a live session."
+	case errors.Is(err, relay.ErrDeviceOffline):
+		return device + " is offline. The PC must be switched on and connected to the internet."
+	case errors.Is(err, relay.ErrDeviceBusy):
+		return "Another connection to this PC is being set up. Try again in a minute."
+	case errors.Is(err, relay.ErrNoSuchDevice):
+		return "The relay does not know this PC any more: permanent access was turned off on the PC or removed. Set it up again in a live session."
+	case errors.Is(err, secure.ErrPeerKey):
+		return "The PC's key does not match the pairing. Do not trust this connection; tell the human supporter."
 	}
 	return sessionErr(err)
+}
+
+// permanentResult is the text of a finished request_permanent_access and
+// whether it is an error. A bare *supporter.StaleRegistrationError means the
+// pairing worked; joined with another error it did not. Either way the
+// agent is told to ask the human supporter to remove the old registration.
+func permanentResult(d supporter.Device, screenAway bool, err error) (string, bool) {
+	var stale *supporter.StaleRegistrationError
+	note := ""
+	if errors.As(err, &stale) {
+		note = fmt.Sprintf(" Note: the old registration %s could not be removed at the relay; ask the human supporter to run `supporter devices remove %s`.", stale.ID, stale.ID)
+	}
+	if err != nil && err != error(stale) {
+		return permanentErr(err) + note, true
+	}
+	away := "not allowed"
+	if screenAway {
+		away = "allowed"
+	}
+	return fmt.Sprintf("Permanent access set up as %q (device %s). Screen view while away: %s. Connect later with connect(%q).", d.Name, d.ID, away, d.Name) + note, false
+}
+
+// permanentText is what connect tells the agent about a permanent session.
+func permanentText(h proto.Hello) string {
+	s := "Permanent session: scripts run as SYSTEM, so HKCU and $env:USERPROFILE are SYSTEM's. "
+	if u := h.ConsoleUser; u == nil {
+		s += "Nobody is logged in."
+	} else {
+		lock := "unlocked"
+		if h.Locked {
+			lock = "locked"
+		}
+		idle := "unknown"
+		if h.IdleSec >= 0 {
+			idle = fmt.Sprintf("%d min", h.IdleSec/60)
+		}
+		s += fmt.Sprintf("Logged in: %s (SID %s, profile %s; screen %s; idle %s). Use Registry::HKEY_USERS\\%s for their registry.", u.Name, u.SID, u.Profile, lock, idle, u.SID)
+	}
+	away := "not allowed"
+	if h.ScreenAway {
+		away = "allowed"
+	}
+	return s + " Screen view while away: " + away + "."
 }
 
 func unknown(id string) string { return fmt.Sprintf("Unknown session %s.", id) }
@@ -282,20 +403,89 @@ func decodeUTF16(b []byte, be bool) (string, bool) {
 	return string(utf16.Decode(units)), true
 }
 
+// deviceLine is the text of one list_devices entry; relayDown says the
+// relay could not be asked, so the state is unknown.
+func deviceLine(i supporter.DeviceInfo, relayDown bool) string {
+	state := "online"
+	switch {
+	case i.RelayOnly:
+		return fmt.Sprintf("%s  relay only (no key on this PC; remove with supporter devices remove %s)  %s", i.Name, i.ID, i.ID)
+	case relayDown:
+		state = "state unknown"
+	case !i.Registered:
+		state = "not registered at the relay (set permanent access up again in a live session)"
+	case !i.Online && i.LastSeen.IsZero():
+		state = "offline"
+	case !i.Online:
+		state = "offline (last seen " + i.LastSeen.Local().Format("2006-01-02 15:04") + ")"
+	}
+	return fmt.Sprintf("%s  %s  %s", i.Name, state, i.ID)
+}
+
 // New returns the MCP server for m's sessions.
 func New(m *supporter.Manager) *mcp.Server {
 	s := mcp.NewServer(&mcp.Implementation{Name: "remotehelp", Version: "0.1.0"}, nil)
 
 	mcp.AddTool(s, &mcp.Tool{
 		Name:        "connect",
-		Description: "Connect to a helpee's PC using the 8-digit code they read to you. The helpee must allow it in the helper window; the human supporter chooses Supervised or Auto mode. The result gives the helpee's language (lang) to write notes in.",
+		Description: "Connect to a helpee's PC using the 8-digit code they read to you, or to a PC with permanent access by its name or ID (see list_devices; nobody needs to be at the PC). The helpee must allow it in the helper window; the human supporter chooses Supervised or Auto mode. The result gives the helpee's language (lang) to write notes in.",
 	}, func(ctx context.Context, _ *mcp.CallToolRequest, in connectIn) (*mcp.CallToolResult, connectOut, error) {
 		id, h, err := m.Connect(ctx, in.Code)
 		if err != nil {
-			return toolErr[connectOut](connectErr(err))
+			device := ""
+			if _, _, perr := proto.ParseCode(in.Code); perr != nil {
+				device = strings.TrimSpace(in.Code)
+			}
+			return toolErr[connectOut](connectErr(err, device))
 		}
-		out := connectOut{Session: id, Computer: h.Computer, User: h.User, OSVersion: h.OSVersion, Lang: h.Lang, Mode: string(h.Mode)}
-		return textResult(fmt.Sprintf("Connected as %s to %s (user %s) in %s mode. %s", id, h.Computer, h.User, h.Mode, langText(h.Lang))), out, nil
+		out := connectOut{Session: id, Computer: h.Computer, User: h.User, OSVersion: h.OSVersion, Lang: h.Lang, Mode: string(h.Mode),
+			Permanent: h.Permanent, Locked: h.Locked, IdleSec: h.IdleSec, ScreenAway: h.ScreenAway}
+		if u := h.ConsoleUser; u != nil {
+			out.ConsoleUser = &consoleUserOut{Name: u.Name, SID: u.SID, Profile: u.Profile}
+		}
+		msg := fmt.Sprintf("Connected as %s to %s (user %s) in %s mode. %s", id, h.Computer, h.User, h.Mode, langText(h.Lang))
+		if h.Permanent {
+			msg += " " + permanentText(h)
+		}
+		return textResult(msg), out, nil
+	})
+
+	mcp.AddTool(s, &mcp.Tool{
+		Name:        "request_permanent_access",
+		Description: "Ask to set up permanent access to this PC, so you can connect later by name with nobody at the PC. The human supporter confirms first, then the helpee must allow it in the helper window (2 min). pc_name is your label for the PC, such as \"Müller office\" (at most 40 characters, unique).",
+	}, func(ctx context.Context, _ *mcp.CallToolRequest, in permanentIn) (*mcp.CallToolResult, permanentOut, error) {
+		d, res, err := m.RequestPermanent(ctx, in.Session, in.PCName, in.Note)
+		if errors.Is(err, supporter.ErrUnknownSession) {
+			return toolErr[permanentOut](unknown(in.Session))
+		}
+		msg, isErr := permanentResult(d, res.ScreenAway, err)
+		if isErr {
+			return toolErr[permanentOut](msg)
+		}
+		return textResult(msg), permanentOut{ID: d.ID, Name: d.Name, ScreenAway: res.ScreenAway}, nil
+	})
+
+	mcp.AddTool(s, &mcp.Tool{
+		Name:        "list_devices",
+		Description: "List the PCs with permanent access: name, whether online, when last seen, and ID. Connect to one with connect(name).",
+	}, func(ctx context.Context, _ *mcp.CallToolRequest, _ listIn) (*mcp.CallToolResult, devicesOut, error) {
+		infos, err := m.Devices(ctx)
+		if infos == nil && err != nil {
+			return toolErr[devicesOut](err.Error())
+		}
+		out := devicesOut{Devices: []deviceOut{}}
+		var lines []string
+		for _, i := range infos {
+			out.Devices = append(out.Devices, deviceOut{ID: i.ID, Name: i.Name, Online: i.Online, LastSeen: i.LastSeen, Registered: i.Registered, RelayOnly: i.RelayOnly})
+			lines = append(lines, deviceLine(i, err != nil))
+		}
+		if len(lines) == 0 {
+			lines = append(lines, "No PCs with permanent access.")
+		}
+		if err != nil {
+			lines = append(lines, "Note: "+err.Error()+".")
+		}
+		return textResult(strings.Join(lines, "\n")), out, nil
 	})
 
 	mcp.AddTool(s, &mcp.Tool{

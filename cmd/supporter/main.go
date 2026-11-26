@@ -2,11 +2,14 @@
 //
 //	supporter init --relay URL --token TOKEN
 //	supporter mcp [--no-window]
-//	supporter shell CODE
+//	supporter shell CODE|NAME
+//	supporter devices [remove NAME|ID]
+//	supporter key export FILE | import FILE [--force]
 package main
 
 import (
 	"context"
+	"crypto/ed25519"
 	"errors"
 	"flag"
 	"fmt"
@@ -26,15 +29,30 @@ const usage = `RemoteHelp supporter
 
 Usage:
   supporter init --relay URL --token TOKEN
-      Save the relay address and your account token.
+      Save the relay address and your account token, create your supporter
+      key if you have none, and show its fingerprint.
   supporter mcp [--no-window]
       Run the MCP server on stdin/stdout (for Claude Code:
       claude mcp add remotehelp -- supporter mcp). When a session connects,
       a window shows what the AI agent does, live, with buttons to stop the
       current command, require approval (Supervised) or end the session;
       --no-window leaves it out.
-  supporter shell CODE
-      Connect with the helpee's code and run PowerShell interactively.
+  supporter shell CODE|NAME
+      Connect with the helpee's code, or by the name or ID of a PC with
+      permanent access, and run PowerShell interactively.
+  supporter devices
+      List the PCs with permanent access: name, online or offline, ID.
+  supporter devices remove NAME|ID
+      Remove permanent access to a PC (asks first). The PC keeps RemoteHelp
+      installed, but you can no longer connect. Only you can do this; the
+      AI agent has no tool for it.
+  supporter key export FILE
+      Write your supporter key and paired PCs to FILE, encrypted with a
+      passphrase (at least 10 characters), to move to another PC. Does not
+      overwrite FILE.
+  supporter key import FILE [--force]
+      Read such a file. A different key already here is replaced only with
+      --force.
 `
 
 func main() {
@@ -45,7 +63,11 @@ func main() {
 	var err error
 	switch os.Args[1] {
 	case "init":
-		err = initCmd(os.Args[2:])
+		err = initCmd(os.Args[2:], os.Stdout)
+	case "devices":
+		err = devicesCmd(os.Args[2:], os.Stdin, os.Stdout)
+	case "key":
+		err = keyCmd(os.Args[2:], os.Stdin, os.Stdout)
 	case "mcp":
 		err = mcpCmd(os.Args[2:])
 	case "shell":
@@ -66,7 +88,7 @@ func main() {
 	}
 }
 
-func initCmd(args []string) error {
+func initCmd(args []string, out io.Writer) error {
 	fs := flag.NewFlagSet("init", flag.ContinueOnError)
 	relayURL := fs.String("relay", "", "relay URL")
 	token := fs.String("token", "", "account token")
@@ -79,11 +101,19 @@ func initCmd(args []string) error {
 	if err := supporter.SaveConfig(supporter.Config{RelayURL: *relayURL, Token: *token}); err != nil {
 		return err
 	}
-	fmt.Println("Saved", supporter.ConfigPath())
+	fmt.Fprintln(out, "Saved", supporter.ConfigPath())
+	key, err := supporter.LoadOrCreateKey()
+	if err != nil {
+		return fmt.Errorf("supporter key: %w", err)
+	}
+	fmt.Fprintln(out, "Supporter key fingerprint:", supporter.Fingerprint(key.Public().(ed25519.PublicKey)))
 	return nil
 }
 
-// newManager loads the config and opens the audit log.
+// newManager loads the config, the supporter key and the device list, and
+// opens the audit log. The key is created if there is none; the Client does
+// not keep it (a key imported meanwhile is used) and every operation on the
+// device list reads its file again.
 func newManager() (*supporter.Manager, func(), error) {
 	cfg, err := supporter.LoadConfig()
 	if errors.Is(err, os.ErrNotExist) {
@@ -96,7 +126,16 @@ func newManager() (*supporter.Manager, func(), error) {
 	if err != nil {
 		return nil, nil, err
 	}
-	c := &supporter.Client{RelayURL: cfg.RelayURL, Token: cfg.Token, Approver: supporter.DialogApprover{}, Audit: audit}
+	if _, err := supporter.LoadOrCreateKey(); err != nil {
+		audit.Close()
+		return nil, nil, fmt.Errorf("supporter key: %w", err)
+	}
+	devices, err := supporter.LoadDevices()
+	if err != nil {
+		audit.Close()
+		return nil, nil, fmt.Errorf("device list: %w", err)
+	}
+	c := &supporter.Client{RelayURL: cfg.RelayURL, Token: cfg.Token, Approver: supporter.DialogApprover{}, Audit: audit, Devices: devices}
 	return supporter.NewManager(c), func() { audit.Close() }, nil
 }
 
@@ -154,7 +193,7 @@ func endAll(m *supporter.Manager) {
 
 func shellCmd(args []string, in io.Reader, out io.Writer) error {
 	if len(args) != 1 {
-		return errors.New("usage: supporter shell CODE")
+		return errors.New("usage: supporter shell CODE|NAME")
 	}
 	m, closeAudit, err := newManager()
 	if err != nil {

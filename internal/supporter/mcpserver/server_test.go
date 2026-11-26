@@ -49,8 +49,10 @@ func (fakeUI) ModeChanged(proto.Mode)                               {}
 
 type fakeApprover struct {
 	approve bool
+	confirm bool // the supporter confirms permanent access
 	mu      sync.Mutex
 	calls   []supporter.Approval
+	perms   []supporter.PermanentRequest
 }
 
 func (a *fakeApprover) ChooseMode(context.Context) (proto.Mode, error) {
@@ -62,8 +64,11 @@ func (a *fakeApprover) Approve(_ context.Context, ap supporter.Approval) (bool, 
 	a.calls = append(a.calls, ap)
 	return a.approve, nil
 }
-func (a *fakeApprover) ConfirmPermanent(context.Context, supporter.PermanentRequest) (bool, error) {
-	return false, nil
+func (a *fakeApprover) ConfirmPermanent(_ context.Context, r supporter.PermanentRequest) (bool, error) {
+	a.mu.Lock()
+	a.perms = append(a.perms, r)
+	a.mu.Unlock()
+	return a.confirm, nil
 }
 
 // config sets up the helper and the supporter for a test.
@@ -73,6 +78,12 @@ type config struct {
 	screenOn bool // the helpee's screen view is on
 	// sysInfo is what system_info returns; nil means {"os":"Windows 11"}.
 	sysInfo json.RawMessage
+	// devices gives the relay a device registry and the supporter its files
+	// in a fresh APPDATA; confirm is the supporter's answer to ConfirmPermanent;
+	// pair is the helper's Deps.Pair.
+	devices bool
+	confirm bool
+	pair    func(context.Context, string, proto.PairRequest) (proto.PairResult, error)
 }
 
 // rig is an MCP client session on a supporter connected to a relay with one
@@ -84,6 +95,8 @@ type rig struct {
 	approver *fakeApprover
 	// stopHelper closes the helper, as the helpee closing RemoteHelp does.
 	stopHelper func()
+	relayURL   string
+	token      string
 }
 
 // setup starts a relay and a helper and returns an MCP client session plus
@@ -104,7 +117,20 @@ func setupWith(t *testing.T, cfg config) *rig {
 	if err != nil {
 		t.Fatal(err)
 	}
-	ts := httptest.NewUnstartedServer(relay.NewServer(acc, relay.Options{}).Handler())
+	ropts := relay.Options{}
+	if cfg.devices {
+		t.Setenv("APPDATA", t.TempDir())
+		t.Setenv("HOME", t.TempDir())
+		dir, err := os.MkdirTemp("", "rh-mcp-devices-")
+		if err != nil {
+			t.Fatal(err)
+		}
+		t.Cleanup(func() { os.RemoveAll(dir) })
+		if ropts.Devices, err = relay.LoadDevices(filepath.Join(dir, "devices.json")); err != nil {
+			t.Fatal(err)
+		}
+	}
+	ts := httptest.NewUnstartedServer(relay.NewServer(acc, ropts).Handler())
 	ts.Config.ErrorLog = log.New(io.Discard, "", 0)
 	ts.Start()
 	t.Cleanup(ts.Close)
@@ -116,7 +142,7 @@ func setupWith(t *testing.T, cfg config) *rig {
 	if info == nil {
 		info = json.RawMessage(`{"os":"Windows 11"}`)
 	}
-	d := helper.Deps{Exec: fakeExec{}, Classify: fakeClassifier{ok: cfg.readOnly}, UI: fakeUI{screenOn: cfg.screenOn},
+	d := helper.Deps{Exec: fakeExec{}, Classify: fakeClassifier{ok: cfg.readOnly}, UI: fakeUI{screenOn: cfg.screenOn}, Pair: cfg.pair,
 		Info: proto.Hello{Computer: "OMA-PC", User: "oma", OSVersion: "Windows 11", Lang: "de"},
 		Capture: func(context.Context) (proto.Image, error) {
 			return proto.Image{MIME: "image/jpeg", Data: []byte{0xff, 0xd8, 0xff, 0xd9}, Width: 1568, Height: 882}, nil
@@ -146,8 +172,14 @@ func setupWith(t *testing.T, cfg config) *rig {
 		t.Fatal("no code")
 	}
 
-	a := &fakeApprover{approve: cfg.approve}
-	m := supporter.NewManager(&supporter.Client{RelayURL: ts.URL, Token: token, Approver: a})
+	a := &fakeApprover{approve: cfg.approve, confirm: cfg.confirm}
+	c := &supporter.Client{RelayURL: ts.URL, Token: token, Approver: a}
+	if cfg.devices {
+		if c.Devices, err = supporter.LoadDevices(); err != nil {
+			t.Fatal(err)
+		}
+	}
+	m := supporter.NewManager(c)
 	srv := New(m)
 	ct, st := mcp.NewInMemoryTransports()
 	ctx, cancel := context.WithCancel(context.Background())
@@ -167,7 +199,7 @@ func setupWith(t *testing.T, cfg config) *rig {
 			m.End(context.Background(), s.ID)
 		}
 	})
-	return &rig{cs: cs, code: code, m: m, approver: a, stopHelper: hcancel}
+	return &rig{cs: cs, code: code, m: m, approver: a, stopHelper: hcancel, relayURL: ts.URL, token: token}
 }
 
 // connected is setupWith plus a connect, which must give session s1.
@@ -224,10 +256,16 @@ func TestToolsListed(t *testing.T) {
 		names = append(names, tl.Name)
 	}
 	slices.Sort(names)
-	want := []string{"connect", "end_session", "list_dir", "list_sessions", "read_file", "request_screen_view",
-		"run_powershell", "screenshot", "system_info", "write_file"}
+	want := []string{"connect", "end_session", "list_devices", "list_dir", "list_sessions", "read_file", "request_permanent_access",
+		"request_screen_view", "run_powershell", "screenshot", "system_info", "write_file"}
 	if !slices.Equal(names, want) {
 		t.Fatalf("tools = %v, want %v", names, want)
+	}
+	// The agent can neither remove devices nor change modes.
+	for _, n := range names {
+		if strings.Contains(n, "remove") || strings.Contains(n, "delete") || strings.Contains(n, "mode") || strings.Contains(n, "forget") {
+			t.Errorf("tool %q must not exist", n)
+		}
 	}
 }
 
