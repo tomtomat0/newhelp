@@ -160,8 +160,10 @@ func TestWatchdogRollback(t *testing.T) {
 	if took < update.ConfirmWindow || took > update.ConfirmWindow+30*time.Second {
 		t.Fatalf("rolled back after %v", took)
 	}
-	if count(r.rec.Calls(), "GET manifest") != 1 {
-		t.Fatal("relay not probed once")
+	// Probed right after the start, every 30 s during the window, and at
+	// its end: 0:00, 0:30, 1:00, 1:30, 2:00.
+	if n := count(r.rec.Calls(), "GET manifest"); n != 5 {
+		t.Fatalf("relay probed %d times, want 5", n)
 	}
 	if r.scm.State() != install.ServiceRunning {
 		t.Fatal("restored service not started")
@@ -224,6 +226,60 @@ func TestWatchdogRelayDownNotBlamed(t *testing.T) {
 		}
 		if calls := r.fileCalls(); calls[len(calls)-1] != "Start" {
 			t.Fatalf("not started again: %q", calls)
+		}
+	})
+	t.Run("outage ends just before the first window ends", func(t *testing.T) {
+		// M1: the relay is down from the start and back at 1:50, before
+		// the 2:00 probe; the new service is still in its reconnect backoff
+		// and confirms at 2:40. The probe right after the start saw the
+		// outage, so the version gets a fresh window and is kept.
+		r := newWRig(t)
+		r.srv.failManifest(503)
+		var back, conf sync.Once
+		err, took := r.run(func(elapsed time.Duration) {
+			if elapsed >= time.Minute+50*time.Second {
+				back.Do(func() { r.srv.failManifest(0) })
+			}
+			if elapsed >= 2*time.Minute+40*time.Second {
+				conf.Do(r.confirm)
+			}
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+		r.is("helper.exe", newBody)
+		if count(r.fileCalls(), "Stop") != 0 || r.files.Exists(r.path("helper.bad.exe")) {
+			t.Fatalf("a good version was blamed: %q", r.fileCalls())
+		}
+		if p := r.pending(); !p.Confirmed || p.Failed != "" || p.Skip != "0.9.0" {
+			t.Fatalf("update.json %+v", p)
+		}
+		if took < 2*time.Minute+40*time.Second || took > 3*time.Minute {
+			t.Fatalf("took %v", took)
+		}
+	})
+	t.Run("short outage inside the first window", func(t *testing.T) {
+		// Down from 0:20 to 0:40 only (seen by the 0:30 probe), never
+		// confirmed: the 2:00 probe answers, so a fresh window, then
+		// blamed at 4:00 with the relay answering throughout.
+		r := newWRig(t)
+		var down, up sync.Once
+		err, took := r.run(func(elapsed time.Duration) {
+			if elapsed >= 20*time.Second {
+				down.Do(func() { r.srv.failManifest(503) })
+			}
+			if elapsed >= 40*time.Second {
+				up.Do(func() { r.srv.failManifest(0) })
+			}
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if p := r.pending(); p.Skip != "1.1.0" || p.Failed != "1.1.0" {
+			t.Fatalf("update.json %+v: not blamed", p)
+		}
+		if took < 4*time.Minute || took > 4*time.Minute+30*time.Second {
+			t.Fatalf("blamed after %v, want about 4 minutes", took)
 		}
 	})
 	t.Run("relay back, reconnects in the fresh window", func(t *testing.T) {

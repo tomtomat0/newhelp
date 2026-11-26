@@ -37,8 +37,9 @@ const (
 	manifestTimeout = time.Minute
 	downloadTimeout = 15 * time.Minute
 	// unconfirmedGrace is added to MaxBlameWait: a swap started this long ago
-	// that never confirmed or ended has a dead watchdog.
-	unconfirmedGrace = 5 * time.Minute
+	// that never confirmed or ended has a dead watchdog. A live one is done
+	// well before (TestWatchdogWithinCheckGuard: about 33 minutes at worst).
+	unconfirmedGrace = 10 * time.Minute
 )
 
 // File names. The exe files are in the program folder (Program Files,

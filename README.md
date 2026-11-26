@@ -123,9 +123,12 @@ activity log says "Update auf 1.0.2 fehlgeschlagen; RemoteHelp 1.0.1 wurde
 wiederhergestellt", and that version (and anything older) is not tried
 again: publish a higher one. If the relay does not answer the watchdog
 either (the internet is down), the new version is not blamed: the watchdog
-waits up to 30 minutes, then puts the previous version back without
-skipping the new one; once the relay answers again, the new version gets 2
-more minutes to reconnect before it is blamed. Installing an older one-time `helper.exe` over a newer
+asks the relay right after the start and every 30 seconds while it waits,
+waits up to 30 minutes while the relay does not answer, then puts the
+previous version back without skipping the new one. Once the relay answers
+again after any of these checks failed (also an outage that ends within the
+first 2 minutes), the new version gets 2 more minutes to reconnect before it
+is blamed. Installing an older one-time `helper.exe` over a newer
 auto-updated one keeps the newer program.
 
 **PCs set up before updates existed** (M3a builds, version 0.0.0, no release

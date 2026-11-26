@@ -19,6 +19,7 @@ const (
 	replaceTries = 3                // Replace is tried this often…
 	replaceRetry = 5 * time.Second  // …this far apart
 	probeTimeout = 30 * time.Second // the watchdog's own manifest request
+	probeEvery   = 30 * time.Second // the relay is probed this often while a window runs
 	// lateStopTries is how many more stopWait periods the watchdog waits
 	// for an old service that did not stop in time, so it can start it
 	// again once it has (30 minutes in all).
@@ -203,27 +204,40 @@ func (w *Watchdog) replace(ctx context.Context, from, to string) error {
 // ConfirmWindow of started, blame says whether the relay answers the
 // watchdog; while it doesn't, the wait goes on in blameExtend steps up to
 // MaxBlameWait. The new version is blamed only when the relay has answered
-// the watchdog for a whole window: when it answers again after an outage,
-// the new version (which may be waiting out its reconnect backoff) gets a
-// fresh relayBackWindow first.
+// the watchdog for a whole window: the watchdog probes the relay right
+// after the start and every probeEvery while a window runs, and once any
+// probe has failed, a relay that answers again gives the new version (which
+// may be waiting out its reconnect backoff) a fresh relayBackWindow first.
+// So an outage that ends before the window does still never blames it.
 func (w *Watchdog) waitConfirm(ctx context.Context, p Pending, started time.Time) (confirmed, blame bool, err error) {
 	deadline, hard := started.Add(ConfirmWindow), started.Add(MaxBlameWait)
 	relayDown := false
+	var lastProbe time.Time // zero: probe at once
 	for {
-		if !w.wait(ctx, confirmPoll) {
-			return false, false, ctx.Err()
-		}
 		if w.confirmed(p) {
 			return true, false, nil
 		}
-		if w.now().Before(deadline) {
+		if now := w.now(); now.Before(deadline) {
+			if lastProbe.IsZero() || now.Sub(lastProbe) >= probeEvery {
+				lastProbe = now
+				if !w.probe(ctx, relayDown) {
+					relayDown = true
+				}
+				if w.confirmed(p) { // while the probe ran
+					return true, false, nil
+				}
+			}
+			if !w.wait(ctx, confirmPoll) {
+				return false, false, ctx.Err()
+			}
 			continue
 		}
-		up := w.probe(ctx)
+		up := w.probe(ctx, relayDown)
 		if w.confirmed(p) { // while the probe ran
 			return true, false, nil
 		}
 		now := w.now()
+		lastProbe = now
 		switch {
 		case up && relayDown:
 			w.logf("update: the relay answers again; RemoteHelp %s gets %v more to reconnect", p.To, relayBackWindow)
@@ -237,6 +251,9 @@ func (w *Watchdog) waitConfirm(ctx context.Context, p Pending, started time.Time
 			relayDown = true
 			deadline = earlier(now.Add(blameExtend), hard)
 		}
+		if !w.wait(ctx, confirmPoll) {
+			return false, false, ctx.Err()
+		}
 	}
 }
 
@@ -248,11 +265,13 @@ func earlier(a, b time.Time) time.Time {
 }
 
 // probe reports whether the relay answers the watchdog's manifest request.
-func (w *Watchdog) probe(ctx context.Context) bool {
+// A failure is logged when the relay was answering (wasDown false), so a
+// long outage probed every 30 s is not logged each time.
+func (w *Watchdog) probe(ctx context.Context, wasDown bool) bool {
 	pctx, cancel := context.WithTimeout(ctx, probeTimeout)
 	defer cancel()
 	_, err := w.Client.Manifest(pctx)
-	if err != nil {
+	if err != nil && !wasDown {
 		w.logf("update: the relay does not answer either: %v", err)
 	}
 	return err == nil
