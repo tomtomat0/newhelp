@@ -17,6 +17,7 @@ import (
 
 	"github.com/tomtomat0/newhelp/internal/device"
 	"github.com/tomtomat0/newhelp/internal/proto"
+	"github.com/tomtomat0/newhelp/internal/relay"
 	"github.com/tomtomat0/newhelp/internal/service"
 	"github.com/tomtomat0/newhelp/internal/transport"
 )
@@ -486,6 +487,7 @@ type Relay struct {
 
 	mu          sync.Mutex
 	connectErrs []error
+	unknown     bool
 	forgetErr   error
 	connects    int
 	forgets     int
@@ -508,6 +510,15 @@ func (r *Relay) FailConnect(errs ...error) {
 	r.mu.Lock()
 	defer r.mu.Unlock()
 	r.connectErrs = append(r.connectErrs, errs...)
+}
+
+// SetUnknown makes the relay not know the device (Connect fails with
+// relay.ErrUnknownDevice) until it is called with false: the supporter has
+// not registered it yet.
+func (r *Relay) SetUnknown(unknown bool) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	r.unknown = unknown
 }
 
 // FailForget makes Forget fail with err.
@@ -558,6 +569,9 @@ func (r *Relay) Connect(ctx context.Context) (service.Incoming, error) {
 		if err != nil {
 			return nil, err
 		}
+	}
+	if r.unknown {
+		return nil, relay.ErrUnknownDevice
 	}
 	in := &incoming{r: r, done: make(chan struct{})}
 	r.open = in

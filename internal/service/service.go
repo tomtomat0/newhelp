@@ -128,7 +128,9 @@ type Deps struct {
 const (
 	connectMin   = time.Second      // device connection backoff, doubling…
 	connectMax   = time.Minute      // …to this
-	unknownWait  = 10 * time.Minute // the relay does not know the device
+	unknownMin   = 15 * time.Second // the relay does not know the device: backoff, doubling…
+	unknownMax   = 10 * time.Minute // …to this
+	recentPair   = 10 * time.Minute // a pairing this recent may not be registered yet: unknownMin
 	storeRetry   = time.Minute      // device.json could not be read
 	stableAfter  = time.Minute      // a connection up this long resets the backoff
 	relaunchMin  = 2 * time.Second  // session part restart backoff, doubling…

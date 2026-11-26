@@ -617,7 +617,9 @@ a step says otherwise.
    note and the honest-wording line; neither button is the default,
    **Erlauben** is greyed out for about 2 seconds, and the screen view box
    is unticked. Click **Erlauben**. Claude reports success; `list_devices`
-   shows "Test B" online, and `devices.json` now exists next to
+   shows "Test B" online (within about 15 seconds: the service may connect
+   before Claude has registered it and then tries again every 15 seconds
+   for the first 10 minutes), and `devices.json` now exists next to
    `accounts.json` on A. On B: the Start menu has **RemoteHelp – Zugriff
    beenden**, `services.msc` shows the RemoteHelp service running
    (automatic, Local System), and the tray icon says "RemoteHelp: Tom kann

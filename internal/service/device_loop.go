@@ -12,12 +12,23 @@ import (
 // deviceLoop keeps the device connection to the relay until loopCtx ends
 // (nil) or device.json is gone (ErrNotPaired; nil after a turn-off).
 // Sessions run with runCtx, so stopping the loop does not end them.
+//
+// A relay that does not know the device (relay.ErrUnknownDevice) gets a
+// backoff of its own, from unknownMin doubling to unknownMax. Right after a
+// pairing that is the normal case: setup starts the service before the
+// supporter has registered the device, so while the pairing is recent
+// (recentPair), or the state loaded is not the one before (a new identity or
+// pairing), it starts again at unknownMin: a new PC is reachable within
+// seconds of its registration, not after minutes.
 func (s *Service) deviceLoop(loopCtx, runCtx context.Context) error {
-	backoff := connectMin
+	backoff, unknown := connectMin, unknownMin
+	var last device.State // the state the loop last loaded
 	// next waits before the next attempt after err and moves the backoff on.
 	next := func(err error) bool {
 		if errors.Is(err, relay.ErrUnknownDevice) {
-			return s.wait(loopCtx, unknownWait)
+			d := unknown
+			unknown = min(unknown*2, unknownMax)
+			return s.wait(loopCtx, d)
 		}
 		d := backoff
 		backoff = min(backoff*2, connectMax)
@@ -42,6 +53,10 @@ func (s *Service) deviceLoop(loopCtx, runCtx context.Context) error {
 			}
 			continue
 		}
+		if !samePairing(last, st) || s.recentlyPaired(st) {
+			unknown = unknownMin
+		}
+		last = st
 		s.setState(st)
 		s.retryDirty()
 		r := s.d.NewRelay(st)
@@ -55,6 +70,7 @@ func (s *Service) deviceLoop(loopCtx, runCtx context.Context) error {
 			}
 			continue
 		}
+		unknown = unknownMin // the relay knows the device now
 		up := s.d.Now()
 		err = s.accept(loopCtx, runCtx, r, st, in)
 		in.Close()
@@ -68,6 +84,25 @@ func (s *Service) deviceLoop(loopCtx, runCtx context.Context) error {
 			return nil
 		}
 	}
+}
+
+// samePairing reports whether a and b are the same identity and pairing.
+func samePairing(a, b device.State) bool {
+	if a.DeviceID != b.DeviceID || (a.Pairing == nil) != (b.Pairing == nil) {
+		return false
+	}
+	return a.Pairing == nil || (a.Pairing.SupporterKey.Equal(b.Pairing.SupporterKey) && a.Pairing.Paired.Equal(b.Pairing.Paired))
+}
+
+// recentlyPaired reports whether st was paired less than recentPair ago (by
+// the service's clock; a pairing time ahead of it by less than that counts
+// too), when the supporter may not have registered the device yet.
+func (s *Service) recentlyPaired(st device.State) bool {
+	if st.Pairing == nil || st.Pairing.Paired.IsZero() {
+		return false
+	}
+	age := s.d.Now().Sub(st.Pairing.Paired)
+	return age > -recentPair && age < recentPair
 }
 
 // accept starts a session for each supporter the relay announces, until

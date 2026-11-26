@@ -170,9 +170,11 @@ func TestTurnOffHelloOnly(t *testing.T) {
 }
 
 func TestDeviceLoopBackoff(t *testing.T) {
-	r := newRig(t)
+	// Paired long ago: an unknown device gets its own doubling backoff.
+	r := newRig(t, func(r *rig) { r.st.Pairing.Paired = t0.Add(-24 * time.Hour) })
 	e := errors.New("no route")
-	r.relay.FailConnect(e, e, e, e, e, e, e, e, relay.ErrUnknownDevice, relay.ErrUnknownDevice)
+	u := relay.ErrUnknownDevice
+	r.relay.FailConnect(e, e, e, e, e, e, e, e, u, u, u, u, u, u, u, u)
 	r.startOffline()
 	waits := func(want time.Duration) {
 		t.Helper()
@@ -193,8 +195,10 @@ func TestDeviceLoopBackoff(t *testing.T) {
 	for _, d := range []time.Duration{1, 2, 4, 8, 16, 32, 60, 60} {
 		next(d * time.Second)
 	}
-	next(10 * time.Minute)
-	next(10 * time.Minute)
+	for _, d := range []time.Duration{15 * time.Second, 30 * time.Second, time.Minute, 2 * time.Minute,
+		4 * time.Minute, 8 * time.Minute, 10 * time.Minute, 10 * time.Minute} {
+		next(d)
+	}
 	r.eventually("online", r.relay.Online)
 
 	// Up for a minute: the backoff starts again at 1 s.
@@ -202,9 +206,10 @@ func TestDeviceLoopBackoff(t *testing.T) {
 	r.relay.Drop(errors.New("gone"))
 	next(time.Second)
 	r.eventually("online", r.relay.Online)
-	// The relay forgets the device: 10 minutes.
+	// The relay forgets the device: the unknown backoff starts again at 15 s
+	// (the relay knew the device in between).
 	r.relay.Drop(relay.ErrUnknownDevice)
-	next(10 * time.Minute)
+	next(15 * time.Second)
 	r.eventually("online", r.relay.Online)
 	// device.json can't be read: a minute, and no self-removal.
 	r.store.FailLoad(errors.New("sharing violation"))
@@ -219,6 +224,71 @@ func TestDeviceLoopBackoff(t *testing.T) {
 	if r.Removed() != 0 {
 		t.Fatal("removed itself")
 	}
+}
+
+// TestDeviceLoopNewPairing: setup starts the service before the supporter
+// has registered the device at the relay, so its first connects find an
+// unknown device. While the pairing is recent the service keeps trying
+// every 15 s, so the PC is online within 30 s of the registration however
+// late it comes (within those 10 minutes); after that the unknown backoff
+// doubles again.
+func TestDeviceLoopNewPairing(t *testing.T) {
+	r := newRig(t) // paired at t0, the clock's start
+	r.relay.SetUnknown(true)
+	r.startOffline()
+	waits := func(want time.Duration) {
+		t.Helper()
+		select {
+		case d := <-r.clk.Waits():
+			if d != want {
+				t.Fatalf("waited %v, want %v", d, want)
+			}
+		case <-time.After(waitLong):
+			t.Fatalf("no wait (want %v)", want)
+		}
+	}
+	// The supporter is slow: four minutes and a bit go by unregistered.
+	for range 17 {
+		waits(15 * time.Second)
+		r.clk.Advance(15 * time.Second)
+	}
+	waits(15 * time.Second)
+	r.clk.Advance(7 * time.Second)
+	if r.relay.Online() {
+		t.Fatal("online before the registration")
+	}
+	registered := r.clk.Now()
+	r.relay.SetUnknown(false)
+	for !r.relay.Online() {
+		if r.clk.Now().Sub(registered) > 30*time.Second {
+			t.Fatalf("not online %v after the registration", r.clk.Now().Sub(registered))
+		}
+		r.clk.Advance(time.Second)
+		time.Sleep(time.Millisecond)
+	}
+
+	// Past the recent-pairing window, an unknown device backs off again.
+	r2 := newRig(t)
+	r2.relay.SetUnknown(true)
+	r2.startOffline()
+	w2 := func(want time.Duration) {
+		t.Helper()
+		select {
+		case d := <-r2.clk.Waits():
+			if d != want {
+				t.Fatalf("waited %v, want %v", d, want)
+			}
+		case <-time.After(waitLong):
+			t.Fatalf("no wait (want %v)", want)
+		}
+		r2.clk.Advance(want)
+	}
+	for range 40 { // loaded at t0 … t0+9m45s: recent
+		w2(15 * time.Second)
+	}
+	w2(30 * time.Second) // loaded at t0+10m: no longer recent
+	w2(time.Minute)
+	w2(2 * time.Minute)
 }
 
 func TestNoStateStops(t *testing.T) {
