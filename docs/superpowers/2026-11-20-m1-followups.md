@@ -156,6 +156,8 @@ The final whole-branch review's items (`.superpowers/sdd/2026-11-26-remotehelp-m
 ### Service shell, WTS and pipes (Windows)
 - Pipe names are now random per serve (final review I2), so squatting a name before a session exists no longer works; what is left: the owned-instance count race (see "Residual from I2" above); a failed connect drops the only listening instance for a moment; `checkClient` does two PID lookups (use `GetNamedPipeClientSessionId`); no test dials a pipe with the production `PipeSDDL`.
 - Session event data is read after the handler returns (stale session ID for Lock/Unlock).
+- After a service crash, published names stay in `HKLM\SOFTWARE\RemoteHelp\Pipes` until the next start clears them, and uninstall leaves that key behind (harmless leftovers); `RegistryPipes.Clear` deletes without the WOW64 flag the other calls pass (matters only for a 32-bit build).
+- A session part started by hand without `--pipe` shows the fallback tray at once instead of waiting (cosmetic: the service always passes `--pipe`).
 - The Application event log (diagnostics) is readable and writable by interactive users, the source is unregistered, and refused-client lines can flood it; the profile lookup error and launcher errors are not logged.
 - Slow reconcile during StartPending with WaitHint 0; a single 20 s StopPending hint.
 - Session parts are not in a kill-on-close job, so they survive a service crash.
