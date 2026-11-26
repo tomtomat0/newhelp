@@ -124,7 +124,8 @@ wiederhergestellt", and that version (and anything older) is not tried
 again: publish a higher one. If the relay does not answer the watchdog
 either (the internet is down), the new version is not blamed: the watchdog
 waits up to 30 minutes, then puts the previous version back without
-skipping the new one. Installing an older one-time `helper.exe` over a newer
+skipping the new one; once the relay answers again, the new version gets 2
+more minutes to reconnect before it is blamed. Installing an older one-time `helper.exe` over a newer
 auto-updated one keeps the newer program.
 
 **PCs set up before updates existed** (M3a builds, version 0.0.0, no release
@@ -772,7 +773,7 @@ Record the results in the PR description.
   before the swap). A relay can withhold updates but not change them or
   bring back an older version. The downloaded and kept programs
   (`helper.new.exe`, `helper.old.exe`, `helper.bad.exe`) are in
-  `C:Program FilesRemoteHelp`, the update state (`update.json`) in the
+  `C:\Program Files\RemoteHelp`, the update state (`update.json`) in the
   protected data folder: a standard user can change neither. The
   `update-watch` step runs only as SYSTEM from the program folder. Keep the
   release key offline: with it, anyone can push a program to every

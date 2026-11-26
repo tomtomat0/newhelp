@@ -226,7 +226,36 @@ func TestWatchdogRelayDownNotBlamed(t *testing.T) {
 			t.Fatalf("not started again: %q", calls)
 		}
 	})
+	t.Run("relay back, reconnects in the fresh window", func(t *testing.T) {
+		// The relay returns at 5:30, just before the 6:00 probe; the new
+		// service is still in its reconnect backoff and confirms at 6:50.
+		r := newWRig(t)
+		r.srv.failManifest(503)
+		var back, conf sync.Once
+		err, took := r.run(func(elapsed time.Duration) {
+			if elapsed >= 5*time.Minute+30*time.Second {
+				back.Do(func() { r.srv.failManifest(0) })
+			}
+			if elapsed >= 6*time.Minute+50*time.Second {
+				conf.Do(r.confirm)
+			}
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+		r.is("helper.exe", newBody)
+		if count(r.fileCalls(), "Stop") != 0 || r.files.Exists(r.path("helper.bad.exe")) {
+			t.Fatalf("a good version was blamed: %q", r.fileCalls())
+		}
+		if p := r.pending(); !p.Confirmed || p.Failed != "" {
+			t.Fatalf("update.json %+v", p)
+		}
+		if took < 6*time.Minute+50*time.Second || took > 7*time.Minute {
+			t.Fatalf("took %v", took)
+		}
+	})
 	t.Run("relay back, still not confirmed", func(t *testing.T) {
+		// Blamed only after a whole window with the relay answering.
 		r := newWRig(t)
 		r.srv.failManifest(503)
 		var once sync.Once
@@ -238,30 +267,91 @@ func TestWatchdogRelayDownNotBlamed(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		if p := r.pending(); p.Skip != "1.1.0" {
+		if p := r.pending(); p.Skip != "1.1.0" || p.Failed != "1.1.0" {
 			t.Fatalf("update.json %+v: not skipped", p)
 		}
-		if took > 9*time.Minute {
-			t.Fatalf("took %v", took)
+		r.is("helper.exe", oldBody)
+		// Probe answered at 6:00, then a fresh 2 minutes.
+		if took < 8*time.Minute || took > 9*time.Minute {
+			t.Fatalf("took %v, want 8 to 9 minutes", took)
 		}
 	})
 }
 
-func TestWatchdogServiceWontStop(t *testing.T) {
+func TestWatchdogConfirmDuringProbe(t *testing.T) {
+	// The new version confirms while the watchdog's probe is under way:
+	// kept, nothing stopped.
 	r := newWRig(t)
-	r.scm.Fail("WaitStopped", errors.New("timeout"))
-	err, _ := r.run(nil)
-	if err == nil {
-		t.Fatal("no error")
+	r.srv.onManifestRequest(r.confirm)
+	if err, _ := r.run(nil); err != nil {
+		t.Fatal(err)
 	}
-	if calls := r.fileCalls(); !slices.Equal(calls, []string{"WaitStopped", "Start"}) {
-		t.Fatalf("calls %q", calls)
+	r.is("helper.exe", newBody)
+	if count(r.fileCalls(), "Stop") != 0 {
+		t.Fatalf("stopped: %q", r.fileCalls())
 	}
-	if p := r.pending(); p != swap {
-		t.Fatalf("update.json changed: %+v", p)
+	if p := r.pending(); !p.Confirmed || p.Failed != "" || p.Skip != "0.9.0" {
+		t.Fatalf("update.json %+v", p)
 	}
-	r.is("helper.exe", oldBody)
-	r.is("helper.new.exe", newBody)
+}
+
+func TestWatchdogConfirmBeforeStop(t *testing.T) {
+	// The new version confirms just before the watchdog stops it: it is
+	// started again and kept, with no failure recorded.
+	r := newWRig(t)
+	r.scm.OnStop = r.confirm
+	if err, _ := r.run(nil); err != nil {
+		t.Fatal(err)
+	}
+	want := []string{"WaitStopped", "Replace helper.new.exe helper.exe", "Start", "Stop", "Start"}
+	if calls := r.fileCalls(); !slices.Equal(calls, want) {
+		t.Fatalf("calls\n%q\nwant\n%q", calls, want)
+	}
+	r.is("helper.exe", newBody)
+	if r.files.Exists(r.path("helper.bad.exe")) {
+		t.Fatal("helper.bad.exe kept")
+	}
+	if p := r.pending(); !p.Confirmed || p.Failed != "" || p.Skip != "0.9.0" {
+		t.Fatalf("update.json %+v", p)
+	}
+	if r.scm.State() != install.ServiceRunning {
+		t.Fatal("not running")
+	}
+}
+
+func TestWatchdogServiceWontStop(t *testing.T) {
+	t.Run("stops late", func(t *testing.T) {
+		r := newWRig(t)
+		e := errors.New("timeout")
+		r.scm.Fail("WaitStopped", e, e, e)
+		err, _ := r.run(nil)
+		if err == nil {
+			t.Fatal("no error")
+		}
+		want := []string{"WaitStopped", "WaitStopped", "WaitStopped", "WaitStopped", "Start"}
+		if calls := r.fileCalls(); !slices.Equal(calls, want) {
+			t.Fatalf("calls %q, want %q", calls, want)
+		}
+		if p := r.pending(); p != swap {
+			t.Fatalf("update.json changed: %+v", p)
+		}
+		r.is("helper.exe", oldBody)
+		r.is("helper.new.exe", newBody)
+		if r.scm.State() != install.ServiceRunning {
+			t.Fatal("old service left stopped")
+		}
+	})
+	t.Run("never stops", func(t *testing.T) {
+		r := newWRig(t)
+		r.scm.FailAlways("WaitStopped", errors.New("timeout"))
+		if err, _ := r.run(nil); err == nil {
+			t.Fatal("no error")
+		}
+		calls := r.fileCalls()
+		if n := count(calls, "WaitStopped"); n != 31 || calls[len(calls)-1] != "Start" || count(calls, "Replace helper.new.exe helper.exe") != 0 {
+			t.Fatalf("calls %q", calls)
+		}
+	})
 }
 
 func TestWatchdogReplaceFails(t *testing.T) {

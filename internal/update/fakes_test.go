@@ -42,17 +42,23 @@ type server struct {
 	manifest []byte
 	exe      []byte
 	status   int // manifest status if not 0
+	// onManifest, if set, is called on each manifest request before it is
+	// answered.
+	onManifest func()
 }
 
 func newServer(t *testing.T, rec *updatetest.Recorder) *server {
 	s := &server{rec: rec}
 	s.srv = httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		s.mu.Lock()
-		m, exe, status := s.manifest, s.exe, s.status
+		m, exe, status, hook := s.manifest, s.exe, s.status, s.onManifest
 		s.mu.Unlock()
 		switch r.URL.Path {
 		case "/v1/update/manifest":
 			s.rec.Record("GET manifest")
+			if hook != nil {
+				hook()
+			}
 			if status != 0 {
 				w.WriteHeader(status)
 				return
@@ -286,4 +292,11 @@ func drive(clk *servicetest.Clock, done <-chan struct{}, at func(elapsed time.Du
 			}
 		}
 	}()
+}
+
+// onManifestRequest sets the hook called on each manifest request.
+func (s *server) onManifestRequest(f func()) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.onManifest = f
 }

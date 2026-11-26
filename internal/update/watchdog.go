@@ -19,6 +19,14 @@ const (
 	replaceTries = 3                // Replace is tried this often…
 	replaceRetry = 5 * time.Second  // …this far apart
 	probeTimeout = 30 * time.Second // the watchdog's own manifest request
+	// lateStopTries is how many more stopWait periods the watchdog waits
+	// for an old service that did not stop in time, so it can start it
+	// again once it has (30 minutes in all).
+	lateStopTries = 30
+	// relayBackWindow is the new version's time to confirm after the relay
+	// answers the watchdog again following an outage: more than the
+	// service's longest reconnect backoff (1 minute) plus its connect.
+	relayBackWindow = ConfirmWindow
 )
 
 // Watchdog does the swap (Decision 5), running from helper.old.exe as
@@ -32,7 +40,9 @@ const (
 // Failed, Restored: the restored service writes the activity log line).
 // While the relay doesn't answer the watchdog either, the new version is not
 // blamed: the wait is extended up to MaxBlameWait, then the old version is
-// restored without Skip. Every failure leaves the old helper.exe in place
+// restored without Skip; when the relay answers again, the new version gets
+// a fresh window to reconnect before it can be blamed. A confirmation that
+// arrives during the probe or just before the stop is honoured. Every failure leaves the old helper.exe in place
 // (or puts it back) and the service started, except after a turn-off
 // deleted the service.
 type Watchdog struct {
@@ -106,15 +116,13 @@ func (w *Watchdog) Run(ctx context.Context) error {
 	}
 	exe, newExe := w.path(ExeName), w.path(NewName)
 	if err := w.SCM.WaitStopped(stopWait); err != nil {
-		// Nothing replaced: the old version is still in place. Leave
-		// update.json (Check tries again once the swap is old enough) and
-		// make sure the service runs (still running is not an error; one
-		// that stopped late is started again).
-		err = fmt.Errorf("update: the service did not stop: %w", err)
-		if serr := w.SCM.Start(); serr != nil {
-			w.logf("update: start the service again: %v", serr)
-		}
+		// Nothing is replaced: the old version stays in place, and
+		// update.json is left (Check tries again once the swap is old
+		// enough). An old service that is still stopping would stay down
+		// after it stopped, so wait on and start it once it has.
+		err = fmt.Errorf("update: the service did not stop within %v: %w", stopWait, err)
 		w.logf("%v", err)
+		w.startWhenStopped()
 		return err
 	}
 
@@ -156,6 +164,27 @@ func (w *Watchdog) Run(ctx context.Context) error {
 	return w.rollback(ctx, p, blame)
 }
 
+// startWhenStopped waits up to lateStopTries more stopWait periods for the
+// service to stop and then starts it (the old version, still in place). A
+// service that never stops is running, so Start is tried at the end anyway
+// (running is not an error).
+func (w *Watchdog) startWhenStopped() {
+	for i := 0; i < lateStopTries; i++ {
+		if w.SCM.WaitStopped(stopWait) == nil {
+			break
+		}
+	}
+	if err := w.SCM.Start(); err != nil {
+		w.logf("update: start the service again: %v", err)
+	}
+}
+
+// confirmed reports whether update.json says p's version confirmed.
+func (w *Watchdog) confirmed(p Pending) bool {
+	cur, err := w.load()
+	return err == nil && cur.Confirmed && cur.To == p.To
+}
+
 // replace is Files.Replace, tried replaceTries times.
 func (w *Watchdog) replace(ctx context.Context, from, to string) error {
 	var err error
@@ -173,27 +202,41 @@ func (w *Watchdog) replace(ctx context.Context, from, to string) error {
 // waitConfirm waits for p's version to confirm (true). If it doesn't within
 // ConfirmWindow of started, blame says whether the relay answers the
 // watchdog; while it doesn't, the wait goes on in blameExtend steps up to
-// MaxBlameWait.
+// MaxBlameWait. The new version is blamed only when the relay has answered
+// the watchdog for a whole window: when it answers again after an outage,
+// the new version (which may be waiting out its reconnect backoff) gets a
+// fresh relayBackWindow first.
 func (w *Watchdog) waitConfirm(ctx context.Context, p Pending, started time.Time) (confirmed, blame bool, err error) {
 	deadline, hard := started.Add(ConfirmWindow), started.Add(MaxBlameWait)
+	relayDown := false
 	for {
 		if !w.wait(ctx, confirmPoll) {
 			return false, false, ctx.Err()
 		}
-		if cur, err := w.load(); err == nil && cur.Confirmed && cur.To == p.To {
+		if w.confirmed(p) {
+			return true, false, nil
+		}
+		if w.now().Before(deadline) {
+			continue
+		}
+		up := w.probe(ctx)
+		if w.confirmed(p) { // while the probe ran
 			return true, false, nil
 		}
 		now := w.now()
-		if now.Before(deadline) {
-			continue
-		}
-		if w.probe(ctx) {
+		switch {
+		case up && relayDown:
+			w.logf("update: the relay answers again; RemoteHelp %s gets %v more to reconnect", p.To, relayBackWindow)
+			relayDown = false
+			deadline = now.Add(relayBackWindow)
+		case up:
 			return false, true, nil
-		}
-		if !now.Before(hard) {
+		case !now.Before(hard):
 			return false, false, nil
+		default:
+			relayDown = true
+			deadline = earlier(now.Add(blameExtend), hard)
 		}
-		deadline = earlier(now.Add(blameExtend), hard)
 	}
 }
 
@@ -231,6 +274,18 @@ func (w *Watchdog) rollback(ctx context.Context, p Pending, blame bool) error {
 	}
 	if err := w.SCM.Stop(stopTimeout); err != nil {
 		w.logf("update: stop the new version: %v", err)
+	}
+	if w.confirmed(p) {
+		// It confirmed after all, just before it was stopped (its Confirm
+		// has logged the update and set the Apps & features version): keep
+		// it and start it again.
+		w.logf("update: RemoteHelp %s confirmed just before it was stopped; it stays", p.To)
+		if installed {
+			if err := w.SCM.Start(); err != nil {
+				w.logf("update: start the service again: %v", err)
+			}
+		}
+		return nil
 	}
 	if blame {
 		if err := w.Files.Copy(exe, w.path(BadName)); err != nil {

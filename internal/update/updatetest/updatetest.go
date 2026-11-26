@@ -144,6 +144,9 @@ type SCM struct {
 	// OnStart, if set, is called after each Start that succeeded (the new
 	// version confirming, say).
 	OnStart func()
+	// OnStop, if set, is called at the start of each Stop (the service
+	// doing something just before it is stopped).
+	OnStop func()
 
 	f     failures
 	mu    sync.Mutex
@@ -177,6 +180,9 @@ func (s *SCM) State() install.ServiceState {
 }
 
 func (s *SCM) Stop(timeout time.Duration) error {
+	if s.OnStop != nil {
+		s.OnStop()
+	}
 	s.Rec.Record("Stop")
 	if err := s.f.next("Stop"); err != nil {
 		return err
