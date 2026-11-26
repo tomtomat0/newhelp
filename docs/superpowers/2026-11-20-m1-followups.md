@@ -9,6 +9,10 @@ Note: the README's M2 smoke test replaces the M1 console smoke test described he
 ## Before M2 counts as done
 - [ ] Owner runs the README smoke test ("Manual smoke test", rewritten for M2: helper window, approval dialog, screen view, file tools, live feed with Stop, Require approval, End session, closing the window mid-command, audit.log). Also check Claude Code's MCP tool-call timeout against long approvals and `request_screen_view` waits.
 
+## Before M3a counts as done
+- [ ] Owner runs the README smoke test "Manual smoke test: permanent access (M3a)" on real hardware: install link and `helper.exe install`, the setup dialog in German and English, a standard-user client account, the service after a restart with nobody logged in, a locked screen, the banner and tray while logged in, End at the PC and the Allow prompt within 60 minutes (no answer = Deny), the summary at the next login, turning off from the Start menu as a standard user and from the tray, `supporter devices remove`, uninstall (program folder gone, `activity.log` kept, no `uninstall-*.exe` left after a restart), `supporter key export/import`, and `relay serve` with `devices.json`.
+- [ ] Owner checks the rulings marked for the owner in the M3 design (Auto in permanent sessions, one session per PC, the 60-minute Allow after a client End, anyone at the PC may turn off) and the new German and English texts flagged in the M3a follow-ups below.
+
 ## M2 (helper window, screen view, file tools)
 Items marked "M2:" were resolved in milestone 2; what M2 left open is under "M2 follow-ups" below.
 - ~~Approval UI: replace MessageBox with a scrollable read-only dialog with delayed-enable buttons.~~ M2: scrollable dialog, whole script, Approve after 2 s, Decline default. Still open: escape remaining invisible characters (Mn variation selectors, U+2800, private use); account for display width.
@@ -32,13 +36,13 @@ Built in milestone 2 and reviewed; each item is deliberately left open, with wha
 - `system_info`: gateway/DNS lists include IPv6; `uptime_hours` is misleading with Windows Fast Startup; the real-PowerShell test does not assert array types; `ActSystemInfo` is logged after the run.
 - ~~`system_info`: the 4 s timeout per CIM query can drop sections on a slow PC; plan: 10 to 12 s per call and an overall budget of about 40 s (Stopwatch), Defender at min(8, remaining).~~ M2: 10 s per CIM query cut to what is left of a 40 s budget, sections skipped when it is used up ("skipped: time budget"), Defender at min(8, remaining). Still open: invariant LCID gives "" not null.
 - Audio endpoints come from `Win32_PnPEntity` (connected only), so disconnected endpoints are not listed; the agent can run `Get-PnpDevice` itself.
-- An M1 helper answers a cancel with "unknown message type" under the running ID; versions ship together, but gate on a capability if they stop doing so. (M2 sends a cancel for every call the agent gives up on, not only for Stop.)
+- ~~An M1 helper answers a cancel with "unknown message type" under the running ID; versions ship together, but gate on a capability if they stop doing so.~~ M3b: hello carries a version and capabilities, and the supporter sends a cancel (and uses every newer feature) only to a helper that lists it.
 - ~~An abandoned `request_screen_view` (Esc in Claude Code) left the helpee's question open for hours and blocked every later tool call.~~ M2: the supporter cancels a call given up on, and an unanswered screen view question closes after 2 minutes.
 - ~~The screen view prompt did not show the agent's reason; a click meant for something else could hit Allow.~~ M2: the prompt shows the note; Allow is disabled for 1 s when a question opens.
 - ~~A locked screen gave a black screenshot.~~ M2: an all-black frame is an error.
 - ~~The elevated helper's tray icon did not come back after an Explorer restart (UIPI blocks TaskbarCreated).~~ M2: ChangeWindowMessageFilterEx lets it through.
 - ~~No helpee-side activity log on disk (spec §7.2/§8).~~ M2: `%ProgramData%\RemoteHelp\activity.log`, rotated at 1 MB.
-- Scripts run as administrator in the helpee's desktop session, so in Auto mode (and with approved scripts) they can capture the screen or tick the screen view checkbox: screen view only governs the screenshot tool. The README says so; the fix is in M3 (see there).
+- Scripts run as administrator in the helpee's desktop session, so in Auto mode (and with approved scripts) they can capture the screen or tick the screen view checkbox: screen view only governs the screenshot tool. The README says so. M3 ruling (design §5.9): this stays; see "M3 (install + permanent access)".
 - Approval proof the agent cannot drive (Decision 11), launching programs that outlive a script, and an app icon resource are not built.
 - activity.log: a standard user can silently turn the log off for a run (pre-create `RemoteHelp` in ProgramData, hold the file open, or fill the queue); dropped lines are noted in the file, but the helpee isn't told the log stopped. Not a privilege gain (folder is admin-owned with a protected DACL, opened without following links).
 - activity.log: if the writer is stuck when the helper exits, the last lines can be lost (Close waits at most 2 s), and the "session ended" line is lost if the session doesn't finish within the window's 5 s close wait.
@@ -70,8 +74,83 @@ Built in milestone 2 and reviewed; each item is deliberately left open, with wha
 - No user guide for the activity window beyond the README paragraph. Screenshots taken during the build are in `docs/superpowers/m2-screenshots/`.
 
 ## M3 (install + permanent access)
-- Classifier autoloads modules from user-writable PSModulePath while elevated → use a system-only PSModulePath for the classifier.
-- M3: scripts that cannot read the desktop. Run scripts where they cannot read the helpee's desktop (worker/service split: a service runs the scripts, the desktop helper keeps the window and screen capture), so screen view becomes a real boundary in Auto mode and for approved scripts too.
+- ~~Classifier autoloads modules from user-writable PSModulePath while elevated → use a system-only PSModulePath for the classifier.~~ M3a: the classifier runs with a system-only `PSModulePath`.
+- ~~M3: scripts that cannot read the desktop.~~ Dropped as a goal (design §5.9 ruling): anything with administrator rights can start a program in the user's session, so no split makes screen view a boundary against an admin script. Instead the setup dialog, the README and the agent's tool texts say plainly that screen view governs the screenshot tool only and that a supporter with administrator access is trusted with the PC; permanent-session scripts run as SYSTEM in session 0, which makes casual screen access harder, and that is enough.
+- ~~Install like a normal app; permanent access with nobody at the PC, also logged out and after a restart; tray icon, banner, summary; turning off without admin rights; agent tools and supporter CLI.~~ M3a, built (owner smoke test pending, see "Before M3a counts as done").
+- Automatic signed updates: M3b (version and capabilities in hello are in).
+
+## M3a follow-ups
+Built in milestone 3a (permanent access) and reviewed; each item is deliberately left open, with what it costs. Items the final review was asked to look at are tracked in the build ledger, not here.
+
+### Rulings and design changes
+- R23: a one-time helper started during a permanent session shows its code and takes the session lock only when a supporter joins (so a window left open never blocks unattended reconnects); a code read out during a permanent session therefore fails once, with "Tom is connected right now. Close RemoteHelp and start it again …". This amends design §5.4 (the design text was updated at pre-flight); the e2e test `TestE2EBusy` covers it.
+- The elevated uninstall copy runs from `%ProgramData%\RemoteHelp\uninstall-<random>.exe`, not `%TEMP%` (design §5.6 amended during the build): one extra file there until the next restart.
+
+### Device state and session lock (`internal/device`)
+- `FileStore.Save`'s rename has no retry: a `Load` at the same moment can make a `Save` fail (rare; the caller reports it).
+- Public key lengths of stored and imported keys are not checked: a damaged `device.json`, device list or import file with a short key makes `ed25519.Verify` panic instead of failing.
+- `OpenTrustedDir` maps every open failure to `ErrUnsafe` (as in M2): a transient error reads as "unsafe folder".
+- `UserDPAPI` lives in `internal/device` though only the supporter uses it.
+
+### Relay
+- Device auth reads the record before registering the socket: a removal in that window leaves the socket connected until it reconnects.
+- A device's forget request can be replayed within 5 minutes (it only forgets again).
+- REST calls share the 20/min supporter limit; `/v1/device/session` has no per-IP limit.
+- On device replacement a session token may go to the dying socket (the supporter's connect then times out once).
+- The challenge and ready writes have no deadline; `devices.json` is committed without fsync and not validated on load.
+- Tests: `TestLastSeenPersisted` doesn't reload; `TestSessionTokenExpires` discards the dial result; no REST 429 test; `TestSeenFailureIsLoggedNotFatal` may race the first `seen()` call (flake risk).
+
+### Helper session (`internal/helper`)
+- `Deps.Presence`'s doc doesn't say it must be goroutine-safe and is called twice per screenshot.
+- Tests: `TestClassifierModulePathReal` can't isolate `withModulePath`; `TestSessionLockRefusesBusy` doesn't check the echoed start ID; `TestPairRequestAllowed` holds a mutex across `Fatalf`.
+
+### Supporter, CLI and MCP
+- A late Allowed after the agent cancelled `request_permanent_access` is dropped: the PC is paired but the supporter did not store it (set it up again).
+- The "name taken" check can go stale while the human confirms; the Windows confirmation box doesn't close when the call is cancelled (ended/ctx checks keep it safe).
+- `startEndedErr` maps any drop before hello to `ErrPCRefused` (the text says "or the connection dropped").
+- The relay-error prefix wrapping is duplicated (`permanent.go`, `client.go`); `msgUnknownType` should be a proto constant.
+- The pair audit line records an error for a pairing that stands with a stale-registration note; a joined stale failure repeats the note; `permanentErr` leaves `ErrBadToken`/`ErrRateLimited` unmapped and passes the helper's "cannot be set up from this helper" text instead of "too old".
+- The offline text names the target as typed (an ID) instead of the PC's name; `devices remove` with the relay down prompts with the typed target.
+- Cross-process `DeviceList` read-modify-write can lose an update (two supporter processes changing the list at once); `LoadOrCreateKey` needs hard links, so it fails on a FAT/exFAT `%APPDATA%`.
+- Key export passphrase buffers are not zeroed; Ctrl-C during the prompt may leave echo off.
+- Tests: no tests for the session ending during the confirmation or Yes after cancel (`waitApprover.ConfirmPermanent` unused); ignored `Put`/`LoadDevices` errors in several tests; audit `pc_name` not checked; `TestFingerprint` checks shape only (add a known vector); literal U+202E in `keys_test.go` (use the escape); `ErrNotSupported` not tested through the MCP tool.
+
+### Install and uninstall (`internal/install`)
+- Uninstall removes the Apps & features and Start menu entries even when an earlier step failed, so there is no visible way to retry.
+- Install copies itself by path at copy time: a process running as the helpee could swap the downloaded exe before Allow, and the swapped file is installed and runs as the service (SYSTEM).
+- `Forget` errors are discarded without trace; a supporter cancel after Allow still completes setup and the result is lost.
+- `RemoveUninstallEntry` doesn't pass `WOW64_64KEY` while `SetUninstallEntry` writes the 64-bit view (matters only for a 32-bit build).
+- The PID wait can hit a reused process (bounded to 30 s); the 32-bit random uninstall name can clash with a copy pending reboot (fails closed); uninstall recreates an empty `ProgramData\RemoteHelp` on never-paired PCs.
+- `undoEnable` restarts the service even when `Save(old)` failed and doesn't know the service state before `Pair`.
+- Tests: `afterWrite` hook is mutable package state; `TestHoldSameRefusesLink` skips without the symlink privilege; `textsafe_test.go` has raw bidi/zero-width characters (restore `\u` escapes).
+
+### Service (`internal/service`)
+- `consolePart` picks any part when a session has several (prefer the newest); there is no guard against a second part (second tray icon) per session.
+- One global "summary showing" flag with no timeout: a summary can be delayed after a user switch.
+- The hello snapshot is taken before Lock/AskAllow, up to 2 minutes stale.
+- `TurnOff` ignores ctx; `Run` may return mid turn-off (heals via `ErrNotPaired` at the next start).
+- A malformed link error reply becomes an empty `RemoteError`.
+- An unreadable or newer `summaries.json` keeps pending summaries only in memory; they are lost on restart.
+- Tests: `TestTurnOffFromPart` doesn't check off-before-Remove (its fakes comment claims it).
+
+### Service shell, WTS and pipes (Windows)
+- The owned-instance count race lets the service join a squatter's pipe instance (denial of service only, but it breaks the DACL invariant); a failed connect drops the only listening instance (squat window); `checkClient` does two PID lookups (use `GetNamedPipeClientSessionId`); no test dials a pipe with the production `PipeSDDL`.
+- Session event data is read after the handler returns (stale session ID for Lock/Unlock).
+- The Application event log (diagnostics) is readable and writable by interactive users, the source is unregistered, and refused-client lines can flood it; the profile lookup error and launcher errors are not logged.
+- Slow reconcile during StartPending with WaitHint 0; a single 20 s StopPending hint.
+- Session parts are not in a kill-on-close job, so they survive a service crash.
+
+### Session part and one-time helper window
+- A summary is acknowledged without OK when Off destroys its window.
+- Long supporter names are clipped in the 900-DIP banner.
+- The busy text always names the paired supporter, even when another one-time session holds the lock; `pairer` waits on the install mutex without ctx; the `installed` message overwrites the Connected status line.
+- Tests: the tray menu click path isn't tested on the UI thread; `TestTurnOffQuestionFlags` is weak; loose timing bound in `TestWindowUIAskPermanent`.
+- Screenshots: no German install-link or busy-status screenshots, no tray-menu screenshot, and the German activity screenshot shows English fixture lines.
+- Owner wording sign-off for new texts: `perm_note`, `your_supporter`, `turn_off_error`.
+
+### End-to-end tests and docs (Task 12)
+- `internal/e2e/permanent_test.go` is Windows-only (the session lock is); it drives the portable service core with fakes, so the README smoke test is the only check of the service shell, WTS, the session part, the pipes and the real install.
+- The README smoke test for M3a is untested on real hardware until the owner runs it.
 
 ## M4 (hosting & release)
 - Relay: per-IP cap on unauthenticated `/v1/helper` + bounded channel allocation; small read limit before pairing; `accounts.json` unique temp + fsync + lock; HTTP IdleTimeout, graceful shutdown, warn on zero accounts; reload accounts without restart; tests for 1008/1003/1013 close paths; X-Forwarded-For behind a proxy; TLS/autocert.

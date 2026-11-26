@@ -11,6 +11,11 @@ MCP) then runs PowerShell on the helpee's PC. Three programs:
 - `supporter` is the MCP server for AI agents (`supporter mcp`) and a human
   shell (`supporter shell CODE`).
 
+For clients who need support while they are away, `helper.exe` can also
+install itself and, once the client allows it, keep **permanent access**: a
+Windows service that lets the supporter's agent reconnect to the PC by name,
+with nobody at the PC (see "Permanent access" below).
+
 Build everything into `bin\` with `scripts\build.ps1` (see "Building" below).
 
 ## Quick start (test on your network)
@@ -33,7 +38,10 @@ relay adduser --db accounts.json --name Tom     # prints the token once; keep it
 relay serve   --db accounts.json --listen :8080
 ```
 
-Accounts are read at start: restart `relay serve` after `adduser`. For TLS add
+Accounts are read at start: restart `relay serve` after `adduser`. PCs with
+permanent access are kept in `devices.json` next to `--db` (`--devices FILE`
+puts it elsewhere): each PC's ID, public key, name, owning account and when
+it was last seen, never a private key. For TLS add
 `--tls-cert cert.pem --tls-key key.pem` and use `wss://` / `https://` addresses
 (strongly recommended on the internet). `bin\relay-linux-amd64` is the same
 relay for a Linux server.
@@ -61,6 +69,10 @@ self-signed certificate does not avoid them.
    ```powershell
    supporter init --relay wss://relay.example.com --token <token>
    ```
+
+   This also creates your supporter key for permanent access
+   (`supporter.key` in the same folder, protected for your Windows user)
+   and shows its fingerprint.
 
 3. Register it with Claude Code:
 
@@ -118,12 +130,15 @@ agent gave up on) is recorded as one JSON line in
 
 ## Agent tools
 
-The MCP server offers ten tools. Every tool except `connect` and
-`list_sessions` takes `session` (the ID from `connect`); all of them except
-`end_session` also take an optional `note`.
+The MCP server offers twelve tools. Every tool except `connect`,
+`list_sessions` and `list_devices` takes `session` (the ID from `connect`);
+the tools that act on the PC also take an optional `note`.
 
-- `connect`: connect with the helpee's 8-digit code; returns the helpee's
-  language (`lang`).
+- `connect`: connect with the helpee's 8-digit code, or by the name or ID of
+  a PC with permanent access; returns the helpee's language (`lang`).
+- `request_permanent_access`: set up permanent access to the session's PC
+  (see "Permanent access").
+- `list_devices`: the PCs with permanent access: name, online, last seen, ID.
 - `list_sessions`: list open sessions.
 - `run_powershell`: run a Windows PowerShell 5.1 script as administrator;
   Supervised mode asks the supporter first unless the script is read-only.
@@ -149,6 +164,112 @@ user-facing text: no commands, no jargon.
 `write_file` replaces the file in one step (temp file, then rename): ACLs and
 attributes of an existing file are not kept, and a read-only target fails (use
 `run_powershell` to clear the attribute first).
+
+## Install RemoteHelp
+
+RemoteHelp works without installing: the helpee downloads `helper.exe` and
+starts it each time. To keep it on the PC like a normal program:
+
+- In the helper window, click **Install RemoteHelp on this PC** (German:
+  **RemoteHelp auf diesem PC installieren**). The link is there only with
+  administrator rights and when this copy is not the installed one.
+- Or, from a prompt with administrator rights: `helper.exe install
+  [--lang de|en]`.
+
+Installing copies `helper.exe` to `C:\Program Files\RemoteHelp\`, adds the
+Start menu entry **RemoteHelp** (it starts the one-time helper, as before)
+and an entry under **Settings > Apps > Installed apps** ("Apps & features")
+with a working uninstall. Installing alone gives nobody access. Setting up
+permanent access installs automatically.
+
+To remove it: uninstall **RemoteHelp** in Apps & features, or run
+`helper.exe uninstall` (administrator rights). That stops and deletes the
+service, asks the relay to forget the PC, deletes the PC's key and pairing,
+the Start menu entries, the Apps & features entry and the program folder.
+`C:\ProgramData\RemoteHelp\activity.log` stays: it is the client's record.
+A running program can't delete itself, so uninstall finishes from a copy,
+`C:\ProgramData\RemoteHelp\uninstall-<random>.exe`, which is deleted at the
+next restart.
+
+## Permanent access
+
+For clients who need help while they are away from their PC. It is set up
+once, during a normal session with a code:
+
+1. Tell the agent, for example "set up permanent access to this PC as
+   Müller office". It calls `request_permanent_access(session, pc_name,
+   note)`. `pc_name` is your label for the PC (at most 40 characters, unique
+   among your PCs; a name you already use means the new pairing replaces
+   that PC).
+2. A dialog on your PC asks you to confirm. The agent can never turn
+   permanent access on alone.
+3. The client sees a question in the helper window: "Let Tom connect to this
+   PC later, even when you're not here?", what that means, your note, an
+   unticked box "Also allow screen view when I'm not there", and **Allow** /
+   **Deny**. Neither is the default button, Allow is enabled after 2
+   seconds, and no answer within 2 minutes is Deny. If another supporter had
+   permanent access, it says "This replaces access for Anna".
+4. On Allow, the helper installs itself (if it isn't installed), creates the
+   PC's key and pairs it with your supporter key; the PC is registered at
+   the relay and the RemoteHelp service starts. The session goes on as
+   before.
+
+A helper too old for permanent access (its hello lists no capabilities) is
+refused before anyone is asked; set it up from a current `helper.exe`.
+
+Afterwards:
+
+- `list_devices` lists your PCs: name, online or offline, last seen, ID.
+- `connect("Müller office")` (or the PC's ID) connects with nobody at the
+  PC: no code, no click. You still choose Supervised or Auto in the mode
+  dialog; the limits are the same (30 minutes without a command, 8 hours in
+  total). `supporter shell "Müller office"` works too.
+- For a PC with permanent access, `connect`'s reply adds `permanent: true`;
+  `console_user` with the `name`, `sid` and `profile` of the user logged in
+  at the console (left out if nobody is); `locked`; `idle_sec` (how long
+  nobody has touched the PC, -1 if unknown); `screen_away` (the client
+  allowed screen view while away); and the helper's `version` and `caps`.
+- Scripts in a permanent session run in the service, as SYSTEM in session
+  0, not as the logged-in user: `HKCU` and `$env:USERPROFILE` are SYSTEM's.
+  Use `Registry::HKEY_USERS\<sid>` and the `profile` path from
+  `console_user` for the user's own settings. The reply tells the agent so.
+- Screenshots need someone logged in at an unlocked screen; otherwise they
+  fail with "nobody is logged in" or "the screen is locked", and
+  `request_screen_view` answers at once instead of waiting. Screen view
+  follows the box the client ticked at setup; the person at the PC can
+  switch it for the session, and `request_screen_view` asks them as with a
+  code.
+- **One session per PC.** While someone is connected with a code,
+  connecting by name fails with "someone else is connected to this PC". A
+  helper started during a permanent session still shows its code, but a
+  supporter who joins that code is refused, and its window says "Tom is
+  connected right now. Close RemoteHelp and start it again when that session
+  has ended."
+- **After the client clicks End session**, the next connect within 60
+  minutes needs their Allow at the PC (no answer within 2 minutes is Deny),
+  as long as someone is logged in. With nobody logged in, or after 60
+  minutes, connects are unattended again.
+- Removing a PC is your decision, not the agent's (it has no tool for it):
+  `supporter devices remove "Müller office"` asks first, then the relay
+  forgets the PC at once and ends a session with it. The PC keeps RemoteHelp
+  installed, and its tray icon stays until the client turns permanent access
+  off or uninstalls. The client can turn it off on their side too; either
+  side alone stops reconnects.
+
+### Your supporter key and paired PCs
+
+- `supporter devices` lists your PCs; `supporter devices remove NAME|ID`
+  removes one. A line marked "relay only" is an old registration the relay
+  still lists (a PC that was replaced): remove it by its ID.
+- `supporter key export FILE` writes your supporter key and the list of
+  paired PCs to FILE, encrypted with a passphrase (at least 10 characters).
+  On another supporter PC run `supporter init`, then `supporter key import
+  FILE` (`--force` replaces a different key that is already there). Keep the
+  export file safe: with it, its passphrase and your relay token, anyone can
+  connect to your clients' PCs. Delete it once it is imported.
+- A stolen relay token alone is not enough to connect to a PC; a stolen
+  supporter PC (key and token) is. `supporter devices remove` and the
+  client's turn-off both stop it.
 
 ## Helpee instructions
 
@@ -185,6 +306,48 @@ klicken Sie auf **Neuer Code**.
 Was während einer Sitzung getan wurde, steht auch später noch in der Datei
 `C:\ProgramData\RemoteHelp\activity.log` (mit Datum und Uhrzeit).
 
+Um RemoteHelp fest auf dem PC zu behalten, klicken Sie im Fenster auf
+**RemoteHelp auf diesem PC installieren**. Es steht dann im Startmenü.
+
+#### Dauerhafter Zugang
+
+Soll Ihr Helfer Ihnen auch helfen können, wenn Sie nicht am PC sind, fragt
+RemoteHelp während einer Sitzung: „Darf Tom sich später mit diesem PC
+verbinden, auch wenn Sie nicht da sind?“ Lesen Sie den Text. Setzen Sie das
+Häkchen **Bildschirmansicht auch erlauben, wenn ich nicht da bin** nur, wenn
+Sie das möchten, und klicken Sie auf **Erlauben** oder **Ablehnen**.
+RemoteHelp wird dann auf Ihrem PC installiert.
+
+Solange der dauerhafte Zugang eingeschaltet ist:
+
+- Unten rechts in der Taskleiste ist das RemoteHelp-Symbol (eventuell hinter
+  dem kleinen Pfeil). Zeigen Sie darauf, steht dort „RemoteHelp: Tom kann
+  sich mit diesem PC verbinden.“ Ein Klick öffnet das Menü: **Aktivität
+  anzeigen**, **Dauerhaften Zugang ausschalten** und, während Tom verbunden
+  ist, **Sitzung beenden**.
+- Ist Tom verbunden, steht oben am Bildschirm „● Tom ist verbunden“ mit dem
+  Knopf **Sitzung beenden**. Dort können Sie auch gleich den dauerhaften
+  Zugang ausschalten. Haben Sie eine Sitzung beendet, muss Tom Sie in der
+  folgenden Stunde fragen, bevor er sich wieder verbindet.
+- War Tom verbunden, während Sie nicht da waren, zeigt RemoteHelp bei Ihrer
+  nächsten Anmeldung eine Zusammenfassung („Während Sie nicht da waren“):
+  wann, wer und was gemacht wurde, mit **OK** und **Dauerhaften Zugang
+  ausschalten**.
+
+**Ausschalten** (ohne Administratorrechte; das darf jeder am PC): im Menü
+des Symbols **Dauerhaften Zugang ausschalten** oder im Startmenü
+**RemoteHelp – Zugriff beenden**. Danach kann sich Tom nur noch mit einem
+neuen Code verbinden, den Sie ihm vorlesen. RemoteHelp bleibt installiert.
+
+**Ganz entfernen:** Einstellungen > Apps > Installierte Apps > RemoteHelp >
+Deinstallieren (dafür braucht es Administratorrechte). Die Datei
+`C:\ProgramData\RemoteHelp\activity.log` bleibt erhalten.
+
+**Wichtig:** Im dauerhaften Zugang laufen Toms Befehle mit den höchsten
+Rechten (als SYSTEM). Er kann damit auf dem PC alles tun. Die
+Bildschirmansicht regelt nur die Bildschirmfotos von RemoteHelp. Erlauben
+Sie den dauerhaften Zugang nur jemandem, dem Sie vertrauen.
+
 ### English
 
 1. Download the `helper.exe` you were sent.
@@ -212,6 +375,45 @@ If the window says that several connection attempts failed, click
 
 What was done during a session stays in the file
 `C:\ProgramData\RemoteHelp\activity.log` (with date and time).
+
+To keep RemoteHelp on the PC, click **Install RemoteHelp on this PC** in the
+window. It is then in the Start menu.
+
+#### Permanent access
+
+If your supporter should be able to help when you are not at your PC,
+RemoteHelp asks during a session: "Let Tom connect to this PC later, even
+when you're not here?" Read the text. Tick **Also allow screen view when I'm
+not there** only if you want that, then click **Allow** or **Deny**.
+RemoteHelp is then installed on your PC.
+
+While permanent access is on:
+
+- The RemoteHelp icon is at the bottom right of the taskbar (maybe behind
+  the small arrow). Point at it and it says "RemoteHelp: Tom can connect to
+  this PC." A click opens its menu: **Show activity**, **Turn off permanent
+  access** and, while Tom is connected, **End session**.
+- While Tom is connected, the top of the screen says "● Tom is connected"
+  with an **End session** button, which also lets you turn permanent access
+  off. After you end a session, Tom must ask you for the next hour before he
+  connects again.
+- If Tom was connected while you were away, RemoteHelp shows a summary when
+  you next log in ("While you were away"): when, who, and what was done,
+  with **OK** and **Turn off permanent access**.
+
+**To turn it off** (no administrator rights needed; anyone at the PC may):
+**Turn off permanent access** in the icon's menu, or **RemoteHelp – Turn off
+access** in the Start menu. Tom can then connect only with a new code you
+read to him. RemoteHelp stays installed.
+
+**To remove it completely:** Settings > Apps > Installed apps > RemoteHelp >
+Uninstall (needs administrator rights). The file
+`C:\ProgramData\RemoteHelp\activity.log` stays.
+
+**Important:** with permanent access, Tom's commands run with the highest
+rights (as SYSTEM). With them he can do anything on the PC. Screen view only
+governs RemoteHelp's screenshots. Only allow permanent access for someone
+you trust.
 
 ## Manual smoke test
 
@@ -290,6 +492,90 @@ elevated windows). The M1 console interface is still available as
 
 Record the results in the PR description.
 
+## Manual smoke test: permanent access (M3a)
+
+The end-to-end tests (`internal/e2e/permanent_test.go`) run the relay, the
+supporter, the one-time helper and the service core together, but with
+fakes for everything Windows does: they can't cover the service control
+manager, WTS sessions, starting the session part with CreateProcessAsUser,
+Program Files, HKLM (Apps & features), the Start menu, UAC, DPAPI on a real
+install, or the named pipes between the service and each user's session.
+The owner runs this on real hardware.
+
+Setup: PC A (supporter, runs the relay) as in the M2 smoke test, steps 1
+and 2; `relay serve` creates `devices.json` next to `accounts.json` (or use
+`--devices FILE`). PC B (client), ideally a German Windows, with two local
+accounts: an administrator and a **standard user** for the client. Log in to
+B as the standard user unless a step says otherwise.
+
+1. On B, run `helper.exe --relay ws://<A-ip>:8080`; UAC asks for the
+   administrator's password. The window shows **RemoteHelp auf diesem PC
+   installieren**: click it. "RemoteHelp ist installiert" appears;
+   `C:\Program Files\RemoteHelp\helper.exe` exists, the Start menu has
+   **RemoteHelp**, and Apps & features lists RemoteHelp with its version.
+   Start RemoteHelp from the Start menu: it is the one-time helper (UAC
+   again), without the install link.
+2. Connect from Claude with the code. Ask Claude to set up permanent access
+   as "Test B". On A, decline the confirmation once: Claude gets "did not
+   confirm" and B is asked nothing. Ask again and confirm: B shows the
+   question in German with Claude's note and the honest-wording line;
+   neither button is the default, **Erlauben** is greyed out for about 2
+   seconds, and the screen view box is unticked. Click **Erlauben**. Claude
+   reports success; `list_devices` shows "Test B" online. On B: the Start
+   menu has **RemoteHelp – Zugriff beenden**, `services.msc` shows the
+   RemoteHelp service running (automatic, Local System), and the tray icon
+   says "RemoteHelp: Tom kann sich mit diesem PC verbinden." Check the
+   English dialog once (`helper.exe --lang en` on B, or an English Windows):
+   click **Deny** there; Claude gets "did not allow".
+3. End the code session and close the window. Ask Claude to connect to
+   "Test B": no prompt on B; the banner "● Tom ist verbunden" appears at
+   the top and the tray icon shows the connection. The reply lists B's
+   standard user in `console_user` (name, SID, profile) and `locked: false`.
+   `whoami` says `nt authority\system`; reading
+   `Registry::HKEY_USERS\<sid>\Control Panel\Desktop` shows the user's
+   settings. A screenshot is refused ("screen view is off"); after
+   `request_screen_view` and **Erlauben** on B it works. The tray menu's
+   **Aktivität anzeigen** lists what was done.
+4. During that session, start `helper.exe` on B again: it shows a code.
+   Connect with it from Claude: refused ("someone else is connected to this
+   PC"), and B's window says "Tom ist gerade verbunden. Schließen Sie
+   RemoteHelp …".
+5. On B, click **Sitzung beenden** in the banner: the confirmation also
+   offers to turn permanent access off; end only the session. Claude reports
+   the session ended at the PC. Connect again within 60 minutes: B shows the
+   Allow question; leave it for 2 minutes: Claude gets "denied". Connect
+   again and click **Erlauben**: it works.
+6. Lock B (Win+L). Connect: `locked: true`; a screenshot fails with "the
+   screen is locked", `request_screen_view` answers at once, and scripts
+   still run. Run a few commands, end the session from Claude, and unlock
+   B: the summary "Während Sie nicht da waren" shows the time, Tom and the
+   activity lines; **OK** closes it.
+7. Restart B and do not log in. From A, connect once B has booted: it works,
+   with no `console_user`; a screenshot fails with "nobody is logged in";
+   `Get-Service RemoteHelp` runs. End the session. Log in to B: the tray
+   icon is there and the summary of that session is shown.
+8. As the standard user, open **RemoteHelp – Zugriff beenden** in the Start
+   menu: no UAC prompt; confirm. "Der dauerhafte Zugang ist ausgeschaltet."
+   The tray icon goes, the service and the Start menu entry are gone,
+   `list_devices` on A shows "Test B" as not registered, and connecting to
+   it fails. `activity.log` has "Dauerhafter Zugang ausgeschaltet".
+   Set it up again (step 2) and turn it off from the tray menu instead.
+9. Set it up again, then on A run `supporter devices remove "Test B"`
+   (confirm): connecting fails at once; B's tray icon stays until it is
+   turned off there.
+10. Set it up again, then uninstall RemoteHelp from Apps & features as the
+    administrator: the service, both Start menu entries, the Apps & features
+    entry and `C:\Program Files\RemoteHelp` are gone, `list_devices` on A
+    shows "Test B" as not registered, and
+    `C:\ProgramData\RemoteHelp\activity.log` is still there. After the next
+    restart, no `uninstall-*.exe` is left in `C:\ProgramData\RemoteHelp`.
+11. Move the supporter key: `supporter key export key.rhk` on A, then on a
+    second supporter PC `supporter init` and `supporter key import key.rhk`.
+    `supporter devices` there lists the PCs and connecting by name works.
+    Delete `key.rhk`.
+
+Record the results in the PR description.
+
 ## Security notes
 
 - The relay cannot read session content. Helper and supporter agree on a key
@@ -309,13 +595,27 @@ Record the results in the PR description.
   can clear the checkbox at any time. A screenshot is refused while it is
   off. A screenshot shows everything on screen, including passwords on
   display, and goes to the agent's model provider.
-- Screen view governs the `screenshot` tool only. Scripts run as
-  administrator in the helpee's desktop session, so in Auto mode (and in
-  Supervised mode with any script you approve) the supporter's tools can do
-  anything on the PC, including capturing the screen or ticking the screen
-  view checkbox. The helpee instructions say so: allow only people you
-  trust. Running scripts where they cannot read the desktop is planned for
-  M3.
+- Screen view governs the `screenshot` tool only. A supporter with
+  administrator access is trusted with the PC: in Auto mode (and in
+  Supervised mode with any script you approve) scripts can do anything
+  there, including capturing the screen (anything with administrator rights
+  can start a program in the user's session) or ticking the screen view
+  checkbox. With a code, scripts run as administrator in the helpee's
+  desktop session; in a permanent session they run in the service as
+  SYSTEM in session 0, which makes casual screen access harder but is no
+  boundary. The setup dialog and the helpee instructions say so: allow only
+  people you trust.
+- Permanent access: the relay can't connect to a PC by itself. After the
+  relay joins supporter and PC, both prove their long-term keys (pinned at
+  setup, inside the code session) in a second handshake, so a relay that
+  swaps keys fails it. The PC's key and pairing are in
+  `%ProgramData%\RemoteHelp\device.json`, readable only by SYSTEM and
+  Administrators and wrapped with DPAPI for the machine; the supporter's key
+  is in `%APPDATA%\RemoteHelp\supporter.key`, wrapped with DPAPI for the
+  user. Anyone at the PC can turn permanent access off without
+  administrator rights; while it is on, every logged-in session has the
+  tray icon, a connected session shows the banner, and sessions the client
+  may have missed get a summary at the next login.
 - The helper keeps the helpee's own record of each session, in plain
   language and their language, in `%ProgramData%\RemoteHelp\activity.log`
   (rotated to `activity.log.1` at 1 MB). Users can read the folder; only
