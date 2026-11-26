@@ -5,7 +5,9 @@ import (
 	"crypto/ed25519"
 	"crypto/rand"
 	"encoding/json"
+	"fmt"
 	"strconv"
+	"strings"
 	"sync"
 	"testing"
 	"time"
@@ -68,6 +70,7 @@ type rig struct {
 	mu      sync.Mutex
 	events  []string // in order: store calls, Forget, Log, Remove, parts' off
 	logs    []string
+	logfs   []string // the service's own problems (Deps.Logf)
 	removed int
 
 	runErr chan error
@@ -137,6 +140,22 @@ func (r *rig) Logs() []string {
 	return append([]string(nil), r.logs...)
 }
 
+func (r *rig) Logfs() []string {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	return append([]string(nil), r.logfs...)
+}
+
+// logged reports whether a Logf line contains sub.
+func (r *rig) logged(sub string) bool {
+	for _, l := range r.Logfs() {
+		if strings.Contains(l, sub) {
+			return true
+		}
+	}
+	return false
+}
+
 func (r *rig) Removed() int {
 	r.mu.Lock()
 	defer r.mu.Unlock()
@@ -156,6 +175,11 @@ func (r *rig) deps() service.Deps {
 			r.mu.Lock()
 			r.logs = append(r.logs, line)
 			r.events = append(r.events, "Log "+line)
+			r.mu.Unlock()
+		},
+		Logf: func(format string, args ...any) {
+			r.mu.Lock()
+			r.logfs = append(r.logfs, fmt.Sprintf(format, args...))
 			r.mu.Unlock()
 		},
 		Remove: func() error {

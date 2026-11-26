@@ -280,11 +280,13 @@ type Store struct {
 	files   map[string][]byte
 	loadErr error
 	delErr  error
+	saveErr error
+	jsonErr map[string]error // "LoadJSON" / "SaveJSON"
 }
 
 // NewStore returns a store holding st (nil: none).
 func NewStore(st *device.State) *Store {
-	s := &Store{files: map[string][]byte{}}
+	s := &Store{files: map[string][]byte{}, jsonErr: map[string]error{}}
 	if st != nil {
 		c := *st
 		s.st = &c
@@ -303,6 +305,38 @@ func (s *Store) FailLoad(err error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	s.loadErr = err
+}
+
+// FailSave makes Save fail with err (nil: work again).
+func (s *Store) FailSave(err error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.saveErr = err
+}
+
+// FailLoadJSON and FailSaveJSON make LoadJSON or SaveJSON fail with err
+// (nil: work again).
+func (s *Store) FailLoadJSON(err error) { s.failJSON("LoadJSON", err) }
+func (s *Store) FailSaveJSON(err error) { s.failJSON("SaveJSON", err) }
+
+func (s *Store) failJSON(method string, err error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.jsonErr[method] = err
+}
+
+// File is the raw content of the JSON file name, nil if there is none.
+func (s *Store) File(name string) []byte {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return append([]byte(nil), s.files[name]...)
+}
+
+// SetFile replaces the JSON file name with raw bytes.
+func (s *Store) SetFile(name string, b []byte) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.files[name] = append([]byte(nil), b...)
 }
 
 // FailDelete makes Delete fail with err (nil: work again).
@@ -329,6 +363,9 @@ func (s *Store) Save(st device.State) error {
 	s.call("Save")
 	s.mu.Lock()
 	defer s.mu.Unlock()
+	if s.saveErr != nil {
+		return s.saveErr
+	}
 	s.st = &st
 	return nil
 }
@@ -362,6 +399,9 @@ func (s *Store) SaveJSON(name string, v any) error {
 	}
 	s.mu.Lock()
 	defer s.mu.Unlock()
+	if err := s.jsonErr["SaveJSON"]; err != nil {
+		return err
+	}
 	s.files[name] = b
 	return nil
 }
@@ -370,7 +410,11 @@ func (s *Store) LoadJSON(name string, v any) error {
 	s.call("LoadJSON " + name)
 	s.mu.Lock()
 	b, ok := s.files[name]
+	err := s.jsonErr["LoadJSON"]
 	s.mu.Unlock()
+	if err != nil {
+		return err
+	}
 	if !ok {
 		return device.ErrNoState
 	}

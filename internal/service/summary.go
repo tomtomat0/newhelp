@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 
+	"github.com/tomtomat0/newhelp/internal/device"
 	"github.com/tomtomat0/newhelp/internal/i18n"
 	"github.com/tomtomat0/newhelp/internal/link"
 )
@@ -59,25 +60,71 @@ func newSummaryID() string {
 	return hex.EncodeToString(b[:])
 }
 
-// loadSummaries reads summaries.json (empty if there is none or it can't
-// be read: it is rewritten then).
-func (s *Service) loadSummaries() summariesFile {
-	var f summariesFile
+// loadSummaries reads summaries.json; none there is an empty list. Any
+// other failure, or a version this service does not know, is an error: the
+// file is then left as it is, never overwritten with less (storeMu held).
+func (s *Service) loadSummaries() (summariesFile, error) {
 	if s.d.Summaries == nil {
-		return f
+		return summariesFile{}, errors.New("service: no summary store")
 	}
-	if err := s.d.Summaries.LoadJSON(summariesName, &f); err != nil || f.V != 1 {
-		return summariesFile{V: 1}
+	var f summariesFile
+	err := s.d.Summaries.LoadJSON(summariesName, &f)
+	switch {
+	case errors.Is(err, device.ErrNoState):
+		return summariesFile{V: 1}, nil
+	case err != nil:
+		return summariesFile{}, err
+	case f.V != 1:
+		return summariesFile{}, fmt.Errorf("%s has version %d, want 1", summariesName, f.V)
 	}
-	return f
+	return f, nil
 }
 
-func (s *Service) saveSummaries(f summariesFile) error {
-	if s.d.Summaries == nil {
-		return errors.New("service: no summary store")
+// merged is the file's pending list with the changes not written yet: the
+// unsaved summaries added, the removed ones taken out, at most maxSummaries
+// (the oldest dropped) (storeMu held).
+func (s *Service) merged(f summariesFile) []link.Summary {
+	var out []link.Summary
+	seen := map[string]bool{}
+	for _, l := range [][]link.Summary{f.Pending, s.unsaved} {
+		for _, sum := range l {
+			if s.removed[sum.ID] || seen[sum.ID] {
+				continue
+			}
+			seen[sum.ID] = true
+			out = append(out, sum)
+		}
 	}
-	f.V = 1
-	return s.d.Summaries.SaveJSON(summariesName, f)
+	if len(out) > maxSummaries {
+		out = out[len(out)-maxSummaries:]
+	}
+	return out
+}
+
+// flushSummaries writes the changes not written yet, if there are any.
+func (s *Service) flushSummaries() {
+	s.storeMu.Lock()
+	defer s.storeMu.Unlock()
+	s.flushLocked()
+}
+
+// flushLocked is flushSummaries with storeMu held. A failure keeps the
+// changes in memory for the next try.
+func (s *Service) flushLocked() {
+	if len(s.unsaved) == 0 && len(s.removed) == 0 {
+		return
+	}
+	f, err := s.loadSummaries()
+	if err != nil {
+		s.logf("service: not writing %s, keeping %d summaries in memory: %v", summariesName, len(s.unsaved), err)
+		return
+	}
+	f.V, f.Pending = 1, s.merged(f)
+	if err := s.d.Summaries.SaveJSON(summariesName, f); err != nil {
+		s.logf("service: writing %s, keeping %d summaries in memory: %v", summariesName, len(s.unsaved), err)
+		return
+	}
+	s.unsaved, s.removed = nil, map[string]bool{}
 }
 
 // addSummary keeps sum (at most maxSummaries, the oldest dropped).
@@ -85,37 +132,34 @@ func (s *Service) addSummary(sum link.Summary) {
 	sum.ID = newSummaryID()
 	s.storeMu.Lock()
 	defer s.storeMu.Unlock()
-	f := s.loadSummaries()
-	f.Pending = append(f.Pending, sum)
-	if len(f.Pending) > maxSummaries {
-		f.Pending = f.Pending[len(f.Pending)-maxSummaries:]
+	s.unsaved = append(s.unsaved, sum)
+	if len(s.unsaved) > maxSummaries {
+		s.unsaved = s.unsaved[len(s.unsaved)-maxSummaries:]
 	}
-	s.saveSummaries(f)
+	s.flushLocked()
 }
 
 // removeSummary drops the summary the client has read.
 func (s *Service) removeSummary(id string) {
 	s.storeMu.Lock()
 	defer s.storeMu.Unlock()
-	f := s.loadSummaries()
-	kept := f.Pending[:0]
-	for _, p := range f.Pending {
-		if p.ID != id {
-			kept = append(kept, p)
-		}
-	}
-	f.Pending = kept
-	s.saveSummaries(f)
+	s.removed[id] = true
+	s.flushLocked()
 }
 
+// oldestSummary is the oldest pending summary, from the file and memory.
 func (s *Service) oldestSummary() (link.Summary, bool) {
 	s.storeMu.Lock()
 	defer s.storeMu.Unlock()
-	f := s.loadSummaries()
-	if len(f.Pending) == 0 {
+	f, err := s.loadSummaries()
+	if err != nil {
+		f = summariesFile{} // still show the ones in memory
+	}
+	p := s.merged(f)
+	if len(p) == 0 {
 		return link.Summary{}, false
 	}
-	return f.Pending[0], true
+	return p[0], true
 }
 
 // offerSummary shows the oldest pending summary on the unlocked console's

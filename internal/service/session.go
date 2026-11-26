@@ -330,18 +330,44 @@ func (s *Service) endAtPC() {
 }
 
 // saveLastEnd writes the client's End to device.json, unless turned off.
+// If that fails, the End stays marked dirty and retryDirty writes it on the
+// next change; until then the service keeps it in memory, so the Allow rule
+// holds as long as the service runs.
 func (s *Service) saveLastEnd(t time.Time) {
 	s.storeMu.Lock()
 	defer s.storeMu.Unlock()
 	if s.isOff() {
+		s.setEndDirty(t, false)
 		return
 	}
 	st, err := s.d.Store.Load()
+	switch {
+	case errors.Is(err, device.ErrNoState):
+		s.setEndDirty(t, false) // nothing to keep it for
+		return
+	case err == nil:
+		if st.LastClientEnd.After(t) {
+			t = st.LastClientEnd
+		}
+		st.LastClientEnd = t
+		err = s.d.Store.Save(st)
+	}
 	if err != nil {
+		s.logf("service: keeping the client's End (%s): %v", t.Format(time.RFC3339), err)
+		s.setEndDirty(t, true)
 		return
 	}
-	st.LastClientEnd = t
-	s.d.Store.Save(st)
+	s.setEndDirty(t, false)
+}
+
+// setEndDirty notes whether the End at t still needs writing (a later End
+// in memory stays dirty).
+func (s *Service) setEndDirty(t time.Time, dirty bool) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if dirty || !s.lastEnd.After(t) {
+		s.endDirty = dirty
+	}
 }
 
 // screenToggle switches screen view for the session; only the unlocked

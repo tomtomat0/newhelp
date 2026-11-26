@@ -42,6 +42,7 @@ func (s *Service) deviceLoop(loopCtx, runCtx context.Context) error {
 			continue
 		}
 		s.setState(st)
+		s.retryDirty()
 		r := s.d.NewRelay(st)
 		in, err := r.Connect(loopCtx)
 		if err != nil {

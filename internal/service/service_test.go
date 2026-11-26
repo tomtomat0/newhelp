@@ -277,3 +277,55 @@ var _ device.Lock = (*servicetest.Lock)(nil)
 var _ service.Sessions = (*servicetest.Sessions)(nil)
 var _ service.Launcher = (*servicetest.Launcher)(nil)
 var _ service.Relay = (*servicetest.Relay)(nil)
+
+func TestTurnOffFromEndSessionDeleteFails(t *testing.T) {
+	r := newRig(t)
+	r.sess.Logon(1, alice, true)
+	r.start()
+	p := r.part(1, link.KindPart, nil)
+	s, _ := r.session(proto.ModeSupervised)
+	r.store.FailDelete(errors.New("access denied"))
+	_, err := p.request(link.TEndSession, link.EndSession{TurnOff: true})
+	var re *link.RemoteError
+	if !errors.As(err, &re) {
+		t.Fatalf("end_session with turn-off: err = %v, want an error reply", err)
+	}
+	if reason := s.waitEnd(); reason != proto.ReasonEndedAtPC {
+		t.Fatalf("reason %q", reason)
+	}
+	if _, ok := r.store.State(); !ok || r.Removed() != 0 || r.relay.Forgets() != 0 {
+		t.Fatal("went on after a failed delete")
+	}
+}
+
+func TestClientEndSavedLater(t *testing.T) {
+	r := newRig(t)
+	r.sess.Logon(1, alice, true)
+	r.start()
+	p := r.part(1, link.KindPart, nil)
+	r.store.FailSave(errors.New("disk full"))
+	s, _ := r.session(proto.ModeSupervised)
+	if _, err := p.request(link.TEndSession, link.EndSession{}); err != nil {
+		t.Fatal(err)
+	}
+	s.waitEnd()
+	r.eventually("failure logged", func() bool { return r.logged("disk full") })
+	if st, _ := r.store.State(); !st.LastClientEnd.IsZero() {
+		t.Fatal("End saved although Save fails")
+	}
+	// Still in memory: a reconnect needs the Allow.
+	r.eventually("lock released", func() bool { return !r.lock.Held() })
+	p.setAnswer(no)
+	s = r.connect(proto.ModeSupervised)
+	p.expect(link.TAskAllow)
+	if env := s.recv(); env.Type != proto.TDenied {
+		t.Fatalf("%s, want denied", env.Type)
+	}
+	// The next change writes it.
+	r.store.FailSave(nil)
+	r.svc.SessionEvent(service.Lock, 7)
+	r.eventually("End written", func() bool {
+		st, _ := r.store.State()
+		return st.LastClientEnd.Equal(t0)
+	})
+}

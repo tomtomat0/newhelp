@@ -177,6 +177,7 @@ func (s *Service) handlePart(ctx context.Context, p *part, env proto.Envelope) (
 		}
 		p.notify(link.TStatus, s.status())
 		if h.Kind == link.KindPart {
+			s.retryDirty()
 			s.offerSummary()
 		}
 		return "", nil
@@ -194,7 +195,9 @@ func (s *Service) handlePart(ctx context.Context, p *part, env proto.Envelope) (
 		json.Unmarshal(env.Body, &e)
 		s.endAtPC()
 		if e.TurnOff {
-			go s.turnOff(context.WithoutCancel(ctx), nil)
+			// Acked once device.json is gone, or answered with an error.
+			s.turnOffFrom(p, env.ID)
+			return "", nil
 		}
 		return link.TAck, nil
 	case link.TScreenToggle:
@@ -277,6 +280,7 @@ func (s *Service) presenceChanged() {
 
 // SessionEvent reports a session change from Windows.
 func (s *Service) SessionEvent(kind EventKind, sessionID uint32) {
+	s.retryDirty()
 	switch kind {
 	case Logon:
 		s.startLauncher(sessionID)

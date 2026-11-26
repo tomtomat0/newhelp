@@ -2,6 +2,7 @@ package service_test
 
 import (
 	"encoding/json"
+	"errors"
 	"fmt"
 	"strings"
 	"testing"
@@ -214,5 +215,79 @@ func TestSummaryCap(t *testing.T) {
 	if lines[0] != "(53 lines were not recorded)" || !strings.HasSuffix(lines[1], "Checked: step 52") ||
 		!strings.HasSuffix(lines[199], "Session with Tom ended.") {
 		t.Fatalf("lines = %q … %q", lines[:2], lines[199])
+	}
+}
+
+func TestSummaryWriteFailsKept(t *testing.T) {
+	r := newRig(t)
+	r.start()
+	r.store.FailSaveJSON(errors.New("disk full"))
+	s, _ := r.session(proto.ModeSupervised)
+	s.end()
+	r.eventually("failure logged", func() bool { return r.logged("disk full") })
+	if b := r.store.File("summaries.json"); b != nil {
+		t.Fatalf("summaries.json = %s", b)
+	}
+	// The next change writes it.
+	r.store.FailSaveJSON(nil)
+	r.svc.SessionEvent(service.Lock, 7)
+	r.eventually("summary written", func() bool { return len(r.pending()) == 1 })
+
+	// Read while the write fails: not shown again, removed once it works.
+	r.sess.Logon(1, alice, true)
+	p := r.part(1, link.KindPart, nil)
+	env := p.expect(link.TSummary)
+	r.store.FailSaveJSON(errors.New("disk full"))
+	p.lc.Reply(env.ID, link.TAck, nil)
+	p.none(link.TSummary, 50*time.Millisecond)
+	if len(r.pending()) != 1 {
+		t.Fatal("file changed although the write failed")
+	}
+	r.store.FailSaveJSON(nil)
+	r.svc.SessionEvent(service.Lock, 7)
+	r.eventually("removal written", func() bool { return len(r.pending()) == 0 })
+}
+
+func TestSummaryUnreadableFileKept(t *testing.T) {
+	r := newRig(t)
+	r.seedSummaries(link.Summary{ID: "a"}, link.Summary{ID: "b"})
+	seeded := r.store.File("summaries.json")
+	r.start()
+	r.store.FailLoadJSON(errors.New("sharing violation"))
+	s, _ := r.session(proto.ModeSupervised)
+	s.end()
+	r.eventually("failure logged", func() bool { return r.logged("sharing violation") })
+	if b := r.store.File("summaries.json"); string(b) != string(seeded) {
+		t.Fatalf("summaries.json overwritten: %s", b)
+	}
+	r.store.FailLoadJSON(nil)
+	r.svc.SessionEvent(service.Lock, 7)
+	r.eventually("all three kept", func() bool {
+		p := r.pending()
+		return len(p) == 3 && p[0].ID == "a" && p[1].ID == "b"
+	})
+}
+
+func TestSummaryUnknownVersionKept(t *testing.T) {
+	r := newRig(t)
+	future := []byte(`{"v":2,"pending":[{"id":"z"}],"more":true}`)
+	r.store.SetFile("summaries.json", future)
+	r.sess.Logon(1, alice, true)
+	r.sess.SetLocked(1, true)
+	r.start()
+	p := r.part(1, link.KindPart, nil)
+	s, _ := r.session(proto.ModeSupervised)
+	s.end()
+	r.eventually("failure logged", func() bool { return r.logged("version 2") })
+	if b := r.store.File("summaries.json"); string(b) != string(future) {
+		t.Fatalf("summaries.json overwritten: %s", b)
+	}
+	// The summary in memory is still shown.
+	r.sess.SetLocked(1, false)
+	r.svc.SessionEvent(service.Unlock, 1)
+	var sum link.Summary
+	json.Unmarshal(p.expect(link.TSummary).Body, &sum)
+	if sum.ID == "z" || sum.Supporter != "Tom" {
+		t.Fatalf("shown %+v, want the new session", sum)
 	}
 }

@@ -16,6 +16,7 @@ import (
 
 	"github.com/tomtomat0/newhelp/internal/device"
 	"github.com/tomtomat0/newhelp/internal/helper"
+	"github.com/tomtomat0/newhelp/internal/link"
 	"github.com/tomtomat0/newhelp/internal/proto"
 	"github.com/tomtomat0/newhelp/internal/transport"
 )
@@ -97,6 +98,9 @@ type Deps struct {
 
 	// Log gets each line of the client's activity log (must not block).
 	Log func(line string)
+	// Logf, if not nil, gets the service's own problems (a file that could
+	// not be read or written), for a diagnostic log; never the client's.
+	Logf func(format string, args ...any)
 	// Remove removes the turn-off shortcut and deletes the service.
 	Remove func() error
 
@@ -129,6 +133,10 @@ type Service struct {
 	d Deps
 
 	storeMu sync.Mutex // serializes writes of device.json and summaries.json
+	// Summary changes not in summaries.json yet (storeMu): a write failed,
+	// or the file could not be read and is kept as it is.
+	unsaved []link.Summary
+	removed map[string]bool
 
 	offMu   sync.Mutex // one turn-off at a time
 	offDone chan struct{}
@@ -137,6 +145,7 @@ type Service struct {
 	st        device.State // the last state loaded
 	hasState  bool
 	lastEnd   time.Time // the client's last End
+	endDirty  bool      // lastEnd is not in device.json yet
 	running   bool      // Run has started
 	closed    bool      // Run is shutting down or done
 	off       bool      // turned off (device.json deleted)
@@ -168,6 +177,7 @@ func New(d Deps) *Service {
 		conns:     map[*part]bool{},
 		launchers: map[uint32]*launcher{},
 		live:      map[*launcher]bool{},
+		removed:   map[string]bool{},
 	}
 }
 
@@ -247,6 +257,25 @@ func (s *Service) isOff() bool {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	return s.off
+}
+
+func (s *Service) logf(format string, args ...any) {
+	if s.d.Logf != nil {
+		s.d.Logf(format, args...)
+	}
+}
+
+// retryDirty writes what an earlier write failed to keep: the client's End
+// and pending summaries. It runs on every change (session event, part
+// connect, session end, reconnect).
+func (s *Service) retryDirty() {
+	s.mu.Lock()
+	dirty, t := s.endDirty, s.lastEnd
+	s.mu.Unlock()
+	if dirty {
+		s.saveLastEnd(t)
+	}
+	s.flushSummaries()
 }
 
 func (s *Service) log(line string) {
