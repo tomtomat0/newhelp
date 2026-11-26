@@ -116,12 +116,45 @@ func replaceProgram(sys System, self, exe string) error {
 // language's), then creates the service if it is missing or stops it if it
 // runs (so it loads st), and starts it.
 func EnablePermanent(sys System, store device.Store, st device.State) error {
+	_, _, err := enablePermanent(sys, store, st)
+	return err
+}
+
+// enablePermanent is EnablePermanent; it also says whether st was saved
+// and whether it created the service, so a failure can be undone.
+func enablePermanent(sys System, store device.Store, st device.State) (saved, created bool, err error) {
 	if err := store.Save(st); err != nil {
-		return fmt.Errorf("install: save the device state: %w", err)
+		return false, false, fmt.Errorf("install: save the device state: %w", err)
 	}
-	exe := ExePath(sys)
-	lnk := TurnOffShortcut(sys, st.Lang)
-	if err := sys.CreateShortcut(lnk, exe, TurnOffArgs, i18n.T(st.Lang, "turn_off_shortcut")); err != nil {
+	if err := turnOffEntry(sys, st.Lang); err != nil {
+		return true, false, err
+	}
+	state, err := sys.Service()
+	if err != nil {
+		return true, false, fmt.Errorf("install: service: %w", err)
+	}
+	switch state {
+	case ServiceMissing:
+		if err := sys.CreateService(ExePath(sys)); err != nil {
+			return true, false, fmt.Errorf("install: create the service: %w", err)
+		}
+		created = true
+	case ServiceRunning:
+		if err := sys.StopService(stopTimeout); err != nil {
+			return true, false, fmt.Errorf("install: stop the service: %w", err)
+		}
+	}
+	if err := sys.StartService(); err != nil {
+		return true, created, fmt.Errorf("install: start the service: %w", err)
+	}
+	return true, created, nil
+}
+
+// turnOffEntry makes the turn-off Start menu entry in lang and removes the
+// other language's.
+func turnOffEntry(sys System, lang string) error {
+	lnk := TurnOffShortcut(sys, lang)
+	if err := sys.CreateShortcut(lnk, ExePath(sys), TurnOffArgs, i18n.T(lang, "turn_off_shortcut")); err != nil {
 		return fmt.Errorf("install: turn-off entry: %w", err)
 	}
 	for _, other := range turnOffShortcuts(sys) {
@@ -131,24 +164,33 @@ func EnablePermanent(sys System, store device.Store, st device.State) error {
 			}
 		}
 	}
-	state, err := sys.Service()
-	if err != nil {
-		return fmt.Errorf("install: service: %w", err)
-	}
-	switch state {
-	case ServiceMissing:
-		if err := sys.CreateService(exe); err != nil {
-			return fmt.Errorf("install: create the service: %w", err)
-		}
-	case ServiceRunning:
-		if err := sys.StopService(stopTimeout); err != nil {
-			return fmt.Errorf("install: stop the service: %w", err)
-		}
-	}
-	if err := sys.StartService(); err != nil {
-		return fmt.Errorf("install: start the service: %w", err)
-	}
 	return nil
+}
+
+// undoEnable puts back what was there before a failed enablePermanent that
+// saved its state: the old state (hadOld) with its turn-off entry and its
+// service started again, or no state and no turn-off entry. A service the
+// failed call created is deleted. Best effort: errors are ignored, the
+// caller reports the original one.
+func undoEnable(sys System, store device.Store, old device.State, hadOld, created bool) {
+	if created {
+		sys.StopService(stopTimeout)
+		sys.DeleteService()
+	}
+	if !hadOld {
+		store.Delete()
+		for _, lnk := range turnOffShortcuts(sys) {
+			sys.RemoveFile(lnk)
+		}
+		return
+	}
+	store.Save(old)
+	turnOffEntry(sys, old.Lang)
+	if !created {
+		if state, err := sys.Service(); err == nil && state == ServiceStopped {
+			sys.StartService()
+		}
+	}
 }
 
 // fileRemover is the data folder's Remove of device.FileStore.

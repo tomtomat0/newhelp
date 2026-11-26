@@ -5,13 +5,12 @@ import (
 	"context"
 	"crypto/ed25519"
 	"errors"
-	"strings"
 	"sync"
 	"time"
-	"unicode"
 
 	"github.com/tomtomat0/newhelp/internal/device"
 	"github.com/tomtomat0/newhelp/internal/proto"
+	"github.com/tomtomat0/newhelp/internal/textsafe"
 )
 
 // AskTimeout is how long the helpee has to answer the setup question; no
@@ -63,7 +62,9 @@ var pairing sync.Mutex
 // changes) and, if they allow it, installs the program and turns permanent
 // access on for the supporter. A PC already paired with the same supporter
 // key keeps its device ID and key; one paired with another supporter gets
-// new ones, and the relay is asked to forget the old ID (best effort).
+// new ones, and the relay is asked to forget the old ID (best effort). If
+// turning permanent access on fails, the old state (or none) is put back
+// and a service Pair created is deleted.
 func Pair(ctx context.Context, d PairDeps, supporter string, r proto.PairRequest) (proto.PairResult, error) {
 	if len(r.SupporterKey) != ed25519.PublicKeySize {
 		return proto.PairResult{}, errors.New("install: invalid supporter key")
@@ -74,6 +75,7 @@ func Pair(ctx context.Context, d PairDeps, supporter string, r proto.PairRequest
 	defer pairing.Unlock()
 
 	old, err := d.Store.Load()
+	hadOld := err == nil
 	switch {
 	case errors.Is(err, device.ErrUnsafe):
 		return proto.PairResult{}, err
@@ -85,8 +87,8 @@ func Pair(ctx context.Context, d PairDeps, supporter string, r proto.PairRequest
 	sameKey := old.Pairing != nil && bytes.Equal(old.Pairing.SupporterKey, r.SupporterKey) && old.Key != nil
 	q := Question{
 		Supporter: cleanOr(supporter, maxName, "?"),
-		PCName:    clean(r.PCName, maxPCName),
-		Note:      clean(r.Note, maxNote),
+		PCName:    textsafe.Cut(r.PCName, maxPCName),
+		Note:      textsafe.Cut(r.Note, maxNote),
 	}
 	if old.Pairing != nil && !sameKey {
 		q.Replaces = cleanOr(old.Pairing.SupporterName, maxName, "?")
@@ -119,7 +121,12 @@ func Pair(ctx context.Context, d PairDeps, supporter string, r proto.PairRequest
 	if err := Install(d.Sys, d.Self, d.Version, d.Lang); err != nil {
 		return proto.PairResult{}, err
 	}
-	if err := EnablePermanent(d.Sys, d.Store, st); err != nil {
+	if saved, created, err := enablePermanent(d.Sys, d.Store, st); err != nil {
+		// Half on is worse than either: put the old pairing (or none) back.
+		// The old device ID stays, so it is not forgotten.
+		if saved {
+			undoEnable(d.Sys, d.Store, old, hadOld, created)
+		}
 		return proto.PairResult{}, err
 	}
 	if old.DeviceID != "" && old.Key != nil && old.DeviceID != st.DeviceID && d.Forget != nil {
@@ -137,35 +144,10 @@ func Pair(ctx context.Context, d PairDeps, supporter string, r proto.PairRequest
 	}, nil
 }
 
-// clean makes text from the supporter fit for the helpee: printable,
-// trimmed and cut to max characters.
-func clean(s string, max int) string {
-	s = strings.TrimSpace(printable(s))
-	if r := []rune(s); len(r) > max {
-		s = strings.TrimSpace(string(r[:max]))
-	}
-	return s
-}
-
-// cleanOr is clean, or fallback if nothing is left.
+// cleanOr is textsafe.Cut, or fallback if nothing is left.
 func cleanOr(s string, max int, fallback string) string {
-	if s = clean(s, max); s == "" {
+	if s = textsafe.Cut(s, max); s == "" {
 		return fallback
 	}
 	return s
-}
-
-// printable drops control characters and bidirectional controls, as the
-// helper does for everything the supporter sends (internal/helper).
-func printable(s string) string {
-	return strings.Map(func(r rune) rune {
-		switch {
-		case unicode.IsControl(r),
-			r >= 0x202A && r <= 0x202E,
-			r >= 0x2066 && r <= 0x2069,
-			r == 0x200E, r == 0x200F, r == 0x061C:
-			return -1
-		}
-		return r
-	}, s)
 }

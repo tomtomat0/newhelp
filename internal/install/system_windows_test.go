@@ -238,3 +238,76 @@ func TestFoldersReal(t *testing.T) {
 		t.Errorf("ExePath = %q", ExePath(sys))
 	}
 }
+
+// TestHoldSameReal: the uninstaller's copy in %TEMP% is held so that no
+// one can change, replace or delete it until it has been started, and a
+// copy whose content differs from the program is refused.
+func TestHoldSameReal(t *testing.T) {
+	me, err := os.Executable()
+	if err != nil {
+		t.Fatal(err)
+	}
+	dir := t.TempDir()
+	cp := filepath.Join(dir, "RemoteHelp-uninstall-0123abcd.exe")
+	if err := Windows().CopyFile(me, cp); err != nil {
+		t.Fatal(err)
+	}
+	release, err := HoldSame(me, cp)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if f, err := os.OpenFile(cp, os.O_WRONLY, 0); err == nil {
+		f.Close()
+		t.Error("the held copy could be opened for writing")
+	}
+	if err := os.Remove(cp); err == nil {
+		t.Fatal("the held copy could be deleted")
+	}
+	if err := os.Rename(cp, cp+".x"); err == nil {
+		t.Fatal("the held copy could be renamed")
+	}
+	other := filepath.Join(dir, "other")
+	writeFile(t, other, "MZ planted")
+	if err := os.Rename(other, cp); err == nil {
+		t.Fatal("the held copy could be replaced")
+	}
+	sleeper(t, cp) // starting it works while it is held
+	release()
+	release() // twice is harmless
+
+	// A copy that was changed is refused, and not held.
+	bad := filepath.Join(dir, "changed.exe")
+	writeFile(t, bad, "MZ not the program")
+	if release, err := HoldSame(me, bad); err == nil {
+		release()
+		t.Fatal("a changed copy was accepted")
+	}
+	if err := os.Remove(bad); err != nil {
+		t.Errorf("refused copy still held: %v", err)
+	}
+	if _, err := HoldSame(me, filepath.Join(dir, "missing.exe")); err == nil {
+		t.Error("a missing copy was accepted")
+	}
+}
+
+// TestHoldSameRefusesLink: a symbolic link in place of the copy is refused
+// (CreateProcess would follow it to a file the hold doesn't cover).
+func TestHoldSameRefusesLink(t *testing.T) {
+	me, err := os.Executable()
+	if err != nil {
+		t.Fatal(err)
+	}
+	dir := t.TempDir()
+	target := filepath.Join(dir, "target.exe")
+	if err := Windows().CopyFile(me, target); err != nil {
+		t.Fatal(err)
+	}
+	link := filepath.Join(dir, "link.exe")
+	if err := os.Symlink(target, link); err != nil {
+		t.Skipf("symbolic links need developer mode or administrator rights: %v", err)
+	}
+	if release, err := HoldSame(me, link); err == nil {
+		release()
+		t.Fatal("a link was accepted")
+	}
+}

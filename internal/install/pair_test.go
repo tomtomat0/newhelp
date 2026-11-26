@@ -277,15 +277,117 @@ func TestPairInstallFails(t *testing.T) {
 	}
 }
 
-func TestPairEnableFails(t *testing.T) {
-	f := newPair(t)
-	f.paired(t, "Old Helper", supporterKey(t))
-	boom := errors.New("scm says no")
-	f.sys.Fail("CreateService", boom)
-	res, err := install.Pair(context.Background(), f.deps, "Anna", proto.PairRequest{PCName: "x", SupporterKey: supporterKey(t)})
-	if !errors.Is(err, boom) || res.Allowed {
-		t.Fatalf("res %+v, err %v", res, err)
+// callsAfter returns the calls after the last one that starts with prefix.
+func callsAfter(calls []string, prefix string) []string {
+	for i := len(calls) - 1; i >= 0; i-- {
+		if strings.HasPrefix(calls[i], prefix) {
+			return calls[i+1:]
+		}
 	}
+	return nil
+}
+
+// TestPairEnableFails: when turning permanent access on fails after the
+// new state was saved, Pair puts back what was there: no state and no
+// service it made, or the old pairing (whose device ID is then not
+// forgotten).
+func TestPairEnableFails(t *testing.T) {
+	boom := errors.New("scm says no")
+	turnOff := func(f *pairFixture, name string) string { return f.sys.StartMenu + `\` + name + ".lnk" }
+
+	t.Run("first pairing, create fails", func(t *testing.T) {
+		f := newPair(t)
+		f.sys.Fail("CreateService", boom)
+		res, err := install.Pair(context.Background(), f.deps, "Anna", proto.PairRequest{PCName: "x", SupporterKey: supporterKey(t)})
+		if !errors.Is(err, boom) || res.Allowed {
+			t.Fatalf("res %+v, err %v", res, err)
+		}
+		if f.store.st != nil {
+			t.Errorf("state left behind: %+v", f.store.st)
+		}
+		want := []string{"Store.Delete", "RemoveFile " + turnOff(f, turnOffDE), "RemoveFile " + turnOff(f, turnOffEN)}
+		if got := callsAfter(f.sys.Calls(), "CreateService"); !equal(got, want) {
+			t.Errorf("rollback calls %q, want %q", got, want)
+		}
+		if len(f.sys.Shortcuts()) != 1 { // RemoteHelp.lnk from Install stays
+			t.Errorf("shortcuts %v", f.sys.Shortcuts())
+		}
+	})
+
+	t.Run("first pairing, start fails", func(t *testing.T) {
+		f := newPair(t)
+		f.sys.Fail("StartService", boom)
+		if _, err := install.Pair(context.Background(), f.deps, "Anna", proto.PairRequest{PCName: "x", SupporterKey: supporterKey(t)}); !errors.Is(err, boom) {
+			t.Fatalf("err %v", err)
+		}
+		want := []string{"StopService", "DeleteService", "Store.Delete", "RemoveFile " + turnOff(f, turnOffDE), "RemoveFile " + turnOff(f, turnOffEN)}
+		if got := callsAfter(f.sys.Calls(), "StartService"); !equal(got, want) {
+			t.Errorf("rollback calls %q, want %q", got, want)
+		}
+		if f.store.st != nil || f.sys.State() != install.ServiceMissing {
+			t.Errorf("state %+v, service %v", f.store.st, f.sys.State())
+		}
+	})
+
+	t.Run("re-pairing, start fails", func(t *testing.T) {
+		f := newPair(t)
+		f.sys.Same = true
+		f.sys.SetState(install.ServiceRunning)
+		old := f.paired(t, "Old Helper", supporterKey(t)) // Lang "en", the new setup is "de"
+		f.sys.Fail("StartService", boom)
+		if _, err := install.Pair(context.Background(), f.deps, "Anna", proto.PairRequest{PCName: "x", SupporterKey: supporterKey(t)}); !errors.Is(err, boom) {
+			t.Fatalf("err %v", err)
+		}
+		if f.store.st == nil || f.store.st.DeviceID != old.DeviceID || !f.store.st.Key.Equal(old.Key) ||
+			f.store.st.Pairing.SupporterName != "Old Helper" || f.store.st.Lang != "en" {
+			t.Errorf("state %+v, want the old one back", f.store.st)
+		}
+		if len(f.forgot) != 0 {
+			t.Errorf("old device forgotten: %+v", f.forgot)
+		}
+		calls := f.sys.Calls()
+		if hasCall(calls, "DeleteService") || hasCall(calls, "CreateService") {
+			t.Errorf("the existing service was touched: %q", calls)
+		}
+		rollback := callsAfter(calls, "StopService")[1:] // after the failed start
+		want := []string{"Store.Save",
+			"CreateShortcut " + turnOff(f, turnOffEN) + " " + exe(f.sys) + " agent --turn-off " + turnOffEN,
+			"RemoveFile " + turnOff(f, turnOffDE),
+			"Service", "StartService"}
+		if !equal(rollback, want) {
+			t.Errorf("rollback calls %q, want %q", rollback, want)
+		}
+		if sc := f.sys.Shortcuts(); len(sc) != 2 {
+			t.Errorf("shortcuts %v, want RemoteHelp.lnk and the English turn-off entry", sc)
+		}
+	})
+
+	t.Run("save fails", func(t *testing.T) {
+		f := newPair(t)
+		old := f.paired(t, "Old Helper", supporterKey(t))
+		f.store.saveErr = boom
+		if _, err := install.Pair(context.Background(), f.deps, "Anna", proto.PairRequest{PCName: "x", SupporterKey: supporterKey(t)}); !errors.Is(err, boom) {
+			t.Fatalf("err %v", err)
+		}
+		if got := callsAfter(f.sys.Calls(), "Store.Save"); len(got) != 0 {
+			t.Errorf("calls after the failed save: %q", got)
+		}
+		if f.store.st.DeviceID != old.DeviceID || len(f.forgot) != 0 {
+			t.Error("old state changed or forgotten")
+		}
+	})
+}
+
+func equal(a, b []string) bool {
+	if len(a) != len(b) {
+		return false
+	}
+	for i := range a {
+		if a[i] != b[i] {
+			return false
+		}
+	}
+	return true
 }
 
 func TestPairBadSupporterKey(t *testing.T) {

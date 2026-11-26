@@ -120,7 +120,8 @@ func runUninstall(args []string) int {
 }
 
 // startFinish copies this program to %TEMP%\RemoteHelp-uninstall-<8 hex>.exe
-// and starts it with finish-uninstall.
+// and starts it with finish-uninstall, holding the copy (install.HoldSame)
+// until it has started.
 func startFinish(sys install.System, lang string) error {
 	self, err := os.Executable()
 	if err != nil {
@@ -134,10 +135,20 @@ func startFinish(sys install.System, lang string) error {
 	if err := sys.CopyFile(self, tmp); err != nil {
 		return err
 	}
+	// %TEMP% is the user's: until the copy has started (with administrator
+	// rights), hold it so no other process can swap it, and check it is
+	// this program.
+	release, err := install.HoldSame(self, tmp)
+	if err != nil {
+		os.Remove(tmp)
+		return err
+	}
 	cmd := exec.Command(tmp, "finish-uninstall", "--dir", sys.ProgramDir(),
 		"--wait", strconv.Itoa(os.Getpid()), "--lang", lang)
 	cmd.Dir = os.TempDir() // not the program folder, which it deletes
-	if err := cmd.Start(); err != nil {
+	err = cmd.Start()
+	release()
+	if err != nil {
 		os.Remove(tmp)
 		return err
 	}
