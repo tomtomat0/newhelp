@@ -2,3 +2,4 @@
 *.exe
 accounts.json
 /local/
+release.key

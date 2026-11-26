@@ -5,7 +5,14 @@
 # built into every binary; without either it is 0.0.0.
 # Optional: REMOTEHELP_SIGN_CERT (+ REMOTEHELP_SIGN_PASS) signs helper.exe and
 # supporter.exe with signtool.
-param([string]$Version = $env:REMOTEHELP_VERSION)
+# REMOTEHELP_RELEASE_PUB (base64 public release key, from scripts\release-key.ps1)
+# is built into helper.exe: it installs only updates signed by that key. Set it
+# for every build.
+# -Release (needs -Version other than 0.0.0, REMOTEHELP_RELEASE_PUB and
+# REMOTEHELP_RELEASE_KEY, the path of release.key) also signs the update
+# manifest: bin\release\manifest.json and bin\release\helper.exe, to be put in
+# the relay's updates folder.
+param([string]$Version = $env:REMOTEHELP_VERSION, [switch]$Release)
 $ErrorActionPreference = 'Stop'
 
 if (-not $Version) { $Version = '0.0.0' }
@@ -14,6 +21,21 @@ if ($Version -cnotmatch '^[0-9]{1,5}\.[0-9]{1,5}\.[0-9]{1,5}$') {
     throw "Invalid version '$Version': want major.minor.patch, three numbers 0-99999, such as 1.4.0."
 }
 $versionFlag = "-X github.com/tomtomat0/newhelp/internal/version.Version=$Version"
+
+# The release public key: base64 of 32 bytes, nothing else (it goes into -ldflags).
+$releaseFlag = ''
+if ($env:REMOTEHELP_RELEASE_PUB) {
+    if ($env:REMOTEHELP_RELEASE_PUB -cnotmatch '^[A-Za-z0-9+/]{43}=$') {
+        throw 'REMOTEHELP_RELEASE_PUB is not a release public key (base64 of 32 bytes): see scripts\release-key.ps1.'
+    }
+    $releaseFlag = "-X main.releaseKey=$env:REMOTEHELP_RELEASE_PUB"
+}
+if ($Release) {
+    if ($Version -eq '0.0.0') { throw '-Release needs -Version (or REMOTEHELP_VERSION) other than 0.0.0.' }
+    if (-not $env:REMOTEHELP_RELEASE_PUB) { throw '-Release needs REMOTEHELP_RELEASE_PUB (the public release key).' }
+    if (-not $env:REMOTEHELP_RELEASE_KEY) { throw '-Release needs REMOTEHELP_RELEASE_KEY (the path of release.key).' }
+    if (-not (Test-Path -LiteralPath $env:REMOTEHELP_RELEASE_KEY -PathType Leaf)) { throw "REMOTEHELP_RELEASE_KEY: $env:REMOTEHELP_RELEASE_KEY not found." }
+}
 
 if (-not (Get-Command go -ErrorAction SilentlyContinue)) {
     $env:Path = "C:\Program Files\Go\bin;$env:Path"
@@ -41,7 +63,7 @@ $savedArch = $env:GOARCH
 try {
     $env:GOOS = 'windows'; $env:GOARCH = 'amd64'
     Invoke-Go build -trimpath -ldflags $versionFlag -o bin\relay.exe ./cmd/relay
-    Invoke-Go build -trimpath -ldflags "-s -w -H windowsgui -X main.defaultRelay=$env:REMOTEHELP_RELAY $versionFlag" -o bin\helper.exe ./cmd/helper
+    Invoke-Go build -trimpath -ldflags "-s -w -H windowsgui -X main.defaultRelay=$env:REMOTEHELP_RELAY $versionFlag $releaseFlag" -o bin\helper.exe ./cmd/helper
     Invoke-Go build -trimpath -ldflags "-s -w $versionFlag" -o bin\supporter.exe ./cmd/supporter
 
     $env:GOOS = 'linux'; $env:GOARCH = 'amd64'
@@ -57,6 +79,19 @@ if ($env:REMOTEHELP_SIGN_CERT) {
         & signtool sign /fd SHA256 /f $env:REMOTEHELP_SIGN_CERT /p $env:REMOTEHELP_SIGN_PASS /tr http://timestamp.digicert.com /td SHA256 $exe
         if ($LASTEXITCODE -ne 0) { throw "signtool failed for $exe (exit $LASTEXITCODE)" }
     }
+}
+
+if ($Release) {
+    # helper.exe is final now (signed by signtool above, if configured): the
+    # manifest covers exactly these bytes.
+    $dir = 'bin\release'
+    if (Test-Path $dir) { Remove-Item -Recurse -Force $dir }
+    New-Item -ItemType Directory -Force $dir | Out-Null
+    Copy-Item bin\helper.exe "$dir\helper.exe"
+    Invoke-Go run ./cmd/rhsign sign --key $env:REMOTEHELP_RELEASE_KEY --exe "$dir\helper.exe" --version $Version --out "$dir\manifest.json"
+    # Also proves the key matches the public key built into helper.exe.
+    Invoke-Go run ./cmd/rhsign verify --pub $env:REMOTEHELP_RELEASE_PUB --manifest "$dir\manifest.json" --exe "$dir\helper.exe"
+    Write-Host "Release files for the relay's updates folder: $dir (manifest.json, helper.exe)."
 }
 
 Write-Host "Built version $Version."

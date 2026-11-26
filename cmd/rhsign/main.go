@@ -1,0 +1,208 @@
+// Command rhsign makes RemoteHelp's release key and signs and checks update
+// manifests. Run it only on the owner's own PC:
+//
+//	rhsign keygen --out DIR
+//	rhsign sign   --key FILE --exe FILE --version V [--url /v1/update/helper.exe] --out FILE
+//	rhsign verify --pub BASE64 --manifest FILE [--exe FILE]
+package main
+
+import (
+	"crypto/ed25519"
+	"crypto/rand"
+	"crypto/sha256"
+	"encoding/base64"
+	"encoding/hex"
+	"errors"
+	"flag"
+	"fmt"
+	"io"
+	"io/fs"
+	"os"
+	"path/filepath"
+	"strings"
+
+	"github.com/tomtomat0/newhelp/internal/update"
+)
+
+func main() {
+	os.Exit(run(os.Args[1:], os.Stdout, os.Stderr))
+}
+
+func run(args []string, stdout, stderr io.Writer) int {
+	if len(args) == 0 {
+		fmt.Fprintln(stderr, "usage: rhsign keygen|sign|verify [flags]")
+		return 2
+	}
+	var err error
+	switch args[0] {
+	case "keygen":
+		err = keygen(args[1:], stdout, stderr)
+	case "sign":
+		err = sign(args[1:], stdout, stderr)
+	case "verify":
+		err = verify(args[1:], stdout, stderr)
+	default:
+		fmt.Fprintf(stderr, "rhsign: unknown command %q (want keygen, sign or verify)\n", args[0])
+		return 2
+	}
+	switch {
+	case err == nil:
+		return 0
+	case errors.Is(err, flag.ErrHelp):
+		return 2
+	default:
+		fmt.Fprintln(stderr, "rhsign:", err)
+		return 1
+	}
+}
+
+func newFlags(name string, stderr io.Writer) *flag.FlagSet {
+	fs := flag.NewFlagSet("rhsign "+name, flag.ContinueOnError)
+	fs.SetOutput(stderr)
+	return fs
+}
+
+func keygen(args []string, stdout, stderr io.Writer) error {
+	fl := newFlags("keygen", stderr)
+	out := fl.String("out", "", "folder to write release.key and release.pub into")
+	if err := fl.Parse(args); err != nil {
+		return err
+	}
+	if *out == "" || fl.NArg() != 0 {
+		return errors.New("keygen: need --out DIR")
+	}
+	keyPath := filepath.Join(*out, "release.key")
+	if _, err := os.Lstat(keyPath); err == nil {
+		return fmt.Errorf("%s already exists: not overwriting a release key", keyPath)
+	} else if !errors.Is(err, fs.ErrNotExist) {
+		return err
+	}
+	if err := os.MkdirAll(*out, 0o700); err != nil {
+		return err
+	}
+	pub, priv, err := ed25519.GenerateKey(rand.Reader)
+	if err != nil {
+		return err
+	}
+	pubB64 := base64.StdEncoding.EncodeToString(pub)
+	// The private key is written first and exclusively; it is the seed.
+	if err := writeKeyFile(keyPath, []byte(base64.StdEncoding.EncodeToString(priv.Seed())+"\n")); err != nil {
+		if errors.Is(err, fs.ErrExist) {
+			return fmt.Errorf("%s already exists: not overwriting a release key", keyPath)
+		}
+		return fmt.Errorf("write %s: %w", keyPath, err)
+	}
+	pubPath := filepath.Join(*out, "release.pub")
+	if err := os.WriteFile(pubPath, []byte(pubB64+"\n"), 0o644); err != nil {
+		return err
+	}
+	fmt.Fprintf(stdout, "Wrote %s (secret: keep it offline) and %s.\nPublic key: %s\n", keyPath, pubPath, pubB64)
+	return nil
+}
+
+// readKey reads a release.key file: base64 of the seed and a newline.
+func readKey(path string) (ed25519.PrivateKey, error) {
+	b, err := os.ReadFile(path)
+	if err != nil {
+		return nil, err
+	}
+	key, err := update.ParsePrivateKey(strings.TrimSpace(string(b)))
+	if err != nil {
+		return nil, fmt.Errorf("%s: not a release key file", path) // never echo the content
+	}
+	return key, nil
+}
+
+// hashFile returns the SHA-256 (lowercase hex) and size of the file at path.
+func hashFile(path string) (string, int64, error) {
+	f, err := os.Open(path)
+	if err != nil {
+		return "", 0, err
+	}
+	defer f.Close()
+	h := sha256.New()
+	n, err := io.Copy(h, io.LimitReader(f, update.MaxSize+1))
+	if err != nil {
+		return "", 0, err
+	}
+	if n > update.MaxSize {
+		return "", 0, fmt.Errorf("%s is larger than %d bytes", path, update.MaxSize)
+	}
+	return hex.EncodeToString(h.Sum(nil)), n, nil
+}
+
+func sign(args []string, stdout, stderr io.Writer) error {
+	fl := newFlags("sign", stderr)
+	keyFile := fl.String("key", "", "release.key file")
+	exe := fl.String("exe", "", "the helper.exe to publish")
+	ver := fl.String("version", "", "its version, major.minor.patch")
+	url := fl.String("url", "/v1/update/helper.exe", "where helpers download it")
+	out := fl.String("out", "", "manifest.json to write")
+	if err := fl.Parse(args); err != nil {
+		return err
+	}
+	if *keyFile == "" || *exe == "" || *ver == "" || *out == "" || fl.NArg() != 0 {
+		return errors.New("sign: need --key, --exe, --version and --out")
+	}
+	key, err := readKey(*keyFile)
+	if err != nil {
+		return err
+	}
+	sum, size, err := hashFile(*exe)
+	if err != nil {
+		return err
+	}
+	m := update.Manifest{Product: update.Product, Version: *ver, SHA256: sum, Size: size, URL: *url}
+	b, err := update.Sign(m, key)
+	if err != nil {
+		return err
+	}
+	// Check our own output the way a helper will.
+	if _, err := update.Verify(b, key.Public().(ed25519.PublicKey)); err != nil {
+		return err
+	}
+	if err := os.WriteFile(*out, b, 0o644); err != nil {
+		return err
+	}
+	fmt.Fprintf(stdout, "Signed %s version %s (%d bytes, sha256 %s) -> %s\n", filepath.Base(*exe), m.Version, m.Size, m.SHA256, *out)
+	return nil
+}
+
+func verify(args []string, stdout, stderr io.Writer) error {
+	fl := newFlags("verify", stderr)
+	pubB64 := fl.String("pub", "", "release public key (base64)")
+	manifest := fl.String("manifest", "", "manifest.json to check")
+	exe := fl.String("exe", "", "also check this file's size and SHA-256")
+	if err := fl.Parse(args); err != nil {
+		return err
+	}
+	if *pubB64 == "" || *manifest == "" || fl.NArg() != 0 {
+		return errors.New("verify: need --pub and --manifest")
+	}
+	pub, err := update.ParsePublicKey(*pubB64)
+	if err != nil {
+		return err
+	}
+	b, err := os.ReadFile(*manifest)
+	if err != nil {
+		return err
+	}
+	m, err := update.Verify(b, pub)
+	if err != nil {
+		return err
+	}
+	if *exe != "" {
+		sum, size, err := hashFile(*exe)
+		if err != nil {
+			return err
+		}
+		if size != m.Size {
+			return fmt.Errorf("%s is %d bytes, the manifest says %d", *exe, size, m.Size)
+		}
+		if sum != m.SHA256 {
+			return fmt.Errorf("%s has sha256 %s, the manifest says %s", *exe, sum, m.SHA256)
+		}
+	}
+	fmt.Fprintf(stdout, "OK: %s version %s, %d bytes, sha256 %s, url %s\n", m.Product, m.Version, m.Size, m.SHA256, m.URL)
+	return nil
+}
