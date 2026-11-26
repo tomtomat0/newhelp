@@ -183,3 +183,122 @@ func TestEncodeDecodeSetMode(t *testing.T) {
 		t.Fatalf("cancel = %s, %v", b, err)
 	}
 }
+
+func TestPairMessagesRoundTrip(t *testing.T) {
+	key := bytes.Repeat([]byte{7}, 32)
+	b, err := Encode(TPairRequest, "p1", PairRequest{PCName: "Müller office", SupporterKey: key, Note: "updates"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	env, err := Decode(b)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if env.Type != "pair_request" || env.ID != "p1" {
+		t.Fatalf("envelope = %+v", env)
+	}
+	var req PairRequest
+	if err := json.Unmarshal(env.Body, &req); err != nil {
+		t.Fatal(err)
+	}
+	if req.PCName != "Müller office" || !bytes.Equal(req.SupporterKey, key) || req.Note != "updates" {
+		t.Fatalf("pair_request = %+v", req)
+	}
+	if !strings.Contains(string(env.Body), `"pc_name"`) || !strings.Contains(string(env.Body), `"supporter_key"`) {
+		t.Fatalf("pair_request body %s lacks its wire names", env.Body)
+	}
+
+	devKey := bytes.Repeat([]byte{9}, 32)
+	b, err = Encode(TPairResult, "p1", PairResult{Allowed: true, DeviceID: "0123456789abcdef0123456789abcdef", DeviceKey: devKey, ScreenAway: true})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if env, err = Decode(b); err != nil {
+		t.Fatal(err)
+	}
+	if env.Type != "pair_result" {
+		t.Fatalf("type = %q", env.Type)
+	}
+	var res PairResult
+	if err := json.Unmarshal(env.Body, &res); err != nil {
+		t.Fatal(err)
+	}
+	if !res.Allowed || res.DeviceID != "0123456789abcdef0123456789abcdef" || !bytes.Equal(res.DeviceKey, devKey) || !res.ScreenAway {
+		t.Fatalf("pair_result = %+v", res)
+	}
+	for _, name := range []string{`"allowed"`, `"device_id"`, `"device_key"`, `"screen_away"`} {
+		if !strings.Contains(string(env.Body), name) {
+			t.Fatalf("pair_result body %s lacks %s", env.Body, name)
+		}
+	}
+
+	// A refusal carries nothing but allowed:false.
+	if b, err = json.Marshal(PairResult{}); err != nil || string(b) != `{"allowed":false}` {
+		t.Fatalf("refusal = %s, %v", b, err)
+	}
+}
+
+func TestHelloPermanentFieldsRoundTrip(t *testing.T) {
+	in := Hello{
+		Computer: "PC-OMA", User: `NT AUTHORITY\SYSTEM`, OSVersion: "Windows 11", Lang: "de", Mode: ModeAuto,
+		Permanent:   true,
+		ConsoleUser: &ConsoleUser{Name: `PC-OMA\oma`, SID: "S-1-5-21-1-2-3-1001", Profile: `C:\Users\oma`},
+		Locked:      true,
+		IdleSec:     -1,
+		ScreenAway:  true,
+	}
+	b, err := json.Marshal(in)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, name := range []string{`"permanent":true`, `"console_user":{"name":`, `"sid":`, `"profile":`, `"locked":true`, `"idle_sec":-1`, `"screen_away":true`} {
+		if !strings.Contains(string(b), name) {
+			t.Fatalf("hello %s lacks %s", b, name)
+		}
+	}
+	var out Hello
+	if err := json.Unmarshal(b, &out); err != nil {
+		t.Fatal(err)
+	}
+	if out.ConsoleUser == nil || *out.ConsoleUser != *in.ConsoleUser {
+		t.Fatalf("console user = %+v", out.ConsoleUser)
+	}
+	out.ConsoleUser = in.ConsoleUser
+	if out != in {
+		t.Fatalf("round trip = %+v, want %+v", out, in)
+	}
+
+	// A one-time session's hello has none of the new fields; nobody logged
+	// in is a missing console_user.
+	b, err = json.Marshal(Hello{Computer: "PC", Mode: ModeSupervised})
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, name := range []string{"permanent", "console_user", "locked", "idle_sec", "screen_away"} {
+		if strings.Contains(string(b), name) {
+			t.Fatalf("one-time hello %s has %s", b, name)
+		}
+	}
+	out = Hello{}
+	if err := json.Unmarshal([]byte(`{"computer":"PC","permanent":true,"idle_sec":12}`), &out); err != nil {
+		t.Fatal(err)
+	}
+	if out.ConsoleUser != nil || out.IdleSec != 12 || !out.Permanent {
+		t.Fatalf("hello = %+v", out)
+	}
+}
+
+func TestPermanentTexts(t *testing.T) {
+	for got, want := range map[string]string{
+		ErrPCBusy:         "someone else is connected to this PC",
+		ErrNobodyLoggedIn: "nobody is logged in",
+		ErrScreenLocked:   "the screen is locked",
+		ErrNobodyAtPC:     "nobody is at the PC",
+		ReasonEndedAtPC:   "ended at the PC",
+		ReasonTurnedOff:   "permanent access turned off",
+	} {
+		if got != want {
+			t.Errorf("%q, want %q", got, want)
+		}
+	}
+}

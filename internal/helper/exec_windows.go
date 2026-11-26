@@ -54,7 +54,7 @@ func NewPowerShellExecutor(maxOutput int) Executor {
 func (e *psExecutor) Run(ctx context.Context, script string, timeout time.Duration) (ExecResult, error) {
 	args := append(append([]string(nil), psArgs...), "-Command", runCommand)
 	stdin := []byte(base64.StdEncoding.EncodeToString([]byte(script)))
-	return runPowerShell(ctx, args, stdin, timeout, e.maxOutput)
+	return runPowerShell(ctx, args, nil, stdin, timeout, e.maxOutput)
 }
 
 // psCommand returns a -Command argument that runs script after scriptPrefix.
@@ -77,9 +77,10 @@ func powerShellPath() (string, error) {
 	return filepath.Join(sys, `WindowsPowerShell\v1.0\powershell.exe`), nil
 }
 
-// runPowerShell runs powershell.exe with args and stdin (empty if nil) in a
-// job object that is closed, ending every process in it, when the run ends.
-func runPowerShell(ctx context.Context, args []string, stdin []byte, timeout time.Duration, maxOutput int) (ExecResult, error) {
+// runPowerShell runs powershell.exe with args, the environment env (this
+// process's if nil) and stdin (empty if nil) in a job object that is closed,
+// ending every process in it, when the run ends.
+func runPowerShell(ctx context.Context, args, env []string, stdin []byte, timeout time.Duration, maxOutput int) (ExecResult, error) {
 	if err := ctx.Err(); err != nil {
 		return ExecResult{}, err
 	}
@@ -126,6 +127,7 @@ func runPowerShell(ctx context.Context, args []string, stdin []byte, timeout tim
 
 	cmd := exec.Command(exe, args...)
 	cmd.Stdout, cmd.Stderr = outW, errW
+	cmd.Env = env
 	if inR != nil {
 		cmd.Stdin = inR // otherwise the null device
 	}

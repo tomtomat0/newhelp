@@ -7,8 +7,12 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"os"
+	"path/filepath"
 	"strings"
 	"time"
+
+	"golang.org/x/sys/windows"
 )
 
 // classifyScript decides whether a script only reads; see its comments.
@@ -36,8 +40,7 @@ func NewPowerShellClassifier() Classifier { return psClassifier{timeout: classif
 func (c psClassifier) ReadOnly(ctx context.Context, script string) (bool, string, error) {
 	stdin := base64.StdEncoding.EncodeToString([]byte(classifyScript)) + "\n" +
 		base64.StdEncoding.EncodeToString([]byte(script)) + "\n"
-	args := append(append([]string(nil), psArgs...), "-Command", psCommand(classifyBootstrap))
-	res, err := runPowerShell(ctx, args, []byte(stdin), c.timeout, 1<<16)
+	res, err := runClassifierPowerShell(ctx, classifyBootstrap, []byte(stdin), c.timeout, 1<<16)
 	switch {
 	case err != nil:
 		return false, "", fmt.Errorf("helper: classify: %w", err)
@@ -57,4 +60,51 @@ func (c psClassifier) ReadOnly(ctx context.Context, script string) (bool, string
 		return true, "", nil
 	}
 	return false, v.Reason, nil
+}
+
+// runClassifierPowerShell runs script as the classifier runs its bootstrap:
+// with PowerShell's modules loaded only from the system folders, which only
+// administrators can change. The helper runs elevated, and a module the
+// user could plant (in Documents, or a folder in the user's PSModulePath)
+// would run with its rights as soon as the classifier uses a command. So
+// the environment's PSModulePath is replaced by systemModulePath, and the
+// command sets it again first thing, before any command can load a module:
+// Windows PowerShell may add the user's Documents folder at start-up.
+func runClassifierPowerShell(ctx context.Context, script string, stdin []byte, timeout time.Duration, maxOutput int) (ExecResult, error) {
+	modules, err := systemModulePath()
+	if err != nil {
+		return ExecResult{}, err
+	}
+	command := "$env:PSModulePath='" + strings.ReplaceAll(modules, "'", "''") + "';" + psCommand(script)
+	args := append(append([]string(nil), psArgs...), "-Command", command)
+	return runPowerShell(ctx, args, withModulePath(os.Environ(), modules), stdin, timeout, maxOutput)
+}
+
+// systemModulePath is the PSModulePath of the classifier's PowerShell: its
+// own modules in the system directory and the ones installed for every user
+// in Program Files.
+func systemModulePath() (string, error) {
+	sys, err := windows.GetSystemDirectory()
+	if err != nil {
+		return "", fmt.Errorf("helper: system directory: %w", err)
+	}
+	pf, err := windows.KnownFolderPath(windows.FOLDERID_ProgramFiles, 0)
+	if err != nil {
+		return "", fmt.Errorf("helper: Program Files folder: %w", err)
+	}
+	return filepath.Join(sys, `WindowsPowerShell\v1.0\Modules`) + ";" + filepath.Join(pf, `WindowsPowerShell\Modules`), nil
+}
+
+// withModulePath returns environ (KEY=value entries) without any PSModulePath,
+// whatever its case, and with PSModulePath=path at the end.
+func withModulePath(environ []string, path string) []string {
+	env := make([]string, 0, len(environ)+1)
+	for _, e := range environ {
+		// Entries such as "=C:=C:\dir" have an empty key here: kept.
+		if key, _, _ := strings.Cut(e, "="); strings.EqualFold(key, "PSModulePath") {
+			continue
+		}
+		env = append(env, e)
+	}
+	return append(env, "PSModulePath="+path)
 }

@@ -9,6 +9,8 @@ import (
 	"strings"
 	"testing"
 	"time"
+
+	"golang.org/x/sys/windows"
 )
 
 func TestClassifierReadOnly(t *testing.T) {
@@ -280,5 +282,79 @@ func TestClassifierCancelled(t *testing.T) {
 	cancel()
 	if _, _, err := NewPowerShellClassifier().ReadOnly(ctx, `Get-Date`); err == nil {
 		t.Fatal("ReadOnly with a cancelled context returned no error")
+	}
+}
+
+// TestClassifierEnvSystemOnly: the classifier's environment has exactly one
+// PSModulePath, the system one, whatever case the inherited one had; the
+// rest is kept.
+func TestClassifierEnvSystemOnly(t *testing.T) {
+	t.Parallel()
+	const sys = `C:\Windows\system32\WindowsPowerShell\v1.0\Modules;C:\Program Files\WindowsPowerShell\Modules`
+	env := withModulePath([]string{
+		`PATH=C:\Windows`,
+		`psmodulepath=C:\Users\oma\Documents\WindowsPowerShell\Modules;C:\Program Files\WindowsPowerShell\Modules`,
+		`=C:=C:\Users\oma`,
+		`PSModulePath=C:\evil`,
+		`PSModulePathX=keep`,
+	}, sys)
+	want := []string{`PATH=C:\Windows`, `=C:=C:\Users\oma`, `PSModulePathX=keep`, "PSModulePath=" + sys}
+	if strings.Join(env, "|") != strings.Join(want, "|") {
+		t.Fatalf("env = %q, want %q", env, want)
+	}
+}
+
+func TestSystemModulePath(t *testing.T) {
+	t.Parallel()
+	p, err := systemModulePath()
+	if err != nil {
+		t.Fatal(err)
+	}
+	sys, err := windows.GetSystemDirectory()
+	if err != nil {
+		t.Fatal(err)
+	}
+	pf, err := windows.KnownFolderPath(windows.FOLDERID_ProgramFiles, 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if want := sys + `\WindowsPowerShell\v1.0\Modules;` + pf + `\WindowsPowerShell\Modules`; p != want {
+		t.Fatalf("systemModulePath = %q, want %q", p, want)
+	}
+}
+
+// TestClassifierModulePathReal: the classifier's PowerShell sees only the
+// system module folders, even with a user folder in the inherited
+// PSModulePath (and the one Windows PowerShell adds for the user at start).
+func TestClassifierModulePathReal(t *testing.T) {
+	user := t.TempDir()
+	t.Setenv("PSModulePath", user+";"+os.Getenv("PSModulePath"))
+	sys, err := windows.GetSystemDirectory()
+	if err != nil {
+		t.Fatal(err)
+	}
+	pf, err := windows.KnownFolderPath(windows.FOLDERID_ProgramFiles, 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	res, err := runClassifierPowerShell(context.Background(), `[Console]::Out.Write($env:PSModulePath)`, nil, 30*time.Second, 1<<16)
+	if err != nil || res.ExitCode != 0 {
+		t.Fatalf("run: %v, exit %d, stderr %s", err, res.ExitCode, res.Stderr)
+	}
+	got := strings.TrimSpace(res.Stdout)
+	if got == "" {
+		t.Fatal("PSModulePath is empty")
+	}
+	for _, entry := range strings.Split(got, ";") {
+		e := strings.ToLower(entry)
+		if !strings.HasPrefix(e, strings.ToLower(sys)+`\`) && !strings.HasPrefix(e, strings.ToLower(pf)+`\`) {
+			t.Errorf("PSModulePath entry %q is outside %s and %s (all: %q)", entry, sys, pf, got)
+		}
+	}
+
+	// The classifier still works with it: autoloaded modules come from there.
+	ok, reason, err := NewPowerShellClassifier().ReadOnly(context.Background(), `Get-Service | Where-Object Status -eq Running | Select-Object -First 1 | ConvertTo-Json`)
+	if err != nil || !ok {
+		t.Fatalf("ReadOnly = %v, %q, %v", ok, reason, err)
 	}
 }

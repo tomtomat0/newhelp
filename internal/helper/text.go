@@ -76,8 +76,18 @@ func modeText(lang string, mode proto.Mode) string {
 // time, in lang; mode tells whether a run was approved or automatic. ok is
 // false for ActEnded, which the UI reports through Ended. Texts with a
 // placeholder show detail in it; the others show detail after ": " when
-// there is one.
+// there is one. ActPermanentOn's detail is the supporter's name, which goes
+// in the text, and after a "\n" the note, which goes after ": ".
 func activityText(lang string, mode proto.Mode, kind ActivityKind, detail string) (line string, ok bool) {
+	if kind == ActPermanentOn {
+		// The supporter's name goes in the text, the note after it.
+		name, note, _ := strings.Cut(detail, "\n")
+		line = fmt.Sprintf(i18n.T(lang, "act_permanent_on"), supporterName(name))
+		if note = noteOr(note, ""); note != "" {
+			line += ": " + note
+		}
+		return line, true
+	}
 	detail = printable(detail)
 	inText := true // the text has a %s for detail
 	var key string

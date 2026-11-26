@@ -50,6 +50,12 @@ const (
 	TCancel  = "cancel"
 	TSetMode = "set_mode"
 	TModeSet = "mode_set"
+
+	// Permanent access, added in M3a: pair_request (body PairRequest) asks
+	// the helpee to set up permanent access for the supporter; it is
+	// answered pair_result (body PairResult) with the same ID.
+	TPairRequest = "pair_request"
+	TPairResult  = "pair_result"
 )
 
 // ErrScreenViewOff is the Error.Message the helper sends when a screenshot is
@@ -64,6 +70,24 @@ const ErrStopped = "stopped by the supporter"
 // when it asks for any mode but supervised: the helpee allowed the session
 // in its mode, so it may only become stricter.
 const ErrOnlySupervised = "only supervised can be set"
+
+// Error.Message texts of permanent access (M3a). ErrPCBusy answers start
+// when another session holds the PC; ErrNobodyLoggedIn and ErrScreenLocked
+// answer a screenshot when nobody is logged in or the screen is locked;
+// ErrNobodyAtPC answers ask_screen_view in either case.
+const (
+	ErrPCBusy         = "someone else is connected to this PC"
+	ErrNobodyLoggedIn = "nobody is logged in"
+	ErrScreenLocked   = "the screen is locked"
+	ErrNobodyAtPC     = "nobody is at the PC"
+)
+
+// End.Reason texts of permanent sessions: the person at the PC ended it, or
+// turned permanent access off.
+const (
+	ReasonEndedAtPC = "ended at the PC"
+	ReasonTurnedOff = "permanent access turned off"
+)
 
 // Envelope wraps every session message.
 type Envelope struct {
@@ -84,6 +108,42 @@ type Hello struct {
 	OSVersion string `json:"os_version"`
 	Lang      string `json:"lang"`
 	Mode      Mode   `json:"mode"`
+
+	// Set by the service in a permanent session (M3a). ConsoleUser is the
+	// user logged in at the PC, nil when nobody is; Locked says their screen
+	// is locked; IdleSec is how long they have not touched the PC (-1
+	// unknown); ScreenAway says screen view starts on.
+	Permanent   bool         `json:"permanent,omitempty"`
+	ConsoleUser *ConsoleUser `json:"console_user,omitempty"`
+	Locked      bool         `json:"locked,omitempty"`
+	IdleSec     int64        `json:"idle_sec,omitempty"`
+	ScreenAway  bool         `json:"screen_away,omitempty"`
+}
+
+// ConsoleUser is the user logged in at the PC's console.
+type ConsoleUser struct {
+	Name    string `json:"name"`
+	SID     string `json:"sid"`
+	Profile string `json:"profile"`
+}
+
+// PairRequest asks the helpee to set up permanent access for the supporter
+// under the name PCName. SupporterKey is the supporter's Ed25519 public key
+// (32 bytes); Note says why, for the helpee.
+type PairRequest struct {
+	PCName       string `json:"pc_name"`
+	SupporterKey []byte `json:"supporter_key"`
+	Note         string `json:"note,omitempty"`
+}
+
+// PairResult is the reply to PairRequest. When the helpee allowed it,
+// DeviceID and DeviceKey (the PC's Ed25519 public key) identify the PC, and
+// ScreenAway says whether they allowed screen view in permanent sessions.
+type PairResult struct {
+	Allowed    bool   `json:"allowed"`
+	DeviceID   string `json:"device_id,omitempty"`
+	DeviceKey  []byte `json:"device_key,omitempty"`
+	ScreenAway bool   `json:"screen_away,omitempty"`
 }
 
 // Denied is sent by the helper when the helpee refuses the session.

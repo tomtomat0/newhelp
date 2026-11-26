@@ -110,11 +110,13 @@ type fakeUI struct {
 	askDone chan bool
 
 	mu           sync.Mutex
+	askCalls     int // AskAllow calls
 	askedBy      string
 	askedMode    proto.Mode
 	acts         []activity
 	ended        []string
 	screenOn     bool     // screen view is on
+	screenChecks int      // ScreenViewOn calls
 	screenAnswer bool     // AskScreenView switches it on
 	screenAsks   []string // supporters AskScreenView was called with
 	screenNotes  []string // the notes AskScreenView was called with
@@ -127,6 +129,7 @@ type fakeUI struct {
 
 func (u *fakeUI) AskAllow(ctx context.Context, supporter string, mode proto.Mode) bool {
 	u.mu.Lock()
+	u.askCalls++
 	u.askedBy, u.askedMode = supporter, mode
 	allow := u.allow
 	u.mu.Unlock()
@@ -142,7 +145,20 @@ func (u *fakeUI) AskAllow(ctx context.Context, supporter string, mode proto.Mode
 func (u *fakeUI) ScreenViewOn() bool {
 	u.mu.Lock()
 	defer u.mu.Unlock()
+	u.screenChecks++
 	return u.screenOn
+}
+
+func (u *fakeUI) ScreenChecks() int {
+	u.mu.Lock()
+	defer u.mu.Unlock()
+	return u.screenChecks
+}
+
+func (u *fakeUI) AskCalls() int {
+	u.mu.Lock()
+	defer u.mu.Unlock()
+	return u.askCalls
 }
 
 // AskScreenView records who asked. With screenHold it signals on
@@ -300,12 +316,15 @@ type harness struct {
 	t      *testing.T
 	peer   transport.MsgConn
 	cancel context.CancelFunc
-	done   chan error
-	ui     *fakeUI
-	exec   *fakeExec
-	cls    *fakeClassifier
-	capt   *fakeCapture
-	clock  *fakeClock
+	// cancelCause cancels Serve's ctx with a cause, as the service does
+	// with an EndReason.
+	cancelCause context.CancelCauseFunc
+	done        chan error
+	ui          *fakeUI
+	exec        *fakeExec
+	cls         *fakeClassifier
+	capt        *fakeCapture
+	clock       *fakeClock
 }
 
 var testInfo = proto.Hello{Computer: "PC-OMA", User: "oma", OSVersion: "Windows 11", Lang: "de"}
@@ -320,9 +339,10 @@ func newHarness(t *testing.T, allow bool) *harness {
 func newHarnessDeps(t *testing.T, allow bool, edit func(*Deps)) *harness {
 	t.Helper()
 	a, b := transport.Pipe()
-	ctx, cancel := context.WithCancel(context.Background())
+	ctx, cancelCause := context.WithCancelCause(context.Background())
+	cancel := func() { cancelCause(nil) }
 	h := &harness{
-		t: t, peer: b, cancel: cancel, done: make(chan error, 1),
+		t: t, peer: b, cancel: cancel, cancelCause: cancelCause, done: make(chan error, 1),
 		ui:    &fakeUI{allow: allow},
 		exec:  &fakeExec{stdout: "fake output"},
 		cls:   &fakeClassifier{ok: true},
@@ -1653,5 +1673,486 @@ func TestSetModeAutoRejected(t *testing.T) {
 			want = proto.TResult
 		}
 		h.recvType(want, "c1", nil)
+	}
+}
+
+// --- Permanent access (M3a) ---
+
+var testSupporterKey = []byte("0123456789abcdef0123456789abcdef") // 32 bytes
+
+// fakePair stands in for Deps.Pair. With hold set, it signals on started and
+// waits for its ctx to end, then returns holdRes and holdErr.
+type fakePair struct {
+	mu        sync.Mutex
+	calls     int
+	supporter string
+	req       proto.PairRequest
+	res       proto.PairResult
+	err       error
+
+	hold    bool
+	started chan struct{}
+	ctxDone chan struct{} // closed when a held Pair saw its ctx end
+	holdRes proto.PairResult
+	holdErr error
+}
+
+func (f *fakePair) Pair(ctx context.Context, supporter string, r proto.PairRequest) (proto.PairResult, error) {
+	f.mu.Lock()
+	f.calls++
+	f.supporter, f.req = supporter, r
+	res, err, hold := f.res, f.err, f.hold
+	f.mu.Unlock()
+	if hold {
+		f.started <- struct{}{}
+		<-ctx.Done()
+		close(f.ctxDone)
+		return f.holdRes, f.holdErr
+	}
+	return res, err
+}
+
+func (f *fakePair) Calls() int {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	return f.calls
+}
+
+// fakePresence stands in for Deps.Presence.
+type fakePresence struct {
+	mu sync.Mutex
+	p  Presence
+}
+
+func (f *fakePresence) Presence() Presence {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	return f.p
+}
+
+func (f *fakePresence) set(p Presence) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.p = p
+}
+
+func TestPairRequestAllowed(t *testing.T) {
+	for _, mode := range []proto.Mode{proto.ModeSupervised, proto.ModeAuto} {
+		devKey := []byte("fedcba9876543210fedcba9876543210")
+		fp := &fakePair{res: proto.PairResult{Allowed: true, DeviceID: "dev-1", DeviceKey: devKey, ScreenAway: true}}
+		var logMu sync.Mutex
+		var logged []string
+		h := startedDeps(t, mode, func(d *Deps) {
+			d.Pair = fp.Pair
+			d.Log = func(line string) {
+				logMu.Lock()
+				defer logMu.Unlock()
+				logged = append(logged, line)
+			}
+		})
+		req := proto.PairRequest{PCName: "Müller office", SupporterKey: testSupporterKey}
+		h.send(proto.TPairRequest, "p1", req)
+		var res proto.PairResult
+		h.recvType(proto.TPairResult, "p1", &res)
+		if !res.Allowed || res.DeviceID != "dev-1" || string(res.DeviceKey) != string(devKey) || !res.ScreenAway {
+			t.Fatalf("%s: pair_result = %+v", mode, res)
+		}
+		fp.mu.Lock()
+		if fp.supporter != "Tom" || fp.req.PCName != req.PCName || string(fp.req.SupporterKey) != string(req.SupporterKey) {
+			t.Fatalf("%s: Pair(%q, %+v)", mode, fp.supporter, fp.req)
+		}
+		fp.mu.Unlock()
+		if got := lastAct(t, h); got != (activity{ActPermanentOn, "Tom"}) {
+			t.Fatalf("%s: activity = %+v", mode, got)
+		}
+		if h.cls.Calls() != 0 || len(h.exec.Calls()) != 0 {
+			t.Fatalf("%s: pairing was classified or ran something", mode)
+		}
+		logMu.Lock()
+		if last := logged[len(logged)-1]; last != "Dauerhafter Zugang für Tom eingerichtet" {
+			t.Fatalf("%s: log line %q", mode, last)
+		}
+		logMu.Unlock()
+
+		// The note is shown printable and cut, after the supporter's name.
+		h.send(proto.TPairRequest, "p2", proto.PairRequest{PCName: "PC", SupporterKey: testSupporterKey, Note: " For\x1b[2J updates‮ "})
+		h.recvType(proto.TPairResult, "p2", nil)
+		if got := lastAct(t, h); got != (activity{ActPermanentOn, "Tom\nFor[2J updates"}) {
+			t.Fatalf("%s: activity with note = %+v", mode, got)
+		}
+		long := strings.Repeat("x", 100)
+		h.send(proto.TPairRequest, "p3", proto.PairRequest{PCName: "PC", SupporterKey: testSupporterKey, Note: long})
+		h.recvType(proto.TPairResult, "p3", nil)
+		if got := lastAct(t, h); got != (activity{ActPermanentOn, "Tom\n" + long[:maxNote]}) {
+			t.Fatalf("%s: activity with long note = %+v", mode, got)
+		}
+	}
+}
+
+func TestPairRequestDenied(t *testing.T) {
+	fp := &fakePair{res: proto.PairResult{Allowed: false}}
+	h := startedDeps(t, proto.ModeSupervised, func(d *Deps) { d.Pair = fp.Pair })
+	h.send(proto.TPairRequest, "p1", proto.PairRequest{PCName: "PC", SupporterKey: testSupporterKey})
+	var res proto.PairResult
+	h.recvType(proto.TPairResult, "p1", &res)
+	if res.Allowed {
+		t.Fatalf("pair_result = %+v", res)
+	}
+	if hasAct(h, ActPermanentOn) {
+		t.Fatalf("activity %+v says permanent access is on", h.ui.Acts())
+	}
+}
+
+func TestPairRequestNoPair(t *testing.T) {
+	h := started(t, proto.ModeAuto)
+	h.send(proto.TPairRequest, "p1", proto.PairRequest{PCName: "PC", SupporterKey: testSupporterKey})
+	var e proto.Error
+	h.recvType(proto.TError, "p1", &e)
+	if e.Message != "permanent access cannot be set up from this helper" {
+		t.Fatalf("error = %q", e.Message)
+	}
+	if hasAct(h, ActPermanentOn) {
+		t.Fatal("permanent access logged")
+	}
+}
+
+func TestPairRequestBadKey(t *testing.T) {
+	fp := &fakePair{res: proto.PairResult{Allowed: true}}
+	h := startedDeps(t, proto.ModeAuto, func(d *Deps) { d.Pair = fp.Pair })
+	for i, key := range [][]byte{nil, testSupporterKey[:31], append(append([]byte(nil), testSupporterKey...), 0)} {
+		id := fmt.Sprintf("p%d", i)
+		h.send(proto.TPairRequest, id, proto.PairRequest{PCName: "PC", SupporterKey: key})
+		var e proto.Error
+		h.recvType(proto.TError, id, &e)
+		if e.Message != "invalid supporter key" {
+			t.Fatalf("key of %d bytes: error = %q", len(key), e.Message)
+		}
+	}
+	h.sendRaw([]byte(`{"type":"pair_request","id":"bad","body":{"supporter_key":42}}`))
+	var e proto.Error
+	h.recvType(proto.TError, "bad", &e)
+	if e.Message != "invalid pair_request" {
+		t.Fatalf("error = %q", e.Message)
+	}
+	if fp.Calls() != 0 {
+		t.Fatalf("Pair called %d times", fp.Calls())
+	}
+}
+
+func TestPairRequestFails(t *testing.T) {
+	fp := &fakePair{err: errors.New("the service could not be installed")}
+	h := startedDeps(t, proto.ModeAuto, func(d *Deps) { d.Pair = fp.Pair })
+	h.send(proto.TPairRequest, "p1", proto.PairRequest{PCName: "PC", SupporterKey: testSupporterKey})
+	var e proto.Error
+	h.recvType(proto.TError, "p1", &e)
+	if e.Message != "setup failed: the service could not be installed" {
+		t.Fatalf("error = %q", e.Message)
+	}
+	if hasAct(h, ActPermanentOn) {
+		t.Fatal("permanent access logged")
+	}
+}
+
+// TestPairRequestCancelled: pairing runs on the worker, so another request
+// meanwhile is busy, and cancel ends Pair's ctx. A Pair that returns
+// {Allowed:false} or an error because of it was cut short: the supporter
+// stopped it, the helpee did not refuse.
+func TestPairRequestCancelled(t *testing.T) {
+	for _, holdErr := range []error{nil, context.Canceled} {
+		fp := &fakePair{hold: true, started: make(chan struct{}, 1), ctxDone: make(chan struct{}), holdErr: holdErr}
+		h := startedDeps(t, proto.ModeAuto, func(d *Deps) { d.Pair = fp.Pair })
+		h.send(proto.TPairRequest, "p1", proto.PairRequest{PCName: "PC", SupporterKey: testSupporterKey})
+		<-fp.started
+		h.run("r1", "Get-Date", 0, "")
+		var e proto.Error
+		h.recvType(proto.TError, "r1", &e)
+		if e.Message != "busy" {
+			t.Fatalf("run during pairing: error = %q, want busy", e.Message)
+		}
+		h.send(proto.TCancel, "p1", nil)
+		h.recvType(proto.TError, "p1", &e)
+		if e.Message != proto.ErrStopped {
+			t.Fatalf("Pair returning (%v): error = %q, want %q", holdErr, e.Message, proto.ErrStopped)
+		}
+		select {
+		case <-fp.ctxDone:
+		default:
+			t.Fatal("Pair's ctx did not end")
+		}
+		if !hasAct(h, ActStopped) || hasAct(h, ActPermanentOn) {
+			t.Fatalf("activity = %+v", h.ui.Acts())
+		}
+	}
+}
+
+func TestScreenshotNobody(t *testing.T) {
+	testScreenshotAway(t, PresenceNobody, proto.ErrNobodyLoggedIn)
+}
+
+func TestScreenshotLocked(t *testing.T) {
+	testScreenshotAway(t, PresenceLocked, proto.ErrScreenLocked)
+}
+
+// testScreenshotAway: with nobody at an unlocked screen, a screenshot is
+// refused before screen view is even looked at.
+func testScreenshotAway(t *testing.T, p Presence, want string) {
+	t.Helper()
+	fp := &fakePresence{p: p}
+	h := startedDeps(t, proto.ModeAuto, func(d *Deps) { d.Presence = fp.Presence })
+	h.ui.setScreen(true, false)
+	h.capt.img = testImage
+	checks := h.ui.ScreenChecks()
+	h.send(proto.TScreenshot, "s1", proto.Screenshot{Note: "Looking"})
+	var e proto.Error
+	h.recvType(proto.TError, "s1", &e)
+	if e.Message != want {
+		t.Fatalf("error = %q, want %q", e.Message, want)
+	}
+	if h.capt.Calls() != 0 || h.ui.ScreenChecks() != checks {
+		t.Fatalf("capture calls %d, ScreenViewOn calls %d", h.capt.Calls(), h.ui.ScreenChecks()-checks)
+	}
+	if hasAct(h, ActScreenshot) {
+		t.Fatal("screenshot logged")
+	}
+
+	// Back at the PC: screenshots work again.
+	fp.set(PresenceUser)
+	h.send(proto.TScreenshot, "s2", proto.Screenshot{})
+	h.recvType(proto.TImage, "s2", nil)
+}
+
+// TestScreenshotLockedDuringCapture: a picture taken while the screen was
+// being locked is dropped.
+func TestScreenshotLockedDuringCapture(t *testing.T) {
+	fp := &fakePresence{}
+	h := startedDeps(t, proto.ModeAuto, func(d *Deps) { d.Presence = fp.Presence })
+	h.ui.setScreen(true, false)
+	h.capt.img = testImage
+	h.capt.during = func() { fp.set(PresenceLocked) }
+	h.send(proto.TScreenshot, "s1", proto.Screenshot{})
+	var e proto.Error
+	h.recvType(proto.TError, "s1", &e)
+	if e.Message != proto.ErrScreenLocked {
+		t.Fatalf("error = %q, want %q", e.Message, proto.ErrScreenLocked)
+	}
+	if hasAct(h, ActScreenshot) {
+		t.Fatal("screenshot logged")
+	}
+}
+
+func TestAskScreenViewNobody(t *testing.T) {
+	for _, p := range []Presence{PresenceNobody, PresenceLocked} {
+		for _, on := range []bool{false, true} {
+			fp := &fakePresence{p: p}
+			h := startedDeps(t, proto.ModeSupervised, func(d *Deps) { d.Presence = fp.Presence })
+			h.ui.setScreen(on, true)
+			h.send(proto.TAskScreenView, "a1", proto.AskScreenView{Note: "To see the error"})
+			var e proto.Error
+			h.recvType(proto.TError, "a1", &e)
+			if e.Message != proto.ErrNobodyAtPC {
+				t.Fatalf("presence %d, screen view %v: error = %q, want %q", p, on, e.Message, proto.ErrNobodyAtPC)
+			}
+			if asks := h.ui.ScreenAsks(); len(asks) != 0 {
+				t.Fatalf("helpee asked: %v", asks)
+			}
+			if hasAct(h, ActScreenViewAsked) {
+				t.Fatal("question logged")
+			}
+		}
+	}
+}
+
+// TestEndReasonFromCause: Serve's ctx cancelled with an EndReason sends that
+// reason as end's; any other cancel says "helper closed".
+func TestEndReasonFromCause(t *testing.T) {
+	for _, tc := range []struct {
+		cause error
+		want  string
+	}{
+		{EndReason(proto.ReasonEndedAtPC), "ended at the PC"},
+		{fmt.Errorf("turning off: %w", EndReason(proto.ReasonTurnedOff)), "permanent access turned off"},
+		{nil, "helper closed"},
+		{errors.New("shutting down"), "helper closed"},
+	} {
+		h := started(t, proto.ModeSupervised)
+		h.cancelCause(tc.cause)
+		var end proto.End
+		h.recvType(proto.TEnd, "", &end)
+		if end.Reason != tc.want {
+			t.Fatalf("cause %v: reason = %q, want %q", tc.cause, end.Reason, tc.want)
+		}
+		if err := h.wait(); err != nil {
+			t.Fatalf("Serve = %v", err)
+		}
+		if ended := h.ui.EndedReasons(); len(ended) != 1 || ended[0] != tc.want {
+			t.Fatalf("Ended calls = %v", ended)
+		}
+	}
+	if got := EndReason(proto.ReasonEndedAtPC).Error(); got != "ended at the PC" {
+		t.Fatalf("Error() = %q", got)
+	}
+}
+
+// TestEndReasonBeforeAllow: the reason is also sent when the session ends
+// while waiting for start or for the helpee's answer.
+func TestEndReasonBeforeAllow(t *testing.T) {
+	h := newHarness(t, true)
+	h.cancelCause(EndReason(proto.ReasonTurnedOff))
+	var end proto.End
+	h.recvType(proto.TEnd, "", &end)
+	if end.Reason != proto.ReasonTurnedOff {
+		t.Fatalf("before start: reason = %q", end.Reason)
+	}
+
+	h = newHarness(t, true)
+	h.holdAsk()
+	h.send(proto.TStart, "", proto.Start{Mode: proto.ModeSupervised})
+	h.waitAsking()
+	h.cancelCause(EndReason(proto.ReasonEndedAtPC))
+	h.recvType(proto.TEnd, "", &end)
+	if end.Reason != proto.ReasonEndedAtPC {
+		t.Fatalf("while asking: reason = %q", end.Reason)
+	}
+	if err := h.wait(); !errors.Is(err, context.Canceled) {
+		t.Fatalf("Serve = %v, want context.Canceled", err)
+	}
+	h.askCancelled()
+}
+
+// fakeLock stands in for Deps.Lock.
+type fakeLock struct {
+	mu       sync.Mutex
+	err      error
+	calls    int
+	releases int
+}
+
+func (f *fakeLock) Lock() (func(), error) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.calls++
+	if f.err != nil {
+		return nil, f.err
+	}
+	return func() {
+		f.mu.Lock()
+		defer f.mu.Unlock()
+		f.releases++
+	}, nil
+}
+
+func (f *fakeLock) counts() (calls, releases int) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	return f.calls, f.releases
+}
+
+func TestSessionLockRefusesBusy(t *testing.T) {
+	// Taken: the supporter is told, the helpee is never asked.
+	fl := &fakeLock{err: errors.New("session.lock is in use")}
+	h := newHarnessDeps(t, true, func(d *Deps) { d.Lock = fl.Lock })
+	h.send(proto.TStart, "", proto.Start{Mode: proto.ModeAuto})
+	var e proto.Error
+	h.recvType(proto.TError, "", &e)
+	if e.Message != "someone else is connected to this PC" {
+		t.Fatalf("error = %q", e.Message)
+	}
+	if err := h.wait(); !errors.Is(err, ErrPCBusy) {
+		t.Fatalf("Serve = %v, want ErrPCBusy", err)
+	}
+	if h.ui.AskCalls() != 0 {
+		t.Fatal("AskAllow called")
+	}
+	if calls, _ := fl.counts(); calls != 1 {
+		t.Fatalf("Lock called %d times", calls)
+	}
+	h.noMessage()
+
+	// Free, and the helpee denies: released once.
+	fl = &fakeLock{}
+	h = newHarnessDeps(t, false, func(d *Deps) { d.Lock = fl.Lock })
+	h.send(proto.TStart, "", proto.Start{Mode: proto.ModeSupervised})
+	h.recvType(proto.TDenied, "", nil)
+	if err := h.wait(); !errors.Is(err, ErrDenied) {
+		t.Fatalf("Serve = %v, want ErrDenied", err)
+	}
+	if calls, releases := fl.counts(); calls != 1 || releases != 1 {
+		t.Fatalf("denied: Lock calls %d, releases %d", calls, releases)
+	}
+
+	// Free, and the session runs: held until it ends, then released once.
+	fl = &fakeLock{}
+	h = startedDeps(t, proto.ModeAuto, func(d *Deps) { d.Lock = fl.Lock })
+	if calls, releases := fl.counts(); calls != 1 || releases != 0 {
+		t.Fatalf("running: Lock calls %d, releases %d", calls, releases)
+	}
+	h.run("r1", "Get-Date", 0, "")
+	h.recvType(proto.TResult, "r1", nil)
+	h.send(proto.TEnd, "", proto.End{Reason: "done"})
+	if err := h.wait(); err != nil {
+		t.Fatalf("Serve = %v", err)
+	}
+	if calls, releases := fl.counts(); calls != 1 || releases != 1 {
+		t.Fatalf("ended: Lock calls %d, releases %d", calls, releases)
+	}
+
+	// The supporter gives up before the helpee answers: released once.
+	fl = &fakeLock{}
+	h = newHarnessDeps(t, true, func(d *Deps) { d.Lock = fl.Lock })
+	h.holdAsk()
+	h.send(proto.TStart, "", proto.Start{Mode: proto.ModeSupervised})
+	h.waitAsking()
+	h.send(proto.TEnd, "", proto.End{})
+	if err := h.wait(); err != nil {
+		t.Fatalf("Serve = %v", err)
+	}
+	if calls, releases := fl.counts(); calls != 1 || releases != 1 {
+		t.Fatalf("ended while asking: Lock calls %d, releases %d", calls, releases)
+	}
+}
+
+// TestSessionLockNotBeforeStart: the lock is taken only once a valid start
+// has come, never for a bad first message.
+func TestSessionLockNotBeforeStart(t *testing.T) {
+	fl := &fakeLock{}
+	h := newHarnessDeps(t, true, func(d *Deps) { d.Lock = fl.Lock })
+	h.run("1", "Get-Date", 0, "")
+	h.recvType(proto.TError, "1", nil)
+	if err := h.wait(); err == nil {
+		t.Fatal("Serve = nil, want error")
+	}
+	if calls, _ := fl.counts(); calls != 0 {
+		t.Fatalf("Lock called %d times", calls)
+	}
+}
+
+func TestActivityLine(t *testing.T) {
+	for _, tc := range []struct {
+		lang   string
+		mode   proto.Mode
+		kind   ActivityKind
+		detail string
+		want   string
+	}{
+		{"en", proto.ModeAuto, ActConnected, "Tom", "Session started with Tom (automatic – changes without asking)."},
+		{"de", proto.ModeSupervised, ActConnected, "Tom", "Sitzung mit Tom begonnen (Änderungen nur mit Freigabe)."},
+		{"en", proto.ModeAuto, ActEnded, "ended at the PC", "Session with Tom ended."},
+		{"de", proto.ModeAuto, ActEnded, "idle", "Sitzung mit Tom beendet."},
+		{"en", proto.ModeAuto, ActRanChange, "Restart-Service Spooler", "Ran: Restart-Service Spooler"},
+		{"en", proto.ModeSupervised, ActRanChange, "Restart-Service Spooler", "Changed: Restart-Service Spooler"},
+		{"de", proto.ModeAuto, ActStopped, "", "Vom Helfer gestoppt"},
+		{"en", proto.ModeAuto, ActPermanentOn, "Tom", "Permanent access set up for Tom"},
+		{"de", proto.ModeAuto, ActPermanentOn, "Tom", "Dauerhafter Zugang für Tom eingerichtet"},
+		{"en", proto.ModeAuto, ActPermanentOn, "Tom\nfor updates", "Permanent access set up for Tom: for updates"},
+		{"de", proto.ModeAuto, ActPermanentOn, "Tom\nfür Updates", "Dauerhafter Zugang für Tom eingerichtet: für Updates"},
+		{"en", proto.ModeAuto, ActivityKind(999), "x", ""},
+	} {
+		if got := ActivityLine(tc.lang, tc.mode, "Tom", tc.kind, tc.detail); got != tc.want {
+			t.Errorf("ActivityLine(%s, %s, %d, %q) = %q, want %q", tc.lang, tc.mode, tc.kind, tc.detail, got, tc.want)
+		}
+	}
+	// The window's own line for ActConnected is unchanged.
+	if line, ok := activityText("en", proto.ModeAuto, ActConnected, "Tom"); !ok || !strings.HasPrefix(line, "Connected: Tom.") {
+		t.Fatalf("activityText(ActConnected) = %q, %v", line, ok)
 	}
 }

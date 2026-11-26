@@ -43,6 +43,27 @@ const maxReply = secure.MaxPlaintext - 4096
 // ErrDenied is returned by Serve when the helpee does not allow the session.
 var ErrDenied = errors.New("helper: session denied by the helpee")
 
+// ErrPCBusy is returned by Serve when Deps.Lock refused the session because
+// another one holds the PC; the supporter was told proto.ErrPCBusy.
+var ErrPCBusy = errors.New("helper: " + proto.ErrPCBusy)
+
+// EndReason, as the cause of Serve's ctx (context.WithCancelCause), is the
+// reason the helper sends with end when the session ends because ctx did,
+// instead of "helper closed": the service ends a permanent session with
+// EndReason(proto.ReasonEndedAtPC) or EndReason(proto.ReasonTurnedOff).
+type EndReason string
+
+func (r EndReason) Error() string { return string(r) }
+
+// Presence says whether someone is at the PC's screen.
+type Presence int
+
+const (
+	PresenceUser   Presence = iota // someone is logged in and the screen is unlocked
+	PresenceLocked                 // someone is logged in, but the screen is locked
+	PresenceNobody                 // nobody is logged in
+)
+
 // Chan is the encrypted channel to the supporter (a *secure.Channel).
 type Chan interface {
 	Send(ctx context.Context, b []byte) error
@@ -85,6 +106,7 @@ const (
 	ActScreenViewAsked                     // detail: note, if any
 	ActStopped                             // the supporter stopped the running request; no detail
 	ActModeSupervised                      // the supporter switched to Supervised; no detail
+	ActPermanentOn                         // detail: supporter name, then "\n" and the note if there is one
 )
 
 // UI is the helpee-facing user interface. Serve never calls Activity, Ended
@@ -131,26 +153,30 @@ func (u *lockedUI) Activity(kind ActivityKind, detail string) {
 	u.logActivity(kind, detail)
 }
 
-// logActivity writes the activity's line to the log, in the helpee's
-// language and with the text the window shows; the session's start and end
-// name the supporter (u.mu held).
+// logActivity writes the activity's line to the log (u.mu held).
 func (u *lockedUI) logActivity(kind ActivityKind, detail string) {
 	if u.log == nil {
 		return
 	}
-	var line string
+	if line := ActivityLine(u.lang, u.mode, u.supporter, kind, detail); line != "" {
+		u.log(line)
+	}
+}
+
+// ActivityLine is the helpee's activity log line for kind and detail (as
+// UI.Activity gets them), without the time, in lang, for a session with
+// supporter in mode: the text the window shows, except that the session's
+// start and end are "Session started with <supporter> (<mode>)." and
+// "Session with <supporter> ended.". It is "" for a kind without a line.
+func ActivityLine(lang string, mode proto.Mode, supporter string, kind ActivityKind, detail string) string {
 	switch kind {
 	case ActConnected:
-		line = fmt.Sprintf(i18n.T(u.lang, "log_started"), supporterName(detail), modeText(u.lang, u.mode))
+		return fmt.Sprintf(i18n.T(lang, "log_started"), supporterName(detail), modeText(lang, mode))
 	case ActEnded:
-		line = fmt.Sprintf(i18n.T(u.lang, "log_ended"), supporterName(u.supporter))
-	default:
-		var ok bool
-		if line, ok = activityText(u.lang, u.mode, kind, detail); !ok {
-			return
-		}
+		return fmt.Sprintf(i18n.T(lang, "log_ended"), supporterName(supporter))
 	}
-	u.log(line)
+	line, _ := activityText(lang, mode, kind, detail)
+	return line
 }
 
 func (u *lockedUI) Ended(reason string) {
@@ -197,6 +223,20 @@ type Deps struct {
 	// codes: it asks the helpee and returns once they want a new code, or
 	// returns an error to give up. nil gives up.
 	WaitRetry func(ctx context.Context) error
+
+	// Pair sets up permanent access for a pair_request from supporter: it
+	// asks the helpee and, if they allow it, sets the PC up. ctx ends when
+	// the supporter stops the request or the session ends. nil: this helper
+	// can't set up permanent access, and pair_request is refused.
+	Pair func(ctx context.Context, supporter string, r proto.PairRequest) (proto.PairResult, error)
+	// Presence says whether someone is at the PC's screen, for screenshot
+	// and ask_screen_view. nil: always PresenceUser.
+	Presence func() Presence
+	// Lock (optional) is called by Serve after start and before AskAllow; a
+	// non-nil error refuses the session with proto error "someone else is
+	// connected to this PC" (Serve returns ErrPCBusy). release is called
+	// once when the session ends (any reason).
+	Lock func() (release func(), err error)
 }
 
 // End reasons sent by the helper.
@@ -248,9 +288,23 @@ func Serve(ctx context.Context, ch Chan, supporter string, d Deps) error {
 		<-readerDone
 	}()
 
-	mode, err := s.awaitStart(ctx, msgs)
+	mode, startID, err := s.awaitStart(ctx, msgs)
 	if err != nil {
 		return err
+	}
+	// The PC's session lock is taken once a supporter has asked for a
+	// session, and held until Serve returns.
+	if d.Lock != nil {
+		release, lockErr := d.Lock()
+		if lockErr != nil {
+			if err := s.send(proto.TError, startID, proto.Error{Message: proto.ErrPCBusy}); err != nil {
+				return fmt.Errorf("%w (%v): %w", ErrPCBusy, lockErr, err)
+			}
+			return fmt.Errorf("%w (%v)", ErrPCBusy, lockErr)
+		}
+		if release != nil {
+			defer release()
+		}
 	}
 	allowed, err := s.askAllow(ctx, msgs, supporter, mode)
 	switch {
@@ -324,36 +378,47 @@ func (s *session) reply(typ, id string, body any) error {
 	return err
 }
 
-// awaitStart waits for the first message, which must be a valid start.
-func (s *session) awaitStart(ctx context.Context, msgs <-chan inbound) (proto.Mode, error) {
+// closedReason is the reason end gives when the session ends because ctx
+// did: the EndReason ctx was cancelled with, or "helper closed".
+func closedReason(ctx context.Context) string {
+	var r EndReason
+	if errors.As(context.Cause(ctx), &r) {
+		return string(r)
+	}
+	return reasonClosed
+}
+
+// awaitStart waits for the first message, which must be a valid start, and
+// returns its mode and ID.
+func (s *session) awaitStart(ctx context.Context, msgs <-chan inbound) (proto.Mode, string, error) {
 	var in inbound
 	select {
 	case in = <-msgs:
 	case <-ctx.Done():
-		s.send(proto.TEnd, "", proto.End{Reason: reasonClosed})
-		return "", ctx.Err()
+		s.send(proto.TEnd, "", proto.End{Reason: closedReason(ctx)})
+		return "", "", ctx.Err()
 	}
 	if in.err != nil {
-		return "", fmt.Errorf("helper: waiting for start: %w", in.err)
+		return "", "", fmt.Errorf("helper: waiting for start: %w", in.err)
 	}
 	env, err := proto.Decode(in.b)
 	if err != nil || env.Type != proto.TStart {
 		s.send(proto.TError, env.ID, proto.Error{Message: "expected start"})
-		return "", errors.New("helper: first message was not start")
+		return "", "", errors.New("helper: first message was not start")
 	}
 	var st proto.Start
 	if err := json.Unmarshal(env.Body, &st); err != nil {
 		s.send(proto.TError, env.ID, proto.Error{Message: "invalid start"})
-		return "", fmt.Errorf("helper: invalid start: %w", err)
+		return "", "", fmt.Errorf("helper: invalid start: %w", err)
 	}
 	switch st.Mode {
 	case proto.ModeSupervised, proto.ModeAuto:
-		return st.Mode, nil
+		return st.Mode, env.ID, nil
 	case "":
-		return proto.ModeSupervised, nil
+		return proto.ModeSupervised, env.ID, nil
 	default:
 		s.send(proto.TError, env.ID, proto.Error{Message: "invalid mode"})
-		return "", fmt.Errorf("helper: invalid mode %q", st.Mode)
+		return "", "", fmt.Errorf("helper: invalid mode %q", st.Mode)
 	}
 }
 
@@ -365,9 +430,9 @@ var errEndedEarly = errors.New("helper: ended by the supporter before the helpee
 // it keeps reading from the supporter. If the supporter sends end, the
 // question is closed and errEndedEarly returned; if the channel fails, it is
 // closed and the error returned; if ctx ends, the supporter is told the helper
-// closed and ctx.Err() is returned. Any other message is refused with "not
-// allowed yet". askAllow returns only once AskAllow has, so Serve never calls
-// the UI concurrently.
+// closed (or ctx's EndReason) and ctx.Err() is returned. Any other message is
+// refused with "not allowed yet". askAllow returns only once AskAllow has, so
+// Serve never calls the UI concurrently.
 func (s *session) askAllow(ctx context.Context, msgs <-chan inbound, supporter string, mode proto.Mode) (bool, error) {
 	askCtx, cancel := context.WithCancel(ctx)
 	defer cancel()
@@ -384,7 +449,7 @@ func (s *session) askAllow(ctx context.Context, msgs <-chan inbound, supporter s
 			if ctx.Err() != nil {
 				// AskAllow's ctx is a child of ctx, so it may have returned
 				// false because the helper is closing: that is no refusal.
-				s.send(proto.TEnd, "", proto.End{Reason: reasonClosed})
+				s.send(proto.TEnd, "", proto.End{Reason: closedReason(ctx)})
 				return false, ctx.Err()
 			}
 			return allowed, nil
@@ -392,7 +457,7 @@ func (s *session) askAllow(ctx context.Context, msgs <-chan inbound, supporter s
 		case <-ctx.Done():
 			// Close the question first, so a slow send can't keep it open.
 			cancel()
-			s.send(proto.TEnd, "", proto.End{Reason: reasonClosed})
+			s.send(proto.TEnd, "", proto.End{Reason: closedReason(ctx)})
 			<-answer
 			return false, ctx.Err()
 
@@ -467,7 +532,7 @@ func (s *session) loop(ctx context.Context, msgs <-chan inbound, mode proto.Mode
 
 		select {
 		case <-ctx.Done():
-			finish(reasonClosed, true)
+			finish(closedReason(ctx), true)
 			return nil
 
 		case <-timer:
@@ -557,15 +622,17 @@ func (s *session) loop(ctx context.Context, msgs <-chan inbound, mode proto.Mode
 
 // interrupted reports whether o, the outcome of work whose ctx was
 // cancelled, is the work cut short rather than a real answer: an error (such
-// as the command's ctx error), or a screen view question closed unanswered.
-// Work that finished all the same, with a result, a written file or an
-// answer from the helpee, is answered as it is.
+// as the command's ctx error), or a screen view or permanent access question
+// closed unanswered. Work that finished all the same, with a result, a
+// written file or a yes from the helpee, is answered as it is.
 func interrupted(o outcome) bool {
 	switch b := o.body.(type) {
 	case proto.Error:
 		return true
 	case proto.ScreenView:
 		return !b.On
+	case proto.PairResult:
+		return !b.Allowed
 	}
 	return false
 }
@@ -589,6 +656,7 @@ var requestHandlers = map[string]requestHandler{
 	proto.TScreenshot:    decoded((*session).handleScreenshot),
 	proto.TSystemInfo:    decoded((*session).handleSystemInfo),
 	proto.TAskScreenView: decoded((*session).handleAskScreenView),
+	proto.TPairRequest:   decoded((*session).handlePairRequest),
 }
 
 // decoded makes a requestHandler from a handler for requests of type T. A
@@ -687,6 +755,9 @@ func (s *session) handleWriteFile(ctx context.Context, mode proto.Mode, id strin
 // switched off meanwhile is dropped; the activity is logged only when a
 // picture is sent.
 func (s *session) handleScreenshot(ctx context.Context, mode proto.Mode, id string, r proto.Screenshot) outcome {
+	if msg := s.screenAway(); msg != "" {
+		return errorOutcome(id, msg)
+	}
 	if !s.d.UI.ScreenViewOn() {
 		return errorOutcome(id, proto.ErrScreenViewOff)
 	}
@@ -697,11 +768,34 @@ func (s *session) handleScreenshot(ctx context.Context, mode proto.Mode, id stri
 	if err != nil {
 		return errorOutcome(id, "screen could not be captured: "+err.Error())
 	}
+	if msg := s.screenAway(); msg != "" {
+		return errorOutcome(id, msg)
+	}
 	if !s.d.UI.ScreenViewOn() {
 		return errorOutcome(id, proto.ErrScreenViewOff)
 	}
 	s.d.UI.Activity(ActScreenshot, noteOr(r.Note, ""))
 	return outcome{proto.TImage, id, img}
+}
+
+// presence says whether someone is at the PC's screen (Deps.Presence).
+func (s *session) presence() Presence {
+	if s.d.Presence == nil {
+		return PresenceUser
+	}
+	return s.d.Presence()
+}
+
+// screenAway is the error a screenshot gets when nobody is logged in or the
+// screen is locked, "" when someone is at the unlocked screen.
+func (s *session) screenAway() string {
+	switch s.presence() {
+	case PresenceNobody:
+		return proto.ErrNobodyLoggedIn
+	case PresenceLocked:
+		return proto.ErrScreenLocked
+	}
+	return ""
 }
 
 // handleSystemInfo answers a system_info request.
@@ -721,8 +815,13 @@ func (s *session) handleSystemInfo(ctx context.Context, mode proto.Mode, id stri
 // screen view is on. It needs no approval in either mode: the helpee is
 // asked, with the note, unless screen view is already on, in which case it
 // is answered at once and nothing is logged. A question the helpee leaves
-// unanswered for AskScreenViewTimeout is closed and answered off.
+// unanswered for AskScreenViewTimeout is closed and answered off. With
+// nobody logged in or the screen locked there is nobody to ask: it is
+// answered ErrNobodyAtPC at once, and nothing is logged.
 func (s *session) handleAskScreenView(ctx context.Context, mode proto.Mode, id string, r proto.AskScreenView) outcome {
+	if s.presence() != PresenceUser {
+		return errorOutcome(id, proto.ErrNobodyAtPC)
+	}
 	if s.d.UI.ScreenViewOn() {
 		return outcome{proto.TScreenView, id, proto.ScreenView{On: true}}
 	}
@@ -740,6 +839,33 @@ func (s *session) handleAskScreenView(ctx context.Context, mode proto.Mode, id s
 	}()
 	on := s.d.UI.AskScreenView(askCtx, s.supporter, note)
 	return outcome{proto.TScreenView, id, proto.ScreenView{On: on}}
+}
+
+// supporterKeySize is the length of the supporter's Ed25519 public key.
+const supporterKeySize = 32
+
+// handlePairRequest answers a pair_request: Deps.Pair asks the helpee and
+// sets permanent access up. It needs no approval in either mode, as the
+// helpee is asked; the supporter's cancel ends Pair's ctx.
+func (s *session) handlePairRequest(ctx context.Context, mode proto.Mode, id string, r proto.PairRequest) outcome {
+	if s.d.Pair == nil {
+		return errorOutcome(id, "permanent access cannot be set up from this helper")
+	}
+	if len(r.SupporterKey) != supporterKeySize {
+		return errorOutcome(id, "invalid supporter key")
+	}
+	res, err := s.d.Pair(ctx, s.supporter, r)
+	if err != nil {
+		return errorOutcome(id, "setup failed: "+err.Error())
+	}
+	if res.Allowed {
+		detail := supporterName(s.supporter)
+		if note := noteOr(r.Note, ""); note != "" {
+			detail += "\n" + note
+		}
+		s.d.UI.Activity(ActPermanentOn, detail)
+	}
+	return outcome{proto.TPairResult, id, res}
 }
 
 // handleRun enforces the mode and executes r if allowed.
