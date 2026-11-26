@@ -1,12 +1,17 @@
 package install
 
 import (
+	"errors"
 	"os"
 	"os/exec"
 	"path/filepath"
 	"strings"
 	"testing"
 	"time"
+
+	"golang.org/x/sys/windows"
+
+	"github.com/tomtomat0/newhelp/internal/device"
 )
 
 // These tests touch the real system only as a standard user may: files in
@@ -239,75 +244,122 @@ func TestFoldersReal(t *testing.T) {
 	}
 }
 
-// TestHoldSameReal: the uninstaller's copy in %TEMP% is held so that no
-// one can change, replace or delete it until it has been started, and a
-// copy whose content differs from the program is refused.
-func TestHoldSameReal(t *testing.T) {
-	me, err := os.Executable()
+func currentUserSID(t *testing.T) string {
+	t.Helper()
+	u, err := windows.GetCurrentProcessToken().GetTokenUser()
 	if err != nil {
 		t.Fatal(err)
 	}
-	dir := t.TempDir()
-	cp := filepath.Join(dir, "RemoteHelp-uninstall-0123abcd.exe")
-	if err := Windows().CopyFile(me, cp); err != nil {
-		t.Fatal(err)
-	}
-	release, err := HoldSame(me, cp)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if f, err := os.OpenFile(cp, os.O_WRONLY, 0); err == nil {
-		f.Close()
-		t.Error("the held copy could be opened for writing")
-	}
-	if err := os.Remove(cp); err == nil {
-		t.Fatal("the held copy could be deleted")
-	}
-	if err := os.Rename(cp, cp+".x"); err == nil {
-		t.Fatal("the held copy could be renamed")
-	}
-	other := filepath.Join(dir, "other")
-	writeFile(t, other, "MZ planted")
-	if err := os.Rename(other, cp); err == nil {
-		t.Fatal("the held copy could be replaced")
-	}
-	sleeper(t, cp) // starting it works while it is held
-	release()
-	release() // twice is harmless
+	return u.User.Sid.String()
+}
 
-	// A copy that was changed is refused, and not held.
-	bad := filepath.Join(dir, "changed.exe")
-	writeFile(t, bad, "MZ not the program")
-	if release, err := HoldSame(me, bad); err == nil {
-		release()
-		t.Fatal("a changed copy was accepted")
-	}
-	if err := os.Remove(bad); err != nil {
-		t.Errorf("refused copy still held: %v", err)
-	}
-	if _, err := HoldSame(me, filepath.Join(dir, "missing.exe")); err == nil {
-		t.Error("a missing copy was accepted")
+// testDataCopy is a DataCopy in a temp folder for the user running the
+// tests (the real one is SYSTEM and Administrators only).
+func testDataCopy(t *testing.T) DataCopy {
+	t.Helper()
+	user := currentUserSID(t)
+	return DataCopy{
+		Dir:     filepath.Join(t.TempDir(), "RemoteHelp"),
+		SDDL:    device.FileSDDL + "(A;;FA;;;" + user + ")",
+		DirSDDL: device.DataDirSDDL + "(A;OICI;FA;;;" + user + ")",
+		Trusted: func(sid string) bool { return sid == user || device.TrustedSID(sid) },
 	}
 }
 
-// TestHoldSameRefusesLink: a symbolic link in place of the copy is refused
-// (CreateProcess would follow it to a file the hold doesn't cover).
-func TestHoldSameRefusesLink(t *testing.T) {
+// TestDataCopyPlace: the uninstaller's copy of itself goes in the data
+// folder, is held so that no one can change, replace, rename or delete it
+// (or rename the folder) until it has been started, and starts while held.
+func TestDataCopyPlace(t *testing.T) {
 	me, err := os.Executable()
 	if err != nil {
 		t.Fatal(err)
 	}
-	dir := t.TempDir()
-	target := filepath.Join(dir, "target.exe")
-	if err := Windows().CopyFile(me, target); err != nil {
+	c := testDataCopy(t)
+	path, release, err := c.Place(me, "uninstall-0123abcd.exe")
+	if err != nil {
 		t.Fatal(err)
 	}
-	link := filepath.Join(dir, "link.exe")
-	if err := os.Symlink(target, link); err != nil {
-		t.Skipf("symbolic links need developer mode or administrator rights: %v", err)
+	if path != filepath.Join(c.Dir, "uninstall-0123abcd.exe") {
+		t.Errorf("path %q", path)
 	}
-	if release, err := HoldSame(me, link); err == nil {
+	if same, err := Windows().SameFile(me, path); err != nil || !same {
+		t.Errorf("copy differs: %v %v", same, err)
+	}
+	if f, err := os.OpenFile(path, os.O_WRONLY, 0); err == nil {
+		f.Close()
+		t.Error("the held copy could be opened for writing")
+	}
+	if err := os.Remove(path); err == nil {
+		t.Fatal("the held copy could be deleted")
+	}
+	if err := os.Rename(path, path+".x"); err == nil {
+		t.Fatal("the held copy could be renamed")
+	}
+	other := filepath.Join(c.Dir, "other")
+	writeFile(t, other, "MZ planted")
+	if err := os.Rename(other, path); err == nil {
+		t.Fatal("the held copy could be replaced")
+	}
+	if err := os.Rename(c.Dir, c.Dir+"2"); err == nil {
+		t.Fatal("the held folder could be renamed")
+	}
+	sleeper(t, path) // starting it works while it is held
+	release()
+	release() // twice is harmless
+
+	// The name is taken now: CREATE_NEW refuses it and leaves the file be.
+	if _, release, err := c.Place(me, "uninstall-0123abcd.exe"); err == nil {
 		release()
-		t.Fatal("a link was accepted")
+		t.Fatal("an existing name was accepted")
+	}
+	if _, err := os.Stat(path); err != nil {
+		t.Errorf("existing copy: %v", err)
+	}
+}
+
+// TestDataCopyRefusesChanged: a copy whose content isn't the program's
+// when it is checked is refused and removed.
+func TestDataCopyRefusesChanged(t *testing.T) {
+	me, err := os.Executable()
+	if err != nil {
+		t.Fatal(err)
+	}
+	c := testDataCopy(t)
+	afterWrite = func(path string) { writeFile(t, path, "MZ not the program") }
+	defer func() { afterWrite = nil }()
+	if _, release, err := c.Place(me, "uninstall-changed.exe"); err == nil {
+		release()
+		t.Fatal("a changed copy was accepted")
+	}
+	if _, err := os.Stat(filepath.Join(c.Dir, "uninstall-changed.exe")); !os.IsNotExist(err) {
+		t.Errorf("refused copy left behind: %v", err)
+	}
+}
+
+func TestDataCopyRefusesUntrustedFolder(t *testing.T) {
+	me, err := os.Executable()
+	if err != nil {
+		t.Fatal(err)
+	}
+	c := testDataCopy(t)
+	if err := os.Mkdir(c.Dir, 0o755); err != nil { // the user's own folder
+		t.Fatal(err)
+	}
+	c.Trusted = device.TrustedSID
+	if _, release, err := c.Place(me, "uninstall-x.exe"); !errors.Is(err, device.ErrUnsafe) {
+		if err == nil {
+			release()
+		}
+		t.Fatalf("err = %v, want ErrUnsafe", err)
+	}
+}
+
+func TestDataCopyBadName(t *testing.T) {
+	c := testDataCopy(t)
+	for _, name := range []string{"", ".", "..", `..\x.exe`, "a/b.exe", "c:x.exe"} {
+		if _, release, err := c.Place(os.Args[0], name); err == nil {
+			release()
+			t.Errorf("Place(%q) succeeded", name)
+		}
 	}
 }

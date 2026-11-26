@@ -16,8 +16,8 @@
 // Apps & features entry; uninstall removes it and permanent access (the
 // activity log stays). Both ask for administrator rights. uninstall ends
 // with the hidden step `finish-uninstall --dir D --wait PID`, run from a
-// copy in %TEMP%, which removes the program folder once the uninstaller
-// has exited.
+// copy in the protected data folder (%ProgramData%\RemoteHelp), which
+// removes the program folder once the uninstaller has exited.
 package main
 
 import (

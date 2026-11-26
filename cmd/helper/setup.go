@@ -97,8 +97,9 @@ func runInstall(args []string) int {
 
 // runUninstall is `helper.exe uninstall` (also from Apps & features): it
 // removes the service, permanent access and the entries, then hands over
-// to a copy of itself in %TEMP% that removes the program folder once this
-// process has exited (a running program can't delete its own file).
+// to a copy of itself in the data folder that removes the program folder
+// once this process has exited (a running program can't delete its own
+// file).
 func runUninstall(args []string) int {
 	lang, ok := subFlags("uninstall", args, nil)
 	if !ok {
@@ -119,9 +120,12 @@ func runUninstall(args []string) int {
 	return 0
 }
 
-// startFinish copies this program to %TEMP%\RemoteHelp-uninstall-<8 hex>.exe
-// and starts it with finish-uninstall, holding the copy (install.HoldSame)
-// until it has started.
+// startFinish copies this program into the data folder as
+// uninstall-<8 hex>.exe and starts it with finish-uninstall. It runs with
+// administrator rights, so its path must have no part a user can write or
+// swap (not %TEMP%, which the user's environment names): install.DataCopy
+// writes it in the held, protected data folder and holds it, checked, until
+// it has started. finish-uninstall has it deleted at the next restart.
 func startFinish(sys install.System, lang string) error {
 	self, err := os.Executable()
 	if err != nil {
@@ -131,25 +135,17 @@ func startFinish(sys install.System, lang string) error {
 	if _, err := rand.Read(b[:]); err != nil {
 		return err
 	}
-	tmp := filepath.Join(os.TempDir(), "RemoteHelp-uninstall-"+hex.EncodeToString(b[:])+".exe")
-	if err := sys.CopyFile(self, tmp); err != nil {
-		return err
-	}
-	// %TEMP% is the user's: until the copy has started (with administrator
-	// rights), hold it so no other process can swap it, and check it is
-	// this program.
-	release, err := install.HoldSame(self, tmp)
+	path, release, err := install.DataCopy{}.Place(self, "uninstall-"+hex.EncodeToString(b[:])+".exe")
 	if err != nil {
-		os.Remove(tmp)
 		return err
 	}
-	cmd := exec.Command(tmp, "finish-uninstall", "--dir", sys.ProgramDir(),
+	cmd := exec.Command(path, "finish-uninstall", "--dir", sys.ProgramDir(),
 		"--wait", strconv.Itoa(os.Getpid()), "--lang", lang)
-	cmd.Dir = os.TempDir() // not the program folder, which it deletes
+	cmd.Dir = filepath.Dir(path) // not the program folder, which it deletes
 	err = cmd.Start()
 	release()
 	if err != nil {
-		os.Remove(tmp)
+		os.Remove(path)
 		return err
 	}
 	cmd.Process.Release()
