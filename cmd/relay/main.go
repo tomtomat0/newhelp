@@ -1,7 +1,7 @@
 // Command relay runs the RemoteHelp relay and manages its supporter accounts.
 //
 //	relay adduser --db accounts.json --name Tom
-//	relay serve --db accounts.json [--devices devices.json] --listen :8080 [--tls-cert f --tls-key f]
+//	relay serve --db accounts.json [--devices devices.json] [--updates DIR] --listen :8080 [--tls-cert f --tls-key f]
 package main
 
 import (
@@ -25,6 +25,7 @@ Usage:
   relay serve --db accounts.json --listen :8080 [--tls-cert cert.pem --tls-key key.pem]
       Run the relay. Accounts are read at start; restart after adduser.
       Permanent-access devices are kept in --devices (default: devices.json next to --db).
+      --updates DIR serves DIR\manifest.json and DIR\helper.exe as the helper's signed update.
 `
 
 func main() {
@@ -81,6 +82,7 @@ func serve(args []string) error {
 	db := fs.String("db", "accounts.json", "accounts file")
 	listen := fs.String("listen", ":8080", "listen address")
 	devicesPath := fs.String("devices", "", "devices file (default devices.json beside --db)")
+	updates := fs.String("updates", "", "folder with manifest.json and helper.exe to serve as the helper update")
 	cert := fs.String("tls-cert", "", "TLS certificate file (enables HTTPS with --tls-key)")
 	key := fs.String("tls-key", "", "TLS key file")
 	if err := fs.Parse(args); err != nil {
@@ -88,6 +90,11 @@ func serve(args []string) error {
 	}
 	if (*cert == "") != (*key == "") {
 		return errors.New("serve: --tls-cert and --tls-key must be given together")
+	}
+	if *updates != "" {
+		if fi, err := os.Stat(*updates); err != nil || !fi.IsDir() {
+			return fmt.Errorf("serve: --updates %q is not an existing folder", *updates)
+		}
 	}
 	acc, err := relay.LoadAccounts(*db)
 	if err != nil {
@@ -102,7 +109,7 @@ func serve(args []string) error {
 	}
 	srv := &http.Server{
 		Addr:              *listen,
-		Handler:           relay.NewServer(acc, relay.Options{Devices: devs}).Handler(),
+		Handler:           relay.NewServer(acc, relay.Options{Devices: devs, UpdatesDir: *updates}).Handler(),
 		ReadHeaderTimeout: 10 * time.Second,
 	}
 	if *cert != "" {

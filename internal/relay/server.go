@@ -65,6 +65,9 @@ type Options struct {
 	DeviceAnswerTimeout, SessionTokenTTL time.Duration
 	// Logf reports non-fatal problems (default log.Printf).
 	Logf func(format string, args ...any)
+	// UpdatesDir is the folder with manifest.json and helper.exe that
+	// GET /v1/update/manifest and /v1/update/helper.exe serve. "": both answer 404.
+	UpdatesDir string
 }
 
 // Server is the relay's HTTP handler state.
@@ -138,13 +141,16 @@ func NewServer(acc *Accounts, opts Options) *Server {
 }
 
 // Handler serves GET /v1/helper and GET /v1/supporter, and, if a device
-// registry is configured, the device endpoints.
+// registry or an update folder is configured, the device and update endpoints.
 func (s *Server) Handler() http.Handler {
 	mux := http.NewServeMux()
 	mux.HandleFunc("GET /v1/helper", s.handleHelper)
 	mux.HandleFunc("GET /v1/supporter", s.handleSupporter)
 	if s.opts.Devices != nil {
 		s.deviceRoutes(mux)
+	}
+	if s.opts.UpdatesDir != "" {
+		s.updateRoutes(mux)
 	}
 	return mux
 }

@@ -178,8 +178,8 @@ func (a API) client() *http.Client {
 	return http.DefaultClient
 }
 
-// httpBase maps a ws(s):// base URL to http(s)://.
-func httpBase(base string) string {
+// HTTPURL maps a ws(s):// base URL to http(s)://; http(s) URLs stay as they are.
+func HTTPURL(base string) string {
 	base = strings.TrimSuffix(base, "/")
 	switch {
 	case strings.HasPrefix(base, "ws://"):
@@ -201,7 +201,7 @@ func do(ctx context.Context, hc *http.Client, method, base, path, token string, 
 		}
 		rd = bytes.NewReader(raw)
 	}
-	req, err := http.NewRequestWithContext(ctx, method, httpBase(base)+path, rd)
+	req, err := http.NewRequestWithContext(ctx, method, HTTPURL(base)+path, rd)
 	if err != nil {
 		return nil, err
 	}
