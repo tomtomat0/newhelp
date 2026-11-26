@@ -1,0 +1,232 @@
+package install
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"os"
+	"path/filepath"
+	"strings"
+	"time"
+
+	"github.com/tomtomat0/newhelp/internal/device"
+	"github.com/tomtomat0/newhelp/internal/i18n"
+)
+
+const (
+	exeName      = "helper.exe"
+	shortcutName = "RemoteHelp.lnk"
+	productName  = "RemoteHelp"
+
+	// stopTimeout is how long a stop of the service may take.
+	stopTimeout = 30 * time.Second
+	// forgetTimeout is how long the relay is given to forget a device.
+	forgetTimeout = 10 * time.Second
+	// finishWait is how long FinishUninstall waits for the uninstaller.
+	finishWait = 30 * time.Second
+)
+
+// Files in the data folder that Uninstall removes besides device.json. The
+// activity log stays: it is the helpee's record of what was done.
+var dataFiles = []string{"summaries.json", "session.lock"}
+
+// TurnOffArgs are the arguments of the turn-off Start menu entry.
+const TurnOffArgs = "agent --turn-off"
+
+// ExePath is where the program is installed: ProgramDir()\helper.exe.
+func ExePath(sys System) string { return filepath.Join(sys.ProgramDir(), exeName) }
+
+// TurnOffShortcut is the Start menu entry that turns permanent access off,
+// named in lang (English for anything but "de").
+func TurnOffShortcut(sys System, lang string) string {
+	return filepath.Join(sys.StartMenuDir(), i18n.T(lang, "turn_off_shortcut")+".lnk")
+}
+
+// turnOffShortcuts are the turn-off entries in both languages.
+func turnOffShortcuts(sys System) []string {
+	return []string{TurnOffShortcut(sys, "de"), TurnOffShortcut(sys, "en")}
+}
+
+// Install puts self in Program Files (unless the same file is there; a
+// running service is stopped for the copy and started again after), makes
+// the Start menu entry RemoteHelp.lnk and the Apps & features entry. It
+// needs administrator rights. lang is the helpee's language; nothing
+// Install makes depends on it yet.
+func Install(sys System, self, version, lang string) error {
+	exe := ExePath(sys)
+	same, err := sys.SameFile(self, exe)
+	if err != nil {
+		return fmt.Errorf("install: compare %s: %w", exe, err)
+	}
+	if !same {
+		if err := replaceProgram(sys, self, exe); err != nil {
+			return err
+		}
+	}
+	size, err := sys.FileSize(exe)
+	if err != nil {
+		return fmt.Errorf("install: %w", err)
+	}
+	if err := sys.CreateShortcut(filepath.Join(sys.StartMenuDir(), shortcutName), exe, "", productName); err != nil {
+		return fmt.Errorf("install: Start menu entry: %w", err)
+	}
+	e := UninstallEntry{
+		DisplayName:     productName,
+		DisplayVersion:  version,
+		Publisher:       productName,
+		InstallLocation: sys.ProgramDir(),
+		DisplayIcon:     exe,
+		UninstallString: `"` + exe + `" uninstall`,
+		EstimatedSizeKB: uint32(size / 1024),
+	}
+	if err := sys.SetUninstallEntry(e); err != nil {
+		return fmt.Errorf("install: Apps & features entry: %w", err)
+	}
+	return nil
+}
+
+// replaceProgram copies self over exe, stopping a running service for it
+// and starting it again after (also when the copy failed: the old program
+// is still there).
+func replaceProgram(sys System, self, exe string) error {
+	state, err := sys.Service()
+	if err != nil {
+		return fmt.Errorf("install: service: %w", err)
+	}
+	running := state == ServiceRunning
+	if running {
+		if err := sys.StopService(stopTimeout); err != nil {
+			return fmt.Errorf("install: stop the service: %w", err)
+		}
+	}
+	copyErr := sys.CopyFile(self, exe)
+	if copyErr != nil {
+		copyErr = fmt.Errorf("install: copy to %s: %w", exe, copyErr)
+	}
+	if running {
+		if err := sys.StartService(); err != nil {
+			return errors.Join(copyErr, fmt.Errorf("install: start the service: %w", err))
+		}
+	}
+	return copyErr
+}
+
+// EnablePermanent turns permanent access on with st: it saves st first,
+// makes the turn-off Start menu entry in st.Lang (removing the other
+// language's), then creates the service if it is missing or stops it if it
+// runs (so it loads st), and starts it.
+func EnablePermanent(sys System, store device.Store, st device.State) error {
+	if err := store.Save(st); err != nil {
+		return fmt.Errorf("install: save the device state: %w", err)
+	}
+	exe := ExePath(sys)
+	lnk := TurnOffShortcut(sys, st.Lang)
+	if err := sys.CreateShortcut(lnk, exe, TurnOffArgs, i18n.T(st.Lang, "turn_off_shortcut")); err != nil {
+		return fmt.Errorf("install: turn-off entry: %w", err)
+	}
+	for _, other := range turnOffShortcuts(sys) {
+		if !strings.EqualFold(other, lnk) {
+			if err := sys.RemoveFile(other); err != nil {
+				return fmt.Errorf("install: old turn-off entry: %w", err)
+			}
+		}
+	}
+	state, err := sys.Service()
+	if err != nil {
+		return fmt.Errorf("install: service: %w", err)
+	}
+	switch state {
+	case ServiceMissing:
+		if err := sys.CreateService(exe); err != nil {
+			return fmt.Errorf("install: create the service: %w", err)
+		}
+	case ServiceRunning:
+		if err := sys.StopService(stopTimeout); err != nil {
+			return fmt.Errorf("install: stop the service: %w", err)
+		}
+	}
+	if err := sys.StartService(); err != nil {
+		return fmt.Errorf("install: start the service: %w", err)
+	}
+	return nil
+}
+
+// fileRemover is the data folder's Remove of device.FileStore.
+type fileRemover interface {
+	Remove(name string) error
+}
+
+// Uninstall removes everything but the program folder (which
+// FinishUninstall removes once this process has ended) and the activity
+// log: it stops and deletes the service, asks the relay to forget the
+// device (best effort, with forget; nil skips it), deletes the device
+// state, the Start menu entries, the Apps & features entry and the other
+// files in the data folder (if store can remove them). It goes on after a
+// failed step and returns every error.
+func Uninstall(sys System, store device.Store, forget func(context.Context, device.State) error) error {
+	var errs []error
+	fail := func(what string, err error) {
+		if err != nil {
+			errs = append(errs, fmt.Errorf("uninstall: %s: %w", what, err))
+		}
+	}
+
+	state, err := sys.Service()
+	fail("service", err)
+	if err == nil && state != ServiceMissing {
+		if state == ServiceRunning {
+			fail("stop the service", sys.StopService(stopTimeout))
+		}
+		fail("delete the service", sys.DeleteService())
+	}
+
+	st, err := store.Load()
+	if err == nil && forget != nil {
+		ctx, cancel := context.WithTimeout(context.Background(), forgetTimeout)
+		forget(ctx, st) // best effort: the supporter can still remove the device
+		cancel()
+	}
+	fail("delete the device state", store.Delete())
+
+	for _, lnk := range append([]string{filepath.Join(sys.StartMenuDir(), shortcutName)}, turnOffShortcuts(sys)...) {
+		fail("Start menu entry", sys.RemoveFile(lnk))
+	}
+	fail("Apps & features entry", sys.RemoveUninstallEntry())
+	if r, ok := store.(fileRemover); ok {
+		for _, name := range dataFiles {
+			fail(name, r.Remove(name))
+		}
+	}
+	return errors.Join(errs...)
+}
+
+// FinishUninstall is the last step of an uninstall, run from a copy of the
+// program outside dir: it waits (up to 30 s) for the process waitPID, the
+// uninstaller, to end, removes dir, which must be the program folder, and
+// has Windows delete this program's own file at the next restart.
+func FinishUninstall(sys System, dir string, waitPID uint32) error {
+	if dir == "" || !samePath(dir, sys.ProgramDir()) {
+		return fmt.Errorf("uninstall: %q is not the program folder %s", dir, sys.ProgramDir())
+	}
+	var errs []error
+	if err := sys.WaitProcess(waitPID, finishWait); err != nil {
+		errs = append(errs, fmt.Errorf("uninstall: wait for the uninstaller: %w", err))
+	}
+	if err := sys.RemoveAll(dir); err != nil {
+		errs = append(errs, fmt.Errorf("uninstall: remove %s: %w", dir, err))
+	}
+	self, err := os.Executable()
+	if err == nil {
+		err = sys.DeleteAtReboot(self)
+	}
+	if err != nil {
+		errs = append(errs, fmt.Errorf("uninstall: remove this program at the next restart: %w", err))
+	}
+	return errors.Join(errs...)
+}
+
+// samePath reports whether a and b name the same path, ignoring case and a
+// trailing separator, as Windows does.
+func samePath(a, b string) bool {
+	return strings.EqualFold(filepath.Clean(a), filepath.Clean(b))
+}

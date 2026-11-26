@@ -6,9 +6,18 @@
 // is closed.
 //
 //	helper.exe [--relay wss://relay.example] [--lang de|en] [--console] [--no-admin]
+//	helper.exe install [--lang de|en]
+//	helper.exe uninstall [--lang de|en]
 //
 // --console uses the console instead of the window (no screen view);
 // --no-admin skips asking for administrator rights, for testing.
+//
+// install puts the program in Program Files with a Start menu entry and an
+// Apps & features entry; uninstall removes it and permanent access (the
+// activity log stays). Both ask for administrator rights. uninstall ends
+// with the hidden step `finish-uninstall --dir D --wait PID`, run from a
+// copy in %TEMP%, which removes the program folder once the uninstaller
+// has exited.
 package main
 
 import (
@@ -64,6 +73,17 @@ func main() {
 
 func run() int {
 	winui.InitDPI()
+
+	if len(os.Args) > 1 {
+		switch os.Args[1] {
+		case "install":
+			return runInstall(os.Args[2:])
+		case "uninstall":
+			return runUninstall(os.Args[2:])
+		case "finish-uninstall":
+			return runFinishUninstall(os.Args[2:])
+		}
+	}
 
 	fs := flag.NewFlagSet("helper", flag.ContinueOnError)
 	var usage strings.Builder

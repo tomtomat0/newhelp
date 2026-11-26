@@ -158,6 +158,33 @@ func TestStoreDelete(t *testing.T) {
 	}
 }
 
+// TestStoreRemove: Remove deletes another file in the data folder (as
+// uninstall does with summaries.json), and refuses names that are not
+// plain file names.
+func TestStoreRemove(t *testing.T) {
+	s := testStore(t)
+	if err := s.Remove("summaries.json"); err != nil {
+		t.Fatalf("remove with no folder: %v", err)
+	}
+	if err := s.SaveJSON("summaries.json", map[string]int{"v": 1}); err != nil {
+		t.Fatal(err)
+	}
+	if err := s.Remove("summaries.json"); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := os.Stat(filepath.Join(s.Dir, "summaries.json")); !errors.Is(err, os.ErrNotExist) {
+		t.Fatalf("summaries.json still there: %v", err)
+	}
+	if err := s.Remove("summaries.json"); err != nil {
+		t.Fatalf("second remove: %v", err)
+	}
+	for _, name := range []string{"", "..", `..\x`, "a/b", "c:x"} {
+		if err := s.Remove(name); err == nil {
+			t.Errorf("Remove(%q) succeeded", name)
+		}
+	}
+}
+
 func TestStoreRefusesUntrustedFolder(t *testing.T) {
 	s := testStore(t)
 	if err := os.Mkdir(s.Dir, 0o755); err != nil { // someone else's folder

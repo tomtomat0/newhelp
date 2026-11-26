@@ -156,7 +156,14 @@ func (s *FileStore) Save(st State) error {
 }
 
 // Delete removes the state.
-func (s *FileStore) Delete() error {
+func (s *FileStore) Delete() error { return s.Remove(stateName) }
+
+// Remove deletes the file name in the data folder (uninstall removes
+// summaries.json and session.lock with it); not there is not an error.
+func (s *FileStore) Remove(name string) error {
+	if !validName(name) {
+		return fmt.Errorf("device: bad file name %q", name)
+	}
 	d, err := openStoreDir(s.dir(), s.dirSDDL(), false, s.trusted())
 	if errors.Is(err, fs.ErrNotExist) {
 		return nil
@@ -165,7 +172,7 @@ func (s *FileStore) Delete() error {
 		return err
 	}
 	defer d.Close()
-	return d.Remove(stateName)
+	return d.Remove(name)
 }
 
 // SaveJSON writes v as the file name in the data folder.

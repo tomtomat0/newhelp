@@ -57,6 +57,10 @@ var messages = map[string]map[string]string{
 		"relay_unreachable":   "RemoteHelp could not reach its server. Please check the internet connection and try again.",
 		"error_generic":       "Something went wrong. Please close RemoteHelp and start it again.",
 		"ending":              "Ending the session…",
+		"installed":           "RemoteHelp is installed. You find it in the Start menu.",
+		"uninstalled":         "RemoteHelp was removed. The activity log stays in %s.",
+		"install_failed":      "RemoteHelp could not be installed: %v",
+		"turn_off_shortcut":   "RemoteHelp – Turn off access",
 	},
 	"de": {
 		"code_title":          "Ihr Code:",
@@ -111,6 +115,10 @@ var messages = map[string]map[string]string{
 		"relay_unreachable":   "RemoteHelp konnte seinen Server nicht erreichen. Bitte prüfen Sie die Internetverbindung und versuchen Sie es erneut.",
 		"error_generic":       "Es ist ein Fehler aufgetreten. Bitte schließen Sie RemoteHelp und starten Sie es erneut.",
 		"ending":              "Sitzung wird beendet…",
+		"installed":           "RemoteHelp ist installiert. Sie finden es im Startmenü.",
+		"uninstalled":         "RemoteHelp wurde entfernt. Das Aktivitätsprotokoll bleibt in %s.",
+		"install_failed":      "RemoteHelp konnte nicht installiert werden: %v",
+		"turn_off_shortcut":   "RemoteHelp – Zugriff beenden",
 	},
 }
 

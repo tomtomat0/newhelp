@@ -94,6 +94,12 @@ func TestBriefStrings(t *testing.T) {
 		"error_generic": {"Something went wrong. Please close RemoteHelp and start it again.",
 			"Es ist ein Fehler aufgetreten. Bitte schließen Sie RemoteHelp und starten Sie es erneut."},
 		"ending": {"Ending the session…", "Sitzung wird beendet…"},
+		"installed": {"RemoteHelp is installed. You find it in the Start menu.",
+			"RemoteHelp ist installiert. Sie finden es im Startmenü."},
+		"uninstalled": {"RemoteHelp was removed. The activity log stays in %s.",
+			"RemoteHelp wurde entfernt. Das Aktivitätsprotokoll bleibt in %s."},
+		"install_failed":    {"RemoteHelp could not be installed: %v", "RemoteHelp konnte nicht installiert werden: %v"},
+		"turn_off_shortcut": {"RemoteHelp – Turn off access", "RemoteHelp – Zugriff beenden"},
 	}
 	for k, w := range want {
 		if got := T("en", k); got != w[0] {
