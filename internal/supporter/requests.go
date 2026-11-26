@@ -67,6 +67,7 @@ func (s *Session) ReadFile(ctx context.Context, path string, offset int64, maxBy
 	rec := auditRecord{Op: opReadFile, Path: path}
 	fd, err := exchange[proto.FileData](ctx, s, request{
 		typ: proto.TReadFile, body: proto.ReadFile{Path: path, Offset: offset, MaxBytes: maxBytes, Note: note}, reply: proto.TFileData,
+		need: proto.CapFiles,
 	}, &rec)
 	if err == nil {
 		rec.Bytes = new(int64(len(fd.Data)))
@@ -80,6 +81,7 @@ func (s *Session) ListDir(ctx context.Context, path, note string) (proto.DirList
 	rec := auditRecord{Op: opListDir, Path: path}
 	dl, err := exchange[proto.DirList](ctx, s, request{
 		typ: proto.TListDir, body: proto.ListDir{Path: path, Note: note}, reply: proto.TDirList,
+		need: proto.CapFiles,
 	}, &rec)
 	s.audit(rec, err)
 	return dl, err
@@ -98,7 +100,7 @@ func (s *Session) WriteFile(ctx context.Context, path string, data []byte, note 
 		return proto.Written{}, err
 	}
 	written, err := exchange[proto.Written](ctx, s, request{
-		typ: proto.TWriteFile, body: w, reply: proto.TWritten,
+		typ: proto.TWriteFile, body: w, reply: proto.TWritten, need: proto.CapFiles,
 		approval: func() Approval {
 			return Approval{Action: ActionWrite, Path: path, Body: writeApprovalBody(data), Note: note}
 		},
@@ -118,6 +120,7 @@ func (s *Session) Screenshot(ctx context.Context, note string) (proto.Image, err
 	rec := auditRecord{Op: opScreenshot}
 	img, err := exchange[proto.Image](ctx, s, request{
 		typ: proto.TScreenshot, body: proto.Screenshot{Note: note}, reply: proto.TImage,
+		need: proto.CapScreenshot,
 	}, &rec)
 	if err == nil {
 		rec.Bytes = new(int64(len(img.Data)))
@@ -131,6 +134,7 @@ func (s *Session) SystemInfo(ctx context.Context, note string) (json.RawMessage,
 	rec := auditRecord{Op: opSystemInfo}
 	info, err := exchange[proto.SysInfo](ctx, s, request{
 		typ: proto.TSystemInfo, body: proto.SystemInfo{Note: note}, reply: proto.TSysInfo,
+		need: proto.CapSystemInfo,
 	}, &rec)
 	if err == nil {
 		rec.Bytes = new(int64(len(info.Info)))
@@ -145,6 +149,7 @@ func (s *Session) AskScreenView(ctx context.Context, note string) (bool, error) 
 	rec := auditRecord{Op: opAskScreenView}
 	sv, err := exchange[proto.ScreenView](ctx, s, request{
 		typ: proto.TAskScreenView, body: proto.AskScreenView{Note: note}, reply: proto.TScreenView,
+		need: proto.CapScreenshot,
 	}, &rec)
 	s.audit(rec, err)
 	return sv.On, err
@@ -161,6 +166,9 @@ type request struct {
 	// approval must not need one.
 	approval func() Approval
 	approved func() any
+	// need is the capability the helper must list for the request (see
+	// Session.need); "" for none.
+	need string
 }
 
 // exchange sends r and decodes the reply as a T. It takes the session's busy
@@ -168,6 +176,11 @@ type request struct {
 // records the approval in rec.
 func exchange[T any](ctx context.Context, s *Session, r request, rec *auditRecord) (T, error) {
 	var out T
+	if r.need != "" {
+		if err := s.need(r.need); err != nil {
+			return out, err
+		}
+	}
 	select {
 	case s.busy <- struct{}{}:
 	case <-s.done:
@@ -263,10 +276,10 @@ func (s *Session) whileOpen(ctx context.Context) (context.Context, context.Cance
 // Until the reply arrives, the ID is the session's current request, which
 // StopCurrent stops. If ctx ends first (the agent gave up on the call), the
 // helper is told to cancel the request, which it ignores if it has finished
-// meanwhile; the cancel is recorded in the audit log and the feed. The
-// helper may still be working on it, so the next request must not start
-// before its reply arrives: *release is replaced so the busy token is
-// handed back only then. A message too large for the channel is an error
+// meanwhile; the cancel is recorded in the audit log and the feed. A helper
+// without the cancel capability is told nothing. The helper may still be
+// working on it, so the next request must not start before its reply
+// arrives: *release is replaced so the busy token is handed back only then. A message too large for the channel is an error
 // for this request only.
 func (s *Session) request(ctx context.Context, typ string, body any, release *func()) (proto.Envelope, error) {
 	if s.ended() {
@@ -308,14 +321,17 @@ func (s *Session) request(ctx context.Context, typ string, body any, release *fu
 		free := *release
 		*release = func() {}
 		mode := s.Hello().Mode
+		canCancel := s.need(proto.CapCancel) == nil
 		go func() {
 			// Not the caller's ctx: it has ended. A failed send means the
 			// connection is gone, which ends the session.
-			if err := s.send(proto.TCancel, id, nil); err != nil {
-				s.shutdown(reasonConnectionLost)
-				s.control(opCancel, id, "", mode, s.endedErr())
-			} else {
-				s.control(opCancel, id, outcomeCancelSent, mode, nil)
+			if canCancel {
+				if err := s.send(proto.TCancel, id, nil); err != nil {
+					s.shutdown(reasonConnectionLost)
+					s.control(opCancel, id, "", mode, s.endedErr())
+				} else {
+					s.control(opCancel, id, outcomeCancelSent, mode, nil)
+				}
 			}
 			select {
 			case <-reply:

@@ -13,6 +13,7 @@ import (
 	"net/http"
 	"os"
 	"path/filepath"
+	"reflect"
 	"strings"
 	"sync"
 	"testing"
@@ -22,6 +23,7 @@ import (
 	"github.com/tomtomat0/newhelp/internal/proto"
 	"github.com/tomtomat0/newhelp/internal/relay"
 	"github.com/tomtomat0/newhelp/internal/secure"
+	"github.com/tomtomat0/newhelp/internal/version"
 )
 
 // permanentInfo is what a PC's service says in a permanent session's hello.
@@ -549,7 +551,9 @@ func TestConnectDeviceByName(t *testing.T) {
 	t.Cleanup(func() { m.End(context.Background(), id) })
 	want := permanentInfo
 	want.Mode = proto.ModeAuto
-	if hello != want {
+	want.Version = version.Version
+	want.Caps = append(append([]string(nil), proto.LegacyCaps...), proto.CapPermanent)
+	if !reflect.DeepEqual(hello, want) {
 		t.Fatalf("hello = %+v, want %+v", hello, want)
 	}
 	s, err := m.Get(id)

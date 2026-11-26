@@ -16,6 +16,7 @@ import (
 	"github.com/tomtomat0/newhelp/internal/i18n"
 	"github.com/tomtomat0/newhelp/internal/proto"
 	"github.com/tomtomat0/newhelp/internal/secure"
+	"github.com/tomtomat0/newhelp/internal/version"
 )
 
 const (
@@ -212,7 +213,8 @@ type Deps struct {
 	Exec     Executor
 	Classify Classifier
 	UI       UI
-	// Info describes this PC; Serve fills in Mode before sending it as hello.
+	// Info describes this PC; Serve fills in Mode, Version (version.Version)
+	// and Caps before sending it as hello.
 	Info proto.Hello
 	// Capture takes a picture of the helpee's screen for a screenshot
 	// request; SystemInfo describes this PC for a system_info request.
@@ -332,12 +334,27 @@ func Serve(ctx context.Context, ch Chan, supporter string, d Deps) error {
 	sessionEnd, idleEnd := start.Add(MaxSession), start.Add(IdleTimeout)
 	hello := d.Info
 	hello.Mode = mode
+	hello.Version, hello.Caps = version.Version, caps(d)
 	if err := s.send(proto.THello, "", hello); err != nil {
 		return err
 	}
 	ui.setMode(mode)
 	d.UI.Activity(ActConnected, supporter)
 	return s.loop(ctx, msgs, mode, sessionEnd, idleEnd)
+}
+
+// caps are the capabilities Serve's hello lists: the M2 set, plus
+// permanent_setup when it can set up permanent access and permanent in a
+// permanent session.
+func caps(d Deps) []string {
+	c := append([]string(nil), proto.LegacyCaps...)
+	if d.Pair != nil {
+		c = append(c, proto.CapPermanentSetup)
+	}
+	if d.Info.Permanent {
+		c = append(c, proto.CapPermanent)
+	}
+	return c
 }
 
 type inbound struct {

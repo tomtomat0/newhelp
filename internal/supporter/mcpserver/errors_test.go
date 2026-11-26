@@ -32,6 +32,9 @@ func TestSessionErrText(t *testing.T) {
 		{supporter.ErrStopped, "The supporter stopped this command."},
 		{fmt.Errorf("run: %w", supporter.ErrStopped), "The supporter stopped this command."},
 		{errors.New("helper: busy"), "helper: busy"},
+		{&supporter.TooOldError{Cap: proto.CapFiles}, "This helper is too old for file access; ask the helpee to download the current helper.exe."},
+		{fmt.Errorf("x: %w", &supporter.TooOldError{Cap: proto.CapScreenshot}), "This helper is too old for screenshots; ask the helpee to download the current helper.exe."},
+		{&supporter.TooOldError{Cap: proto.CapSystemInfo}, "This helper is too old for system info; ask the helpee to download the current helper.exe."},
 	} {
 		if got := sessionErr(tc.err); got != tc.want {
 			t.Errorf("sessionErr(%v) = %q, want %q", tc.err, got, tc.want)
@@ -85,9 +88,10 @@ func TestDeviceErrText(t *testing.T) {
 		t.Errorf("code session denial = %q", got)
 	}
 	for err, want := range map[error]string{
-		supporter.ErrNotConfirmed:    "The supporter did not confirm permanent access.",
-		supporter.ErrPermanentDenied: "The helpee did not allow permanent access.",
-		supporter.ErrNotSupported:    "This helper is too old for permanent access; ask the helpee to download the current helper.exe.",
+		supporter.ErrNotConfirmed:                            "The supporter did not confirm permanent access.",
+		supporter.ErrPermanentDenied:                         "The helpee did not allow permanent access.",
+		supporter.ErrNotSupported:                            "This helper is too old for permanent access; ask the helpee to download the current helper.exe.",
+		&supporter.TooOldError{Cap: proto.CapPermanentSetup}: "This helper is too old for permanent access; ask the helpee to download the current helper.exe.",
 	} {
 		if got := permanentErr(err); got != want {
 			t.Errorf("permanentErr(%v) = %q, want %q", err, got, want)

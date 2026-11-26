@@ -5,6 +5,7 @@ import (
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
+	"reflect"
 	"strings"
 	"testing"
 )
@@ -264,7 +265,7 @@ func TestHelloPermanentFieldsRoundTrip(t *testing.T) {
 		t.Fatalf("console user = %+v", out.ConsoleUser)
 	}
 	out.ConsoleUser = in.ConsoleUser
-	if out != in {
+	if !reflect.DeepEqual(out, in) {
 		t.Fatalf("round trip = %+v, want %+v", out, in)
 	}
 
@@ -300,5 +301,52 @@ func TestPermanentTexts(t *testing.T) {
 		if got != want {
 			t.Errorf("%q, want %q", got, want)
 		}
+	}
+}
+
+func TestHelloHas(t *testing.T) {
+	// A helper from before version 1.0 lists no capabilities: it has the M2
+	// set, and nothing newer.
+	var old Hello
+	for _, c := range []string{CapCancel, CapSetMode, CapFiles, CapScreenshot, CapSystemInfo} {
+		if !old.Has(c) {
+			t.Errorf("hello without caps lacks %q", c)
+		}
+	}
+	for _, c := range []string{CapPermanentSetup, CapPermanent, "", "made_up"} {
+		if old.Has(c) {
+			t.Errorf("hello without caps has %q", c)
+		}
+	}
+
+	// An explicit list is taken as it is.
+	h := Hello{Computer: "PC", Version: "1.4.0", Caps: []string{CapFiles, CapPermanentSetup}}
+	for c, want := range map[string]bool{CapFiles: true, CapPermanentSetup: true, CapCancel: false, CapScreenshot: false, CapPermanent: false} {
+		if got := h.Has(c); got != want {
+			t.Errorf("Has(%q) = %v, want %v", c, got, want)
+		}
+	}
+
+	b, err := json.Marshal(h)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(string(b), `"version":"1.4.0"`) || !strings.Contains(string(b), `"caps":["files","permanent_setup"]`) {
+		t.Fatalf("hello = %s", b)
+	}
+	var out Hello
+	if err := json.Unmarshal(b, &out); err != nil {
+		t.Fatal(err)
+	}
+	if out.Version != "1.4.0" || len(out.Caps) != 2 || !out.Has(CapPermanentSetup) || out.Has(CapCancel) {
+		t.Fatalf("round trip = %+v", out)
+	}
+
+	// An old hello has neither field.
+	if b, _ := json.Marshal(Hello{Computer: "PC"}); strings.Contains(string(b), `"version"`) || strings.Contains(string(b), `"caps"`) {
+		t.Fatalf("hello without version and caps = %s", b)
+	}
+	if len(LegacyCaps) != 5 {
+		t.Fatalf("LegacyCaps = %q", LegacyCaps)
 	}
 }

@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"reflect"
 	"strings"
 	"sync"
 	"testing"
@@ -14,6 +15,7 @@ import (
 	"github.com/tomtomat0/newhelp/internal/proto"
 	"github.com/tomtomat0/newhelp/internal/secure"
 	"github.com/tomtomat0/newhelp/internal/transport"
+	"github.com/tomtomat0/newhelp/internal/version"
 )
 
 // pipeChan is a plaintext Chan over an in-memory MsgConn. Like a
@@ -386,10 +388,60 @@ func startedDeps(t *testing.T, mode proto.Mode, edit func(*Deps)) *harness {
 	mustBody(t, env, &hello)
 	want := testInfo
 	want.Mode = mode
-	if hello != want {
+	want.Version = version.Version
+	if len(hello.Caps) == 0 {
+		t.Fatalf("hello %+v lists no capabilities", hello)
+	}
+	want.Caps = hello.Caps // TestHelloVersionAndCaps checks them
+	if !reflect.DeepEqual(hello, want) {
 		t.Fatalf("hello = %+v, want %+v", hello, want)
 	}
 	return h
+}
+
+// helloCaps starts a session with Deps edited by edit and returns the
+// capabilities its hello lists, and its version.
+func helloCaps(t *testing.T, edit func(*Deps)) ([]string, string) {
+	t.Helper()
+	h := newHarnessDeps(t, true, edit)
+	h.send(proto.TStart, "", proto.Start{Mode: proto.ModeSupervised})
+	var hello proto.Hello
+	h.recvType(proto.THello, "", &hello)
+	return hello.Caps, hello.Version
+}
+
+func TestHelloVersionAndCaps(t *testing.T) {
+	saved := version.Version
+	t.Cleanup(func() { version.Version = saved })
+	version.Version = "1.4.0"
+	legacy := []string{proto.CapCancel, proto.CapSetMode, proto.CapFiles, proto.CapScreenshot, proto.CapSystemInfo}
+
+	caps, v := helloCaps(t, nil)
+	if v != "1.4.0" {
+		t.Fatalf("version = %q, want 1.4.0", v)
+	}
+	if !reflect.DeepEqual(caps, legacy) {
+		t.Fatalf("caps without Pair = %q, want %q", caps, legacy)
+	}
+
+	// The one-time helper that can set up permanent access says so.
+	fp := &fakePair{}
+	caps, _ = helloCaps(t, func(d *Deps) { d.Pair = fp.Pair })
+	if want := append(append([]string(nil), legacy...), proto.CapPermanentSetup); !reflect.DeepEqual(caps, want) {
+		t.Fatalf("caps with Pair = %q, want %q", caps, want)
+	}
+
+	// A permanent session says it is one.
+	caps, _ = helloCaps(t, func(d *Deps) { d.Info.Permanent = true })
+	if want := append(append([]string(nil), legacy...), proto.CapPermanent); !reflect.DeepEqual(caps, want) {
+		t.Fatalf("caps of a permanent session = %q, want %q", caps, want)
+	}
+
+	// Info's own version and caps are not what is sent.
+	caps, v = helloCaps(t, func(d *Deps) { d.Info.Version, d.Info.Caps = "9.9.9", []string{"made_up"} })
+	if v != "1.4.0" || !reflect.DeepEqual(caps, legacy) {
+		t.Fatalf("hello with Info's own version and caps = %q %q", v, caps)
+	}
 }
 
 func (h *harness) send(typ, id string, body any) {

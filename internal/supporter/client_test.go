@@ -12,6 +12,7 @@ import (
 	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"reflect"
 	"runtime"
 	"strings"
 	"sync"
@@ -23,6 +24,7 @@ import (
 	"github.com/tomtomat0/newhelp/internal/proto"
 	"github.com/tomtomat0/newhelp/internal/relay"
 	"github.com/tomtomat0/newhelp/internal/secure"
+	"github.com/tomtomat0/newhelp/internal/version"
 )
 
 var testInfo = proto.Hello{Computer: "OMA-PC", User: "oma", OSVersion: "Windows 11", Lang: "de"}
@@ -289,7 +291,9 @@ func TestConnectHello(t *testing.T) {
 
 	want := testInfo
 	want.Mode = proto.ModeSupervised
-	if got := s.Hello(); got != want {
+	want.Version = version.Version
+	want.Caps = proto.LegacyCaps
+	if got := s.Hello(); !reflect.DeepEqual(got, want) {
 		t.Fatalf("Hello() = %+v, want %+v", got, want)
 	}
 }

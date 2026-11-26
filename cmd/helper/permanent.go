@@ -11,6 +11,7 @@ import (
 	"github.com/tomtomat0/newhelp/internal/helper"
 	"github.com/tomtomat0/newhelp/internal/install"
 	"github.com/tomtomat0/newhelp/internal/proto"
+	"github.com/tomtomat0/newhelp/internal/version"
 )
 
 // installing is held while the install link or permanent access setup
@@ -55,7 +56,7 @@ func pairer(relayURL, lang string, ask func(context.Context, install.Question) (
 			Sys:      install.Windows(),
 			Store:    device.NewFileStore(),
 			Self:     self,
-			Version:  version,
+			Version:  version.Version,
 			RelayURL: relayURL,
 			Lang:     lang,
 			Ask:      ask,
@@ -79,6 +80,6 @@ func installer(lang string) func() error {
 	return func() error {
 		installing.Lock()
 		defer installing.Unlock()
-		return install.Install(sys, self, version, lang)
+		return install.Install(sys, self, version.Version, lang)
 	}
 }

@@ -156,8 +156,9 @@ func (c *Client) ConnectDevice(ctx context.Context, d Device) (*Session, error) 
 // under the name pcName (cleaned with CleanPCName; note is the agent's
 // note). The human supporter confirms first (ErrNotConfirmed if not; with a
 // name that is taken, as replacing that PC), then the helpee is asked
-// (ErrPermanentDenied if they refuse; ErrNotSupported from a helper too old
-// for it). Once allowed, the PC is stored in the device list and registered
+// (ErrPermanentDenied if they refuse). A helper too old for it, one without
+// the permanent_setup capability, gets ErrNotSupported before anyone is
+// asked. Once allowed, the PC is stored in the device list and registered
 // at the relay; if the relay registration fails, the error says so and the
 // device is returned with it. A replaced PC's old ID is removed at the
 // relay; if that fails, the error includes a *StaleRegistrationError (with
@@ -169,6 +170,9 @@ func (s *Session) RequestPermanent(ctx context.Context, pcName, note string) (De
 	}
 	if s.ended() {
 		return Device{}, proto.PairResult{}, s.endedErr()
+	}
+	if err := s.need(proto.CapPermanentSetup); err != nil {
+		return Device{}, proto.PairResult{}, err // ErrNotSupported too
 	}
 	list, err := s.c.devices()
 	if err != nil {

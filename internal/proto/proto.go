@@ -118,6 +118,48 @@ type Hello struct {
 	Locked      bool         `json:"locked,omitempty"`
 	IdleSec     int64        `json:"idle_sec,omitempty"`
 	ScreenAway  bool         `json:"screen_away,omitempty"`
+
+	// Version is the helper's program version (M3b), such as "1.4.0"; ""
+	// from a helper before 1.0. Caps lists the features it has (the Cap
+	// constants); see Has.
+	Version string   `json:"version,omitempty"`
+	Caps    []string `json:"caps,omitempty"`
+}
+
+// Capabilities a helper lists in Hello.Caps: the requests and controls it
+// handles. cancel and set_mode are the controls of the same names; files
+// covers read_file, list_dir and write_file; screenshot covers screenshot
+// and ask_screen_view; system_info and permanent_setup (pair_request) are
+// those requests; permanent says the session is a permanent one.
+const (
+	CapCancel         = "cancel"
+	CapSetMode        = "set_mode"
+	CapFiles          = "files"
+	CapScreenshot     = "screenshot"
+	CapSystemInfo     = "system_info"
+	CapPermanentSetup = "permanent_setup"
+	CapPermanent      = "permanent"
+)
+
+// LegacyCaps are the capabilities of a helper whose hello lists none: one
+// from before version 1.0, which has the M2 features. (A pre-1.0 helper
+// with permanent access cannot be told apart from it, so it is treated the
+// same.)
+var LegacyCaps = []string{CapCancel, CapSetMode, CapFiles, CapScreenshot, CapSystemInfo}
+
+// Has reports whether the helper that sent h has capability c: c is in
+// Caps, or in LegacyCaps when Caps is nil.
+func (h Hello) Has(c string) bool {
+	caps := h.Caps
+	if caps == nil {
+		caps = LegacyCaps
+	}
+	for _, x := range caps {
+		if x == c {
+			return true
+		}
+	}
+	return false
 }
 
 // ConsoleUser is the user logged in at the PC's console.

@@ -40,7 +40,53 @@ var (
 	ErrUnknownSession = errors.New("unknown session")
 	// ErrStopped means the supporter stopped the request with StopCurrent.
 	ErrStopped = errors.New(proto.ErrStopped)
+	// ErrHelperTooOld means the helper does not list a capability the call
+	// needs; nothing was sent. The error is a *TooOldError naming it.
+	ErrHelperTooOld = errors.New("this helper is too old for this")
 )
+
+// TooOldError is ErrHelperTooOld for capability Cap (a proto.Cap
+// constant). For permanent_setup it is ErrNotSupported too.
+type TooOldError struct{ Cap string }
+
+// features are the capabilities in words, for TooOldError.Feature.
+var features = map[string]string{
+	proto.CapCancel:         "stopping a command",
+	proto.CapSetMode:        "switching to Supervised",
+	proto.CapFiles:          "file access",
+	proto.CapScreenshot:     "screenshots",
+	proto.CapSystemInfo:     "system info",
+	proto.CapPermanentSetup: "permanent access",
+	proto.CapPermanent:      "permanent sessions",
+}
+
+// Feature is the capability in words, such as "file access".
+func (e *TooOldError) Feature() string {
+	if f, ok := features[e.Cap]; ok {
+		return f
+	}
+	return e.Cap
+}
+
+func (e *TooOldError) Error() string {
+	return fmt.Sprintf("this helper is too old for %s (it does not list %q)", e.Feature(), e.Cap)
+}
+
+// Is makes errors.Is(err, ErrHelperTooOld) true, and errors.Is(err,
+// ErrNotSupported) for permanent_setup.
+func (e *TooOldError) Is(target error) bool {
+	return target == ErrHelperTooOld || (target == ErrNotSupported && e.Cap == proto.CapPermanentSetup)
+}
+
+// need returns nil if the helper lists capability c (see proto.Hello.Has),
+// else a *TooOldError for c. Every call that needs a capability checks it
+// here before sending anything.
+func (s *Session) need(c string) error {
+	if s.Hello().Has(c) {
+		return nil
+	}
+	return &TooOldError{Cap: c}
+}
 
 // SessionEndedError is ErrSessionEnded with the reason the session ended,
 // such as "idle", "time limit", "helper closed" or "connection lost".
@@ -356,12 +402,17 @@ func (s *Session) Hello() proto.Hello {
 // helper still works on. With nothing in flight it does nothing else. Each
 // press is recorded in the audit log and the feed ("stop sent" with the
 // request's ID, or "nothing to stop"). Only the human supporter stops
-// requests; the agent has no tool for it.
+// requests; the agent has no tool for it. A helper without the cancel
+// capability can't stop a request: ErrHelperTooOld, and nothing is sent.
 func (s *Session) StopCurrent(ctx context.Context) error {
 	if s.ended() {
 		return s.endedErr()
 	}
 	mode := s.Hello().Mode
+	if err := s.need(proto.CapCancel); err != nil {
+		s.control(opStop, "", "", mode, err)
+		return err
+	}
 	s.mu.Lock()
 	id := s.current
 	s.mu.Unlock()
@@ -390,7 +441,9 @@ func (s *Session) StopCurrent(ctx context.Context) error {
 // no way back to Auto, which only the helpee can allow, when the session
 // starts. Each call is recorded in the audit log, and the feed shows it
 // unless it failed. Only the human supporter changes the mode; the agent has
-// no tool for it.
+// no tool for it. An Auto session with a helper that can't switch (no
+// set_mode capability) fails closed: it is ended, and the error, an
+// ErrHelperTooOld, says so.
 func (s *Session) SetSupervised(ctx context.Context) error {
 	if s.ended() {
 		return s.endedErr()
@@ -399,6 +452,14 @@ func (s *Session) SetSupervised(ctx context.Context) error {
 	if mode == proto.ModeSupervised {
 		s.control(opSetMode, "", outcomeAlreadySupervised, mode, nil)
 		return nil
+	}
+	if err := s.need(proto.CapSetMode); err != nil {
+		// The supporter asked for stricter: rather no session than one
+		// that goes on in Auto. The end is sent even if ctx has ended.
+		s.End(context.WithoutCancel(ctx))
+		err = fmt.Errorf("%w; the session was ended so that nothing more runs without approval", err)
+		s.control(opSetMode, "", "", mode, err)
+		return err
 	}
 	err := s.setSupervised(ctx)
 	if err != nil {

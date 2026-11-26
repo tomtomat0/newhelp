@@ -20,6 +20,7 @@ import (
 	"github.com/tomtomat0/newhelp/internal/relay"
 	"github.com/tomtomat0/newhelp/internal/secure"
 	"github.com/tomtomat0/newhelp/internal/supporter"
+	"github.com/tomtomat0/newhelp/internal/version"
 )
 
 const (
@@ -66,6 +67,10 @@ type connectOut struct {
 	Locked      bool            `json:"locked"`
 	IdleSec     int64           `json:"idle_sec"`
 	ScreenAway  bool            `json:"screen_away"`
+	// Version is the helper's version, "" if unknown; Caps are the
+	// capabilities it has (see helperCaps).
+	Version string   `json:"version"`
+	Caps    []string `json:"caps"`
 }
 
 type permanentIn struct {
@@ -229,7 +234,47 @@ func sessionErr(err error) string {
 	case errors.Is(err, supporter.ErrScreenViewOff):
 		return "Screen view is off. Ask the helpee with request_screen_view."
 	}
+	var old *supporter.TooOldError
+	if errors.As(err, &old) {
+		return tooOldText(old)
+	}
 	return err.Error()
+}
+
+// tooOldText is what the agent is told when the helper lacks a capability.
+func tooOldText(e *supporter.TooOldError) string {
+	return "This helper is too old for " + e.Feature() + "; ask the helpee to download the current helper.exe."
+}
+
+// knownCaps are the capabilities connect passes on, in this order.
+var knownCaps = []string{proto.CapCancel, proto.CapSetMode, proto.CapFiles, proto.CapScreenshot,
+	proto.CapSystemInfo, proto.CapPermanentSetup, proto.CapPermanent}
+
+// helperCaps are the capabilities of the helper that sent h (the M2 set for
+// one before 1.0): only known names, each once, so nothing the helper made
+// up reaches the agent.
+func helperCaps(h proto.Hello) []string {
+	var out []string
+	for _, c := range knownCaps {
+		if h.Has(c) {
+			out = append(out, c)
+		}
+	}
+	return out
+}
+
+// helperVersion is the connect text about the helper's version v, and v for
+// connect's result: "" unless it is a valid version, so nothing the helper
+// made up reaches the agent.
+func helperVersion(v string) (text, out string) {
+	if v == "" {
+		return "Helper version unknown (older than 1.0).", ""
+	}
+	pv, err := version.Parse(v)
+	if err != nil {
+		return "Helper version unknown.", ""
+	}
+	return "Helper version " + pv.String() + ".", pv.String()
 }
 
 // permanentErr maps a RequestPermanent error to the text the agent sees.
@@ -240,7 +285,7 @@ func permanentErr(err error) string {
 	case errors.Is(err, supporter.ErrPermanentDenied):
 		return "The helpee did not allow permanent access."
 	case errors.Is(err, supporter.ErrNotSupported):
-		return "This helper is too old for permanent access; ask the helpee to download the current helper.exe."
+		return tooOldText(&supporter.TooOldError{Cap: proto.CapPermanentSetup})
 	}
 	return sessionErr(err)
 }
@@ -405,7 +450,7 @@ func decodeUTF16(b []byte, be bool) (string, bool) {
 
 // New returns the MCP server for m's sessions.
 func New(m *supporter.Manager) *mcp.Server {
-	s := mcp.NewServer(&mcp.Implementation{Name: "remotehelp", Version: "0.1.0"}, nil)
+	s := mcp.NewServer(&mcp.Implementation{Name: "remotehelp", Version: version.Version}, nil)
 
 	mcp.AddTool(s, &mcp.Tool{
 		Name:        "connect",
@@ -424,7 +469,9 @@ func New(m *supporter.Manager) *mcp.Server {
 		if u := h.ConsoleUser; u != nil {
 			out.ConsoleUser = &consoleUserOut{Name: u.Name, SID: u.SID, Profile: u.Profile}
 		}
-		msg := fmt.Sprintf("Connected as %s to %s (user %s) in %s mode. %s", id, h.Computer, h.User, h.Mode, langText(h.Lang))
+		vText, v := helperVersion(h.Version)
+		out.Version, out.Caps = v, helperCaps(h)
+		msg := fmt.Sprintf("Connected as %s to %s (user %s) in %s mode. %s %s", id, h.Computer, h.User, h.Mode, langText(h.Lang), vText)
 		if h.Permanent {
 			msg += " " + permanentText(h)
 		}

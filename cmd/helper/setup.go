@@ -22,12 +22,9 @@ import (
 	"github.com/tomtomat0/newhelp/internal/i18n"
 	"github.com/tomtomat0/newhelp/internal/install"
 	"github.com/tomtomat0/newhelp/internal/relay"
+	"github.com/tomtomat0/newhelp/internal/version"
 	"github.com/tomtomat0/newhelp/internal/winui"
 )
-
-// version is the program's version for the Apps & features entry, until
-// M3b adds internal/version.
-const version = "0.0.0"
 
 // forgetDevice asks st's relay to drop the device, signed with its key
 // (install.PairDeps.Forget and Uninstall's forget).
@@ -85,7 +82,7 @@ func runInstall(args []string) int {
 	}
 	self, err := os.Executable()
 	if err == nil {
-		err = install.Install(install.Windows(), self, version, lang)
+		err = install.Install(install.Windows(), self, version.Version, lang)
 	}
 	if err != nil {
 		winui.MessageBox(nil, title, fmt.Sprintf(i18n.T(lang, "install_failed"), err), winui.MBIconError)
