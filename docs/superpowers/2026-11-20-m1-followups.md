@@ -87,6 +87,21 @@ Built in milestone 2 and reviewed; each item is deliberately left open, with wha
 ## M3a follow-ups
 Built in milestone 3a (permanent access) and reviewed; each item is deliberately left open, with what it costs. Items the final review was asked to look at are tracked in the build ledger, not here.
 
+### Final review (M3a + M3b)
+The final whole-branch review's items (`.superpowers/sdd/2026-11-26-remotehelp-m3a-permanent-access/final-review.md`; fixes in `final-fix-report.md` there):
+- ~~I1: a new pairing was unreachable for up to 10 minutes (the service connected before the supporter registered the device and then waited 10 minutes).~~ Fixed: "unknown device" has its own backoff from 15 s doubling to 10 minutes, back at 15 s while the pairing is under 10 minutes old, for a new identity or pairing, and once the relay knows the device.
+- ~~I2: another standard user could take a session's fixed pipe name before the session existed: no tray icon, banner or turn-off in that session while the supporter could still connect.~~ Fixed both ways: per-serve random pipe names (`RemoteHelp.<session>.<32 hex>`, first instance made before the name is published, a new name if that fails, passed to the part on its command line and published for turn-off in `HKLM\SOFTWARE\RemoteHelp\Pipes`), and a fallback tray plus an honest turn-off error when the part can't reach a verified service while the service is installed. Owner wording sign-off for the new texts: `tray_service_failed`, `menu_details`, `service_failed_info`, `turn_off_unreachable`, `conn_wrong_server`, `conn_no_pipe`, `conn_failed`.
+- ~~I3: any session lock error read as "busy" on the PC and to the supporter.~~ Fixed: only a taken lock is busy; any other lock error still refuses the session (fail closed) with the general error on the PC and `proto.ErrDataFolderUnsafe` or `proto.ErrSessionLock` to the supporter, with their own agent texts. README note corrected.
+- ~~I4: the data folder and file SDDLs set no owner, so under "default owner = object creator" the elevated helper's folder was refused.~~ Fixed: `O:BA` on both, and a new `activity.log` is created with that owner too. A folder an older version already made with the admin user as owner is still refused (the agent is told to have it deleted).
+- ~~M1: an outage ending just before the watchdog's first probe still blamed a good version.~~ Fixed: probes right after the start and every 30 s during each window; `unconfirmedGrace` is 10 minutes (worst case about 33 minutes against Check's 40-minute guard, checked by a test).
+- ~~M2: the Start menu entry had no `--relay`, so builds without a built-in relay failed from it.~~ Fixed: the relay the installing helper used goes into the entry when it isn't the built-in one.
+- ~~M3: parts started after a turn-off were briefly told "Tom can connect".~~ Fixed: they are told `off`.
+- ~~M6: 3 s UI and 5 s e2e test budgets could flake under load.~~ Fixed: 10 s where they wait for a result.
+- M4 (open): turning off leaves `summaries.json`: summaries the client missed are never shown (they stay in `activity.log`), and they appear after a later re-pair. Cost: a confusing old summary after setting up again; nothing is hidden that the activity log doesn't keep.
+- M5 (open, tie to code signing in M4): install copies `self` by path from a folder the user can write (the downloaded helper.exe), so a process running as the helpee could swap the file before the UAC prompt or Allow, and the swapped file is installed and runs as the service. While helper.exe is unsigned this is the same as swapping it before the UAC prompt; once it is code-signed it is a real gap: copy from a handle opened at process start with deny-write sharing (and check the signature on that handle).
+- Deferred (reviewer's note kept): the elevated PowerShell (`install.runPowerShell`, the elevated executor) inherits the user's environment, such as `COR_PROFILER`. Only same-user elevation inherits it and Microsoft does not treat UAC as a boundary; over-the-shoulder elevation should get the admin's environment (believed, not verified). Optional hardening: drop `COR_*` and `COMPLUS_*` there.
+- Residual from I2: `servePipes` decides "first instance" from its own count of instances, which a closing connection lowers a moment after its handle is closed. In that moment, with no instance left, it makes a non-first instance of the current name and could join a pipe that someone who read the published name made in between (it makes up a new name only when it knows it needs a first instance). Narrow, needs a hostile local user who wins a race; fold into the pipe rework below.
+
 ### Rulings and design changes
 - R23: a one-time helper started during a permanent session shows its code and takes the session lock only when a supporter joins (so a window left open never blocks unattended reconnects); a code read out during a permanent session therefore fails once, with "Tom is connected right now. Close RemoteHelp and start it again …". This amends design §5.4 (the design text was updated at pre-flight); the e2e test `TestE2EBusy` covers it.
 - The elevated uninstall copy runs from `%ProgramData%\RemoteHelp\uninstall-<random>.exe`, not `%TEMP%` (design §5.6 amended during the build): one extra file there until the next restart.
@@ -122,7 +137,7 @@ Built in milestone 3a (permanent access) and reviewed; each item is deliberately
 
 ### Install and uninstall (`internal/install`)
 - Uninstall removes the Apps & features and Start menu entries even when an earlier step failed, so there is no visible way to retry.
-- Install copies itself by path at copy time: a process running as the helpee could swap the downloaded exe before Allow, and the swapped file is installed and runs as the service (SYSTEM).
+- Install copies itself by path at copy time: see final review M5 above (open, tied to code signing in M4).
 - `Forget` errors are discarded without trace; a supporter cancel after Allow still completes setup and the result is lost.
 - `RemoveUninstallEntry` doesn't pass `WOW64_64KEY` while `SetUninstallEntry` writes the 64-bit view (matters only for a 32-bit build).
 - The PID wait can hit a reused process (bounded to 30 s); the 32-bit random uninstall name can clash with a copy pending reboot (fails closed); uninstall recreates an empty `ProgramData\RemoteHelp` on never-paired PCs.
@@ -139,7 +154,7 @@ Built in milestone 3a (permanent access) and reviewed; each item is deliberately
 - Tests: `TestTurnOffFromPart` doesn't check off-before-Remove (its fakes comment claims it).
 
 ### Service shell, WTS and pipes (Windows)
-- The owned-instance count race lets the service join a squatter's pipe instance (denial of service only, but it breaks the DACL invariant); a failed connect drops the only listening instance (squat window); `checkClient` does two PID lookups (use `GetNamedPipeClientSessionId`); no test dials a pipe with the production `PipeSDDL`.
+- Pipe names are now random per serve (final review I2), so squatting a name before a session exists no longer works; what is left: the owned-instance count race (see "Residual from I2" above); a failed connect drops the only listening instance for a moment; `checkClient` does two PID lookups (use `GetNamedPipeClientSessionId`); no test dials a pipe with the production `PipeSDDL`.
 - Session event data is read after the handler returns (stale session ID for Lock/Unlock).
 - The Application event log (diagnostics) is readable and writable by interactive users, the source is unregistered, and refused-client lines can flood it; the profile lookup error and launcher errors are not logged.
 - Slow reconcile during StartPending with WaitHint 0; a single 20 s StopPending hint.
@@ -153,11 +168,11 @@ Built in milestone 3a (permanent access) and reviewed; each item is deliberately
 - The busy text always names the paired supporter, even when another one-time session holds the lock; `pairer` waits on the install mutex without ctx; the `installed` message overwrites the Connected status line.
 - Tests: the tray menu click path isn't tested on the UI thread; `TestTurnOffQuestionFlags` is weak; loose timing bound in `TestWindowUIAskPermanent`.
 - Screenshots: no German install-link or busy-status screenshots, no tray-menu screenshot, and the German activity screenshot shows English fixture lines.
-- Owner wording sign-off for new texts: `perm_note`, `your_supporter`, `turn_off_error`, `end_failed`, `screen_failed`.
+- Owner wording sign-off for new texts: `perm_note`, `your_supporter`, `turn_off_error`, `end_failed`, `screen_failed`; from the final review: the I2 fallback texts listed above.
 
 ### End-to-end tests and docs (Task 12)
 - `internal/e2e/permanent_test.go` is Windows-only (the session lock is); it drives the portable service core with fakes, so the README smoke test is the only check of the service shell, WTS, the session part, the pipes and the real install.
-- The new e2e tests use 5 s budgets per step, like the M1/M2 ones: on a heavily loaded PC they could time out (flake risk, as `TestE2ELargeEscapedOutput` once did under the full suite).
+- ~~The new e2e tests use 5 s budgets per step, like the M1/M2 ones: on a heavily loaded PC they could time out (flake risk, as `TestE2ELargeEscapedOutput` once did under the full suite).~~ Final review M6: 10 s (`waitCtx`).
 - The README smoke test for M3a is untested on real hardware until the owner runs it.
 
 ## M3b follow-ups
@@ -169,6 +184,7 @@ Built in milestone 3b (signed automatic updates) and reviewed; each item is deli
 - Install and permanent setup keep a newer installed program (by the Apps & features version) instead of replacing it with an older one-time helper, and keep that version in the entry; the helpee is not told. The new version's confirmation writes its version to Apps & features.
 
 ### Updater, watchdog and install (Task 4)
+- ~~An outage that ends before the watchdog's first probe blames a good version (Task 4 FINAL REVIEW ATTENTION).~~ Final review M1: the watchdog probes right after the start and every 30 s during each window, so any outage it saw gives the new version a fresh window.
 - M3b plan Decision 5's power-loss gap: a power loss after the replace leaves no watchdog. A broken new version is then not rolled back (manual reinstall); a working one confirms when it reaches the relay.
 - A version that confirms and only fails later (crashes after reaching the relay) is never rolled back: the SCM recovery actions restart it.
 - If restoring the old file fails (the new version can't be stopped or its file stays busy for 3 tries), the new version is left running and `update.json` unchanged, so it can still confirm; the event log says so.
@@ -188,7 +204,7 @@ Built in milestone 3b (signed automatic updates) and reviewed; each item is deli
 - Relay: per-IP cap on unauthenticated `/v1/helper` + bounded channel allocation; small read limit before pairing; `accounts.json` unique temp + fsync + lock; HTTP IdleTimeout, graceful shutdown, warn on zero accounts; reload accounts without restart; tests for 1008/1003/1013 close paths; X-Forwarded-For behind a proxy; TLS/autocert.
 - Crypto polish: bind PAKE to the channel number (`InitCurveWithIdentities`); derive the confirmation key via HKDF; `fail()` returns raw transport error on local Close; Recv doc; reflection test; stricter ParseCode.
 - Transport: WebSocket adapter accepts text frames; adapter tests; Pipe concurrency tests.
-- build.ps1: `/p ""` dropped by PS 5.1, password on the command line, no signtool check, 12 MB helper size not enforced. Real code-signing certificate.
+- build.ps1: `/p ""` dropped by PS 5.1, password on the command line, no signtool check, 12 MB helper size not enforced. Real code-signing certificate; with it, install must copy helper.exe from a handle opened at process start with deny-write sharing and check the signature there (final review M5, M3a follow-ups).
 - `--token` on argv → env var or prompt.
 
 ## Classifier (fail-safe leftovers, any milestone)
