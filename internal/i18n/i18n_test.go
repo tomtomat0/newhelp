@@ -100,6 +100,7 @@ func TestBriefStrings(t *testing.T) {
 			"RemoteHelp wurde entfernt. Das Aktivitätsprotokoll bleibt in %s."},
 		"install_failed":    {"RemoteHelp could not be installed: %v", "RemoteHelp konnte nicht installiert werden: %v"},
 		"turn_off_shortcut": {"RemoteHelp – Turn off access", "RemoteHelp – Zugriff beenden"},
+		"act_permanent_off": {"Permanent access turned off", "Dauerhafter Zugang ausgeschaltet"},
 	}
 	for k, w := range want {
 		if got := T("en", k); got != w[0] {

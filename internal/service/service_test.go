@@ -1,0 +1,279 @@
+package service_test
+
+import (
+	"errors"
+	"slices"
+	"testing"
+	"time"
+
+	"github.com/tomtomat0/newhelp/internal/device"
+	"github.com/tomtomat0/newhelp/internal/link"
+	"github.com/tomtomat0/newhelp/internal/proto"
+	"github.com/tomtomat0/newhelp/internal/relay"
+	"github.com/tomtomat0/newhelp/internal/service"
+	"github.com/tomtomat0/newhelp/internal/service/servicetest"
+)
+
+// before checks that each event in order happened, in that order.
+func before(t *testing.T, events []string, order ...string) {
+	t.Helper()
+	last := -1
+	for _, e := range order {
+		i := slices.Index(events, e)
+		if i < 0 {
+			t.Fatalf("event %q missing from %q", e, events)
+		}
+		if i < last {
+			t.Fatalf("event %q out of order in %q", e, events)
+		}
+		last = i
+	}
+}
+
+func TestTurnOffFromPart(t *testing.T) {
+	r := newRig(t)
+	r.sess.Logon(1, alice, true)
+	r.start()
+	tray := r.part(1, link.KindPart, nil)
+	off := r.part(1, link.KindTurnOff, nil)
+	logCall := r.store.OnCall
+	r.store.OnCall = func(c string) {
+		logCall(c)
+		if c == "Delete" {
+			time.Sleep(50 * time.Millisecond) // an early ack would be seen
+		}
+	}
+
+	env, err := off.request(link.TTurnOff, nil)
+	if err != nil || env.Type != link.TAck {
+		t.Fatalf("turn_off: %+v, %v", env, err)
+	}
+	if _, ok := r.store.State(); ok {
+		t.Fatal("turn_off acked before device.json was deleted")
+	}
+	if err := r.waitRun(); err != nil {
+		t.Fatalf("Run = %v, want nil after turn-off", err)
+	}
+	tray.expect(link.TOff)
+	before(t, r.Events(), "Delete", "Forget", "Log Permanent access turned off", "Remove")
+	if r.Removed() != 1 || r.relay.Forgets() != 1 {
+		t.Fatalf("removed %d, forgets %d", r.Removed(), r.relay.Forgets())
+	}
+	if r.relay.Online() {
+		t.Fatal("device connection still open")
+	}
+	for _, p := range r.launch.Procs() {
+		if !p.Exited() {
+			t.Fatalf("session part in %d still running", p.Session)
+		}
+	}
+}
+
+func TestTurnOffFromEndSession(t *testing.T) {
+	r := newRig(t)
+	r.sess.Logon(1, alice, true)
+	r.start()
+	p := r.part(1, link.KindPart, nil)
+	s, _ := r.session(proto.ModeSupervised)
+	if env, err := p.request(link.TEndSession, link.EndSession{TurnOff: true}); err != nil || env.Type != link.TAck {
+		t.Fatalf("end_session: %+v, %v", env, err)
+	}
+	if reason := s.waitEnd(); reason != proto.ReasonEndedAtPC {
+		t.Fatalf("reason %q", reason)
+	}
+	if err := r.waitRun(); err != nil {
+		t.Fatal(err)
+	}
+	if _, ok := r.store.State(); ok || r.Removed() != 1 {
+		t.Fatal("not turned off")
+	}
+}
+
+func TestTurnOffDuringSession(t *testing.T) {
+	r := newRig(t)
+	r.start()
+	s, _ := r.session(proto.ModeAuto)
+	done := make(chan error, 1)
+	go func() { done <- r.svc.TurnOff(r.ctx) }()
+	if reason := s.waitEnd(); reason != proto.ReasonTurnedOff {
+		t.Fatalf("end reason %q, want %q", reason, proto.ReasonTurnedOff)
+	}
+	if err := <-done; err != nil {
+		t.Fatal(err)
+	}
+	if err := r.waitRun(); err != nil {
+		t.Fatal(err)
+	}
+	before(t, r.Events(), "Delete", "Forget", "Remove")
+	// Nothing can reconnect.
+	if _, ok := r.store.State(); ok {
+		t.Fatal("state still there")
+	}
+}
+
+func TestTurnOffRelayDown(t *testing.T) {
+	r := newRig(t)
+	down := errors.New("connection refused")
+	r.relay.FailConnect(down, down, down, down, down, down, down, down, down, down)
+	r.relay.FailForget(down)
+	r.startOffline()
+	if !r.clk.WaitPending(time.Second, 1, waitLong) {
+		t.Fatal("device loop is not waiting to reconnect")
+	}
+	if err := r.svc.TurnOff(r.ctx); err != nil {
+		t.Fatal(err)
+	}
+	if err := r.waitRun(); err != nil {
+		t.Fatal(err)
+	}
+	if _, ok := r.store.State(); ok || r.Removed() != 1 {
+		t.Fatal("not turned off")
+	}
+	before(t, r.Events(), "Delete", "Forget", "Log Permanent access turned off", "Remove")
+}
+
+func TestTurnOffDeleteFails(t *testing.T) {
+	r := newRig(t)
+	r.start()
+	r.store.FailDelete(errors.New("disk"))
+	off := r.part(1, link.KindTurnOff, nil)
+	if _, err := off.request(link.TTurnOff, nil); err == nil {
+		t.Fatal("turn_off acked although device.json is still there")
+	}
+	if r.Removed() != 0 || r.relay.Forgets() != 0 {
+		t.Fatal("went on after a failed delete")
+	}
+	// Still on: sessions work.
+	s, _ := r.session(proto.ModeSupervised)
+	s.end()
+}
+
+func TestTurnOffHelloOnly(t *testing.T) {
+	r := newRig(t)
+	r.start()
+	off := r.part(1, link.KindTurnOff, nil)
+	if _, err := off.request(link.TScreenToggle, link.ScreenToggle{On: true}); err == nil {
+		t.Fatal("turn_off connection could send screen_toggle")
+	}
+	<-off.done
+	// A connection must start with part_hello.
+	raw := r.rawPart(1, nil)
+	if _, err := raw.request(link.TTurnOff, nil); err == nil {
+		t.Fatal("turn_off without part_hello was accepted")
+	}
+	<-raw.done
+	if _, ok := r.store.State(); !ok {
+		t.Fatal("turned off")
+	}
+}
+
+func TestDeviceLoopBackoff(t *testing.T) {
+	r := newRig(t)
+	e := errors.New("no route")
+	r.relay.FailConnect(e, e, e, e, e, e, e, e, relay.ErrUnknownDevice, relay.ErrUnknownDevice)
+	r.startOffline()
+	waits := func(want time.Duration) {
+		t.Helper()
+		select {
+		case d := <-r.clk.Waits():
+			if d != want {
+				t.Fatalf("waited %v, want %v", d, want)
+			}
+		case <-time.After(waitLong):
+			t.Fatalf("no wait (want %v)", want)
+		}
+	}
+	next := func(want time.Duration) {
+		t.Helper()
+		waits(want)
+		r.clk.Advance(want)
+	}
+	for _, d := range []time.Duration{1, 2, 4, 8, 16, 32, 60, 60} {
+		next(d * time.Second)
+	}
+	next(10 * time.Minute)
+	next(10 * time.Minute)
+	r.eventually("online", r.relay.Online)
+
+	// Up for a minute: the backoff starts again at 1 s.
+	r.clk.Advance(time.Minute)
+	r.relay.Drop(errors.New("gone"))
+	next(time.Second)
+	r.eventually("online", r.relay.Online)
+	// The relay forgets the device: 10 minutes.
+	r.relay.Drop(relay.ErrUnknownDevice)
+	next(10 * time.Minute)
+	r.eventually("online", r.relay.Online)
+	// device.json can't be read: a minute, and no self-removal.
+	r.store.FailLoad(errors.New("sharing violation"))
+	r.clk.Advance(time.Minute)
+	r.relay.Drop(errors.New("gone"))
+	next(time.Second)
+	next(time.Minute)
+	waits(time.Minute)
+	r.store.FailLoad(nil)
+	r.clk.Advance(time.Minute)
+	r.eventually("online", r.relay.Online)
+	if r.Removed() != 0 {
+		t.Fatal("removed itself")
+	}
+}
+
+func TestNoStateStops(t *testing.T) {
+	t.Run("at start", func(t *testing.T) {
+		r := newRig(t)
+		r.store.Delete()
+		r.sess.Logon(1, alice, true)
+		r.startOffline()
+		if err := r.waitRun(); !errors.Is(err, service.ErrNotPaired) {
+			t.Fatalf("Run = %v, want ErrNotPaired", err)
+		}
+		if r.relay.Connects() != 0 || len(r.launch.Procs()) != 0 {
+			t.Fatal("started anyway")
+		}
+	})
+	t.Run("no pairing", func(t *testing.T) {
+		r := newRig(t)
+		st, _ := r.store.State()
+		st.Pairing = nil
+		r.store.Save(st)
+		r.startOffline()
+		if err := r.waitRun(); !errors.Is(err, service.ErrNotPaired) {
+			t.Fatalf("Run = %v, want ErrNotPaired", err)
+		}
+	})
+	t.Run("deleted later", func(t *testing.T) {
+		r := newRig(t)
+		r.start()
+		r.store.Delete()
+		r.relay.Drop(errors.New("gone"))
+		if !r.clk.WaitPending(time.Second, 1, waitLong) {
+			t.Fatal("no reconnect wait")
+		}
+		r.clk.Advance(time.Second)
+		if err := r.waitRun(); !errors.Is(err, service.ErrNotPaired) {
+			t.Fatalf("Run = %v, want ErrNotPaired", err)
+		}
+		if r.Removed() != 0 {
+			t.Fatal("Run removed the service itself (the shell does that)")
+		}
+	})
+	t.Run("store error at start", func(t *testing.T) {
+		r := newRig(t)
+		r.store.FailLoad(errors.New("disk"))
+		r.startOffline()
+		if !r.clk.WaitPending(time.Minute, 1, waitLong) {
+			t.Fatal("no retry in a minute")
+		}
+		r.store.FailLoad(nil)
+		r.clk.Advance(time.Minute)
+		r.eventually("online", r.relay.Online)
+	})
+}
+
+var _ device.Store = (*servicetest.Store)(nil)
+var _ device.JSONStore = (*servicetest.Store)(nil)
+var _ device.Lock = (*servicetest.Lock)(nil)
+var _ service.Sessions = (*servicetest.Sessions)(nil)
+var _ service.Launcher = (*servicetest.Launcher)(nil)
+var _ service.Relay = (*servicetest.Relay)(nil)
