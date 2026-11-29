@@ -257,6 +257,9 @@ type Window struct {
 	dpi    uint32
 	font   uintptr // the message font at dpi, for controls without their own
 
+	pal     Palette // the current palette (guarded by mu)
+	bgBrush uintptr // a brush in pal.Background (guarded by mu)
+
 	controls []*Control
 	byID     map[uint16]*Control
 	nextID   uint16
@@ -401,6 +404,7 @@ func NewWindow(o Options) (*Window, error) {
 	windowsMu.Unlock()
 
 	w.dpi = dpiForWindow(hwnd)
+	w.loadTheme()
 	w.font = createFont(messageFont(w.dpi))
 	w.resize()
 	w.taskbarFilterErr = allowTaskbarCreated(hwnd)
@@ -791,6 +795,10 @@ func (w *Window) cleanup() {
 		procDeleteObject.Call(w.font)
 		w.font = 0
 	}
+	if w.bgBrush != 0 {
+		procDeleteObject.Call(w.bgBrush)
+		w.bgBrush = 0
+	}
 	windowsMu.Lock()
 	delete(windowsByHwnd, w.hwnd)
 	windowsMu.Unlock()
@@ -836,6 +844,13 @@ func wndProc(hwnd, m, wp, lp uintptr) uintptr {
 		if r, ok := w.ctlColor(wp, lp); ok {
 			return r
 		}
+	case wmEraseBkgnd:
+		w.eraseBackground(wp)
+		return 1
+	case wmSettingChange:
+		w.settingChange(wp, lp)
+	case wmSysColorChg, wmThemeChanged:
+		w.themeChanged()
 	case wmClose:
 		w.close()
 		return 0
@@ -870,22 +885,31 @@ func wndProc(hwnd, m, wp, lp uintptr) uintptr {
 }
 
 // ctlColor answers WM_CTLCOLORSTATIC: labels, check boxes and read-only
-// text boxes get the control's own colours if it has them, else the window
-// background, so they don't show grey boxes on it.
+// text boxes get the control's own colours if it has them (SetColors), else
+// the palette's text (or muted text) on its background, so they don't show
+// grey boxes on the window.
 func (w *Window) ctlColor(hdc, child uintptr) (uintptr, bool) {
+	w.mu.Lock()
+	p, bg := w.pal, w.bgBrush
+	w.mu.Unlock()
+	fg := p.Text
 	for _, c := range w.controls {
-		if c.hwnd == child && c.brush != 0 {
+		if c.hwnd != child {
+			continue
+		}
+		if c.brush != 0 {
 			procSetTextColor.Call(hdc, uintptr(c.fg))
 			procSetBkColor.Call(hdc, uintptr(c.bg))
 			return c.brush, true
 		}
+		if c.muted {
+			fg = p.Muted
+		}
+		break
 	}
-	fg, _, _ := procGetSysColor.Call(colorWindowText)
-	bg, _, _ := procGetSysColor.Call(colorWindow)
-	procSetTextColor.Call(hdc, fg)
-	procSetBkColor.Call(hdc, bg)
-	brush, _, _ := procGetSysColorBrush.Call(colorWindow)
-	return brush, true
+	procSetTextColor.Call(hdc, uintptr(fg))
+	procSetBkColor.Call(hdc, uintptr(p.Background))
+	return bg, true
 }
 
 // MessageBox shows a modal message box over owner (nil for none) and

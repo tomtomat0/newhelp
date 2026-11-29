@@ -80,6 +80,10 @@ type Control struct {
 	points int     // own font size in points; 0 uses the window's font
 	bold   bool    // own font is bold
 	font   uintptr // own font, or 0
+	shared bool    // font belongs to the style cache; never deleted
+	style  TextStyle
+	styled bool // the font comes from SetStyle
+	muted  bool // text is drawn in the palette's muted colour
 
 	fg, bg uint32  // own colours, if brush != 0
 	brush  uintptr // background brush for own colours
@@ -376,7 +380,7 @@ func (c *Control) textWidth(s string) int {
 // SetFont gives the control its own font: the message font's face at
 // points, bold or not.
 func (c *Control) SetFont(points int, bold bool) {
-	c.face, c.points, c.bold = "", points, bold
+	c.face, c.points, c.bold, c.styled = "", points, bold, false
 	c.applyFont()
 }
 
@@ -384,7 +388,7 @@ func (c *Control) SetFont(points int, bold bool) {
 // "Consolas") at points (more than 0), bold or not. If Windows has no such
 // face, it picks a similar one.
 func (c *Control) SetFontFace(face string, points int, bold bool) {
-	c.face, c.points, c.bold = face, max(points, 1), bold
+	c.face, c.points, c.bold, c.styled = face, max(points, 1), bold, false
 	c.applyFont()
 }
 
@@ -398,8 +402,13 @@ func (c *Control) currentFont() uintptr {
 // applyFont sets the control's font for the window's current DPI.
 func (c *Control) applyFont() {
 	old := c.font
-	c.font = 0
-	if c.points > 0 {
+	if c.shared {
+		old = 0
+	}
+	c.font, c.shared = 0, false
+	if c.styled {
+		c.font, c.shared = styleFont(c.style, c.w.dpi), true
+	} else if c.points > 0 {
 		lf := messageFont(c.w.dpi)
 		lf.Height = -int32((c.points*int(c.w.dpi) + 36) / 72)
 		lf.Weight = 400
@@ -424,6 +433,20 @@ func (c *Control) applyFont() {
 			c.widen(l)
 		}
 	}
+}
+
+// SetStyle gives the control the font of s from the type scale, at the
+// window's DPI.
+func (c *Control) SetStyle(s TextStyle) {
+	c.style, c.styled = s, true
+	c.applyFont()
+}
+
+// SetMuted draws a label's text in the palette's muted colour (on) or the
+// normal text colour (off). SetColors takes precedence.
+func (c *Control) SetMuted(on bool) {
+	c.muted = on
+	procInvalidateRect.Call(c.hwnd, 0, 1)
 }
 
 // SetColors gives a label (or check box, or read-only text box) its own
@@ -504,7 +527,7 @@ func (c *Control) rectPx() (x, y, cx, cy int) {
 
 // free releases the control's font and brush once its window is gone.
 func (c *Control) free() {
-	if c.font != 0 {
+	if c.font != 0 && !c.shared {
 		procDeleteObject.Call(c.font)
 		c.font = 0
 	}
