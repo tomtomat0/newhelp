@@ -1,0 +1,135 @@
+<style>
+  .grid{display:flex;gap:26px;flex-wrap:wrap;align-items:flex-start}
+  .cap{font-size:12px;color:#57606a;margin:8px 0 0;max-width:400px}
+  .win{width:400px;border-radius:8px;overflow:hidden;font-family:"Segoe UI Variable Text","Segoe UI",sans-serif;font-size:14px;background:#fff;color:#1f2328;border:1px solid #d0d7de;box-sizing:border-box}
+  .win.wide{width:460px}
+  .tb{height:32px;display:flex;align-items:center;padding:0 12px;font-size:12px;gap:8px;color:#57606a}
+  .ico{width:16px;height:16px;border-radius:4px;background:#1a73e8}
+  .body{padding:24px 28px 22px}
+  .h1{font-family:"Segoe UI Variable Display","Segoe UI",sans-serif;font-size:22px;font-weight:600;margin:0 0 6px}
+  .h2{font-size:16px;font-weight:600;margin:0 0 6px}
+  .sub{margin:0 0 18px;line-height:1.45;color:#57606a}
+  p{line-height:1.45;margin:0 0 10px}
+  .muted{color:#57606a}
+  .choice{border:1px solid #d0d7de;border-radius:8px;padding:14px 16px;margin-bottom:10px;display:flex;gap:14px;align-items:center}
+  .choice.primary{border-color:#1a73e8;background:#f3f8fe}
+  .choice b{display:block;font-weight:600;margin-bottom:2px}
+  .choice span{font-size:13px;color:#57606a}
+  .glyph{width:32px;height:32px;border-radius:8px;background:#e8f0fe;flex:none;display:flex;align-items:center;justify-content:center;color:#1a73e8;font-weight:700}
+  .code{font-family:"Segoe UI Variable Display","Segoe UI",sans-serif;font-size:40px;font-weight:600;letter-spacing:4px;text-align:center;border-radius:8px;padding:18px 0;margin:6px 0 14px;background:#f6f8fa;border:1px solid #d0d7de}
+  .btns{display:flex;gap:10px;justify-content:flex-end;margin-top:18px}
+  .btns.left{justify-content:flex-start}
+  .btn{border-radius:6px;padding:7px 16px;font-weight:600;font-size:14px;border:1px solid #d0d7de;background:#f6f8fa;color:#1f2328}
+  .btn.primary{background:#1a73e8;border-color:#1a73e8;color:#fff}
+  .btn.danger{color:#cf222e;background:#fff}
+  .btn.off{color:#8c959f;background:#f6f8fa;border-color:#e1e4e8}
+  .shield{display:inline-block;width:10px;height:12px;background:linear-gradient(90deg,#fbbc04 50%,#1a73e8 50%);border-radius:2px 2px 6px 6px;margin-right:6px;vertical-align:-1px}
+  .foot{display:flex;justify-content:space-between;align-items:center;margin-top:16px;font-size:12px;color:#57606a}
+  .dot{display:inline-block;width:8px;height:8px;border-radius:50%;margin-right:6px;background:#1a7f37}
+  .pill{display:inline-flex;align-items:center;border-radius:999px;padding:4px 10px;font-size:12px;font-weight:600;background:#dafbe1;color:#116329}
+  .steps div{display:flex;gap:10px;align-items:center;padding:6px 0;font-size:14px}
+  .ok{width:18px;height:18px;border-radius:50%;background:#1a7f37;color:#fff;font-size:11px;display:flex;align-items:center;justify-content:center}
+  .run{width:14px;height:14px;border-radius:50%;border:2px solid #1a73e8;border-right-color:transparent}
+  .todo{width:14px;height:14px;border-radius:50%;border:2px solid #d0d7de}
+  .list{border:1px solid #d0d7de;border-radius:8px;max-height:150px;overflow:hidden}
+  .list div{display:flex;gap:10px;padding:7px 12px;border-bottom:1px solid #eaeef2;font-size:13px}
+  .list div:last-child{border-bottom:0}
+  .list .t{color:#57606a;font-variant-numeric:tabular-nums}
+  .card{border:1px solid #d0d7de;border-radius:8px;padding:14px 16px;margin:12px 0;background:#fff}
+  .card.ask{border-color:#1a73e8;background:#f3f8fe}
+  .toggle{display:flex;align-items:center;justify-content:space-between;padding:10px 0;border-top:1px solid #eaeef2;margin-top:12px}
+  .sw{width:36px;height:20px;border-radius:10px;background:#d0d7de;position:relative}
+  .sw:after{content:"";position:absolute;width:14px;height:14px;border-radius:50%;background:#fff;top:3px;left:3px}
+  .chk{display:flex;gap:8px;align-items:center;margin:10px 0}
+  .box{width:16px;height:16px;border:1px solid #8c959f;border-radius:4px;background:#fff}
+  .banner{width:860px;height:44px;display:flex;align-items:center;justify-content:space-between;padding:0 8px 0 16px;background:#fff;border:1px solid #d0d7de;border-radius:0 0 8px 8px;font-family:"Segoe UI",sans-serif;font-size:14px;box-sizing:border-box}
+  .banner .r{display:flex;gap:14px;align-items:center}
+  .mono{font-family:Consolas,monospace;font-size:12px;background:#f6f8fa;border:1px solid #d0d7de;border-radius:6px;padding:10px;height:90px;overflow:hidden;white-space:pre;color:#1f2328}
+</style>
+
+<h2>Direction A · Light — every screen</h2>
+<p class="subtitle">Picked: Light, following the Windows light/dark app setting (dark variant uses the same layout). Consent questions use two equal buttons (no default, no colour nudge); "Allow" stays greyed for 2 s.</p>
+
+<div class="grid">
+
+<div><div class="win"><div class="tb"><div class="ico"></div>RemoteHelp</div><div class="body">
+ <p class="h1">Hilfe von Tom</p><p class="sub">Was möchten Sie tun?</p>
+ <div class="choice primary"><div class="glyph">?</div><div><b>Jetzt Hilfe bekommen</b><span>Tom verbindet sich einmalig mit diesem PC.</span></div></div>
+ <div class="choice"><div class="glyph">↓</div><div><b>Auf diesem PC installieren</b><span>Für dauerhafte Betreuung durch Tom.</span></div></div>
+ <div class="foot"><span>Version 1.0.0</span><span></span></div>
+</div></div><p class="cap">1 · Start screen. Shown before any UAC prompt; each choice asks for admin rights only when clicked. Already installed: the install choice is hidden.</p></div>
+
+<div><div class="win"><div class="tb"><div class="ico"></div>RemoteHelp installieren</div><div class="body">
+ <p class="h1">RemoteHelp installieren</p>
+ <p class="muted">RemoteHelp wird in „Programme“ installiert und im Startmenü eingetragen. Tom kann sich erst verbinden, wenn Sie es erlauben.</p>
+ <p class="muted" style="font-size:12px">Ort: C:\Program Files\RemoteHelp</p>
+ <div class="btns"><span class="btn">Abbrechen</span><span class="btn primary"><span class="shield"></span>Installieren</span></div>
+</div></div><p class="cap">2a · Install: one confirm page. The shield shows the button will ask for admin rights.</p></div>
+
+<div><div class="win"><div class="tb"><div class="ico"></div>RemoteHelp installieren</div><div class="body">
+ <p class="h1">Wird installiert …</p>
+ <div class="steps">
+  <div><span class="ok">✓</span>Programm kopieren</div>
+  <div><span class="ok">✓</span>Startmenü-Eintrag</div>
+  <div><span class="run"></span>In „Apps &amp; Features“ eintragen</div>
+ </div>
+ <div class="btns"><span class="btn off">Abbrechen</span></div>
+</div></div><p class="cap">2b · Progress: the real install steps, ticked as each finishes. No fake progress bar.</p></div>
+
+<div><div class="win"><div class="tb"><div class="ico"></div>RemoteHelp installieren</div><div class="body">
+ <p class="h1">RemoteHelp ist installiert</p>
+ <p class="muted">Sie finden RemoteHelp im Startmenü.</p>
+ <div class="btns"><span class="btn">Schließen</span><span class="btn primary">RemoteHelp öffnen</span></div>
+</div></div><p class="cap">2c · Done. Errors use the same page with a red heading and "Try again".</p></div>
+
+<div><div class="win"><div class="tb"><div class="ico"></div>RemoteHelp</div><div class="body">
+ <p class="h1">Ihr Code</p><p class="sub">Lesen Sie Tom diesen Code vor.</p>
+ <div class="code">4821 0937</div>
+ <div class="foot"><span><span class="dot"></span>Bereit – wartet auf Tom</span><span class="btn">Schließen</span></div>
+</div></div><p class="cap">3 · Code screen.</p></div>
+
+<div><div class="win"><div class="tb"><div class="ico"></div>RemoteHelp</div><div class="body">
+ <span class="pill">● Verbunden: Tom</span> <span class="muted" style="font-size:12px;margin-left:6px">Änderungen nur mit Freigabe</span>
+ <div class="card ask"><p class="h2">Tom möchte Ihren Bildschirm sehen</p><p class="muted">„Ich möchte die Fehlermeldung sehen.“</p>
+  <div class="btns left"><span class="btn off">Erlauben</span><span class="btn">Ablehnen</span></div></div>
+ <p class="h2" style="font-size:13px;margin-top:4px">Aktivität</p>
+ <div class="list"><div><span class="t">02:44</span>Geprüft: Druckerwarteschlange prüfen</div><div><span class="t">02:44</span>Datei gelesen: Logdatei des Druckers lesen</div><div><span class="t">02:45</span>Bitte um Bildschirmansicht</div></div>
+ <div class="chk"><span class="box"></span>Bildschirmansicht erlauben</div>
+ <div class="btns" style="margin-top:8px"><span class="btn danger">Sitzung beenden</span></div>
+</div></div><p class="cap">4 · Connected, with a question. Allow is shown during its 2 s greyed state. The question card sits above the activity.</p></div>
+
+<div><div class="win"><div class="tb"><div class="ico"></div>RemoteHelp</div><div class="body">
+ <span class="pill">● Verbunden: Tom</span>
+ <div class="card ask"><p class="h2">Darf Tom sich später mit diesem PC verbinden, auch wenn Sie nicht da sind?</p>
+  <p class="muted" style="font-size:13px">Hinweis von Tom: damit ich die Sicherungen weiter betreuen kann</p>
+  <p style="font-size:13px">Tom kann dann Probleme auf diesem PC ohne Sie beheben … Sie können es jederzeit ausschalten.</p>
+  <p style="font-size:13px">Die Bildschirmansicht regelt nur Bildschirmfotos: Mit Administratorrechten kann Tom auf diesem PC alles tun …</p>
+  <div class="chk"><span class="box"></span>Bildschirmansicht auch erlauben, wenn ich nicht da bin</div>
+  <div class="btns left"><span class="btn">Erlauben</span><span class="btn">Ablehnen</span></div></div>
+</div></div><p class="cap">5 · Permanent-access question: same card, existing wording unchanged.</p></div>
+
+<div><div class="win"><div class="tb"><div class="ico"></div>RemoteHelp</div><div class="body">
+ <p class="h1" style="font-size:18px">Während Sie nicht da waren</p>
+ <p class="muted">Heute, 14:02–14:20 · Tom</p>
+ <div class="list"><div><span class="t">14:03</span>Geprüft: Datenträger prüfen</div><div><span class="t">14:11</span>Geändert: Windows-Update neu gestartet</div></div>
+ <div class="btns"><span class="btn primary">OK</span></div>
+</div></div><p class="cap">6 · Summary of missed sessions.</p></div>
+
+<div><div class="win"><div class="tb"><div class="ico"></div>RemoteHelp</div><div class="body">
+ <p class="h2">Sitzung beenden?</p>
+ <p class="muted">Tom wird getrennt. Sie können auch den dauerhaften Zugang ausschalten.</p>
+ <div class="btns"><span class="btn">Abbrechen</span><span class="btn danger">Zugang ausschalten</span><span class="btn primary">Nur Sitzung beenden</span></div>
+</div></div><p class="cap">7 · One dialog style replaces every Windows message box.</p></div>
+
+<div><div class="win wide"><div class="tb"><div class="ico"></div>RemoteHelp – Freigabe</div><div class="body">
+ <p class="h2">Claude möchte eine Änderung ausführen</p>
+ <p class="muted" style="font-size:13px">Druckerdienst neu starten</p>
+ <div class="mono">Restart-Service Spooler
+Get-Service Spooler</div>
+ <div class="btns"><span class="btn">Ablehnen</span><span class="btn off">Ausführen</span></div>
+</div></div><p class="cap">8 · Supporter's approval window, same style.</p></div>
+
+</div>
+
+<h3 style="margin-top:30px">Session banner (top of screen during a permanent session)</h3>
+<div class="banner"><span><span class="dot"></span><b>Tom ist verbunden</b> <span class="muted">· Änderungen nur mit Freigabe</span></span><span class="r"><span class="chk" style="margin:0"><span class="box"></span>Bildschirmansicht erlauben</span><span class="btn danger">Sitzung beenden</span></span></div>

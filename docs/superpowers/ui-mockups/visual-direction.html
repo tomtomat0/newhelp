@@ -1,0 +1,113 @@
+<style>
+  .row{display:flex;gap:28px;flex-wrap:wrap;align-items:flex-start}
+  .dir{margin-bottom:36px}
+  .win{width:400px;border-radius:8px;overflow:hidden;font-family:"Segoe UI Variable Text","Segoe UI",sans-serif;font-size:14px;box-sizing:border-box}
+  .tb{height:32px;display:flex;align-items:center;padding:0 12px;font-size:12px;gap:8px}
+  .ico{width:16px;height:16px;border-radius:4px}
+  .body{padding:28px 28px 24px}
+  .h1{font-family:"Segoe UI Variable Display","Segoe UI",sans-serif;font-size:22px;font-weight:600;margin:0 0 6px}
+  .sub{margin:0 0 22px;line-height:1.45}
+  .choice{border-radius:8px;padding:14px 16px;margin-bottom:10px;display:flex;gap:14px;align-items:center}
+  .choice b{display:block;font-weight:600;margin-bottom:2px}
+  .choice span{font-size:13px}
+  .glyph{width:32px;height:32px;border-radius:8px;flex:none}
+  .code{font-family:"Segoe UI Variable Display","Segoe UI",sans-serif;font-size:40px;font-weight:600;letter-spacing:4px;text-align:center;border-radius:8px;padding:18px 0;margin:6px 0 14px}
+  .btn{display:inline-block;border-radius:6px;padding:8px 18px;font-weight:600;font-size:14px}
+  .foot{display:flex;justify-content:space-between;align-items:center;margin-top:18px;font-size:12px}
+  .dot{display:inline-block;width:8px;height:8px;border-radius:50%;margin-right:6px}
+  /* A light */
+  .A .win{background:#fff;color:#1f2328;border:1px solid #d0d7de}
+  .A .tb{background:#fff;color:#57606a}
+  .A .ico{background:#1a73e8}
+  .A .sub{color:#57606a}
+  .A .choice{border:1px solid #d0d7de}
+  .A .choice.primary{border-color:#1a73e8;background:#f3f8fe}
+  .A .choice span{color:#57606a}
+  .A .glyph{background:#e8f0fe}
+  .A .code{background:#f6f8fa;border:1px solid #d0d7de;color:#1f2328}
+  .A .btn{border:1px solid #d0d7de;color:#1f2328;background:#fff}
+  .A .foot{color:#57606a}
+  .A .dot{background:#1a7f37}
+  /* B warm */
+  .B .win{background:#faf8f4;color:#2b2925;border:1px solid #e3ddd2}
+  .B .tb{background:#faf8f4;color:#6f6a60}
+  .B .ico{background:#c0603a}
+  .B .sub{color:#6f6a60}
+  .B .choice{border:1px solid #e3ddd2;background:#fff}
+  .B .choice.primary{border-color:#c0603a}
+  .B .choice span{color:#6f6a60}
+  .B .glyph{background:#f6e6dd}
+  .B .code{background:#fff;border:1px solid #e3ddd2}
+  .B .btn{border:1px solid #e3ddd2;background:#fff}
+  .B .foot{color:#6f6a60}
+  .B .dot{background:#3f8f4f}
+  /* C dark */
+  .C .win{background:#2b2d31;color:#f2f3f5;border:1px solid #1e1f22}
+  .C .tb{background:#1e1f22;color:#b5bac1}
+  .C .ico{background:#5865f2}
+  .C .sub{color:#b5bac1}
+  .C .choice{background:#313338;border:1px solid #3f4147}
+  .C .choice.primary{border-color:#5865f2}
+  .C .choice span{color:#b5bac1}
+  .C .glyph{background:#3c45a5}
+  .C .code{background:#1e1f22;border:1px solid #3f4147}
+  .C .btn{background:#4e5058;color:#fff}
+  .C .foot{color:#b5bac1}
+  .C .dot{background:#23a55a}
+</style>
+
+<h2>Which visual direction should RemoteHelp take?</h2>
+<p class="subtitle">Each direction shows the new start screen (one file: get help or install) and the code screen. Everything here can be painted natively by Windows: flat fills, 1px borders, rounded corners, Segoe UI. I'll pick one and continue.</p>
+
+<div class="cards">
+<div class="card dir A" data-choice="light" onclick="toggleSelect(this)">
+ <div class="card-image"><div class="row">
+  <div class="win"><div class="tb"><div class="ico"></div>RemoteHelp</div><div class="body">
+   <p class="h1">Hilfe von Tom</p><p class="sub">Was möchten Sie tun?</p>
+   <div class="choice primary"><div class="glyph"></div><div><b>Jetzt Hilfe bekommen</b><span>Tom verbindet sich einmalig mit diesem PC.</span></div></div>
+   <div class="choice"><div class="glyph"></div><div><b>Auf diesem PC installieren</b><span>Für dauerhafte Betreuung durch Tom.</span></div></div>
+   <div class="foot"><span>Version 1.0</span><span>Schließen</span></div>
+  </div></div>
+  <div class="win"><div class="tb"><div class="ico"></div>RemoteHelp</div><div class="body">
+   <p class="h1">Ihr Code</p><p class="sub">Lesen Sie Tom diesen Code vor.</p>
+   <div class="code">4821 0937</div>
+   <div class="foot"><span><span class="dot"></span>Bereit – wartet auf Tom</span><span class="btn">Schließen</span></div>
+  </div></div>
+ </div></div>
+ <div class="card-body"><h3>A · Light</h3><p>White, thin grey borders, one blue accent. Closest to Google and GitHub. Calm and trustworthy for older clients.</p></div>
+</div>
+
+<div class="card dir B" data-choice="warm" onclick="toggleSelect(this)">
+ <div class="card-image"><div class="row">
+  <div class="win"><div class="tb"><div class="ico"></div>RemoteHelp</div><div class="body">
+   <p class="h1">Hilfe von Tom</p><p class="sub">Was möchten Sie tun?</p>
+   <div class="choice primary"><div class="glyph"></div><div><b>Jetzt Hilfe bekommen</b><span>Tom verbindet sich einmalig mit diesem PC.</span></div></div>
+   <div class="choice"><div class="glyph"></div><div><b>Auf diesem PC installieren</b><span>Für dauerhafte Betreuung durch Tom.</span></div></div>
+   <div class="foot"><span>Version 1.0</span><span>Schließen</span></div>
+  </div></div>
+  <div class="win"><div class="tb"><div class="ico"></div>RemoteHelp</div><div class="body">
+   <p class="h1">Ihr Code</p><p class="sub">Lesen Sie Tom diesen Code vor.</p>
+   <div class="code">4821 0937</div>
+   <div class="foot"><span><span class="dot"></span>Bereit – wartet auf Tom</span><span class="btn">Schließen</span></div>
+  </div></div>
+ </div></div>
+ <div class="card-body"><h3>B · Warm</h3><p>Paper-white background, warm terracotta accent. Friendly, like Claude. Less "system tool" feel.</p></div>
+</div>
+
+<div class="card dir C" data-choice="dark" onclick="toggleSelect(this)">
+ <div class="card-image"><div class="row">
+  <div class="win"><div class="tb"><div class="ico"></div>RemoteHelp</div><div class="body">
+   <p class="h1">Hilfe von Tom</p><p class="sub">Was möchten Sie tun?</p>
+   <div class="choice primary"><div class="glyph"></div><div><b>Jetzt Hilfe bekommen</b><span>Tom verbindet sich einmalig mit diesem PC.</span></div></div>
+   <div class="choice"><div class="glyph"></div><div><b>Auf diesem PC installieren</b><span>Für dauerhafte Betreuung durch Tom.</span></div></div>
+   <div class="foot"><span>Version 1.0</span><span>Schließen</span></div>
+  </div></div>
+  <div class="win"><div class="tb"><div class="ico"></div>RemoteHelp</div><div class="body">
+   <p class="h1">Ihr Code</p><p class="sub">Lesen Sie Tom diesen Code vor.</p>
+   <div class="code">4821 0937</div>
+   <div class="foot"><span><span class="dot"></span>Bereit – wartet auf Tom</span><span class="btn">Schließen</span></div>
+  </div></div>
+ </div></div>
+ <div class="card-body"><h3>C · Dark</h3><p>Dark surfaces, blurple accent, like Discord. Modern, but harder to read for older clients and clashes with a light Windows.</p></div>
+</div>
+</div>

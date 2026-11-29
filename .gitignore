@@ -3,3 +3,8 @@
 accounts.json
 /local/
 release.key
+
+# superpowers scratch (brainstorm mockups, SDD workspaces)
+.superpowers/
+# generated Windows resources (build.ps1)
+*.syso
