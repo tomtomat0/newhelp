@@ -98,7 +98,7 @@ func TestExePathAndShortcutNames(t *testing.T) {
 func TestInstallFresh(t *testing.T) {
 	sys := installtest.New()
 	sys.Size = 9 << 20
-	if err := install.Install(sys, self, "1.2.3", "en", ""); err != nil {
+	if err := install.Install(sys, self, "1.2.3", "en", "", nil); err != nil {
 		t.Fatal(err)
 	}
 	checkCalls(t, sys, append([]string{
@@ -128,7 +128,7 @@ func TestInstallSameFileNoCopy(t *testing.T) {
 	sys := installtest.New()
 	sys.Same = true
 	sys.SetState(install.ServiceRunning)
-	if err := install.Install(sys, exe(sys), "1.2.3", "de", ""); err != nil {
+	if err := install.Install(sys, exe(sys), "1.2.3", "de", "", nil); err != nil {
 		t.Fatal(err)
 	}
 	checkCalls(t, sys, append([]string{"SameFile " + exe(sys) + " " + exe(sys)}, installTail(sys)...))
@@ -140,7 +140,7 @@ func TestInstallSameFileNoCopy(t *testing.T) {
 func TestInstallReplacesStopsService(t *testing.T) {
 	sys := installtest.New()
 	sys.SetState(install.ServiceRunning)
-	if err := install.Install(sys, self, "1.2.3", "en", ""); err != nil {
+	if err := install.Install(sys, self, "1.2.3", "en", "", nil); err != nil {
 		t.Fatal(err)
 	}
 	checkCalls(t, sys, append([]string{
@@ -159,7 +159,7 @@ func TestInstallReplacesStopsService(t *testing.T) {
 func TestInstallStoppedServiceStaysStopped(t *testing.T) {
 	sys := installtest.New()
 	sys.SetState(install.ServiceStopped)
-	if err := install.Install(sys, self, "1.2.3", "en", ""); err != nil {
+	if err := install.Install(sys, self, "1.2.3", "en", "", nil); err != nil {
 		t.Fatal(err)
 	}
 	checkCalls(t, sys, append([]string{
@@ -175,7 +175,7 @@ func TestInstallCopyFailsRestartsService(t *testing.T) {
 	sys.SetState(install.ServiceRunning)
 	boom := errors.New("disk full")
 	sys.Fail("CopyFile", boom)
-	if err := install.Install(sys, self, "1.2.3", "en", ""); !errors.Is(err, boom) {
+	if err := install.Install(sys, self, "1.2.3", "en", "", nil); !errors.Is(err, boom) {
 		t.Fatalf("err = %v", err)
 	}
 	checkCalls(t, sys, []string{
@@ -267,13 +267,13 @@ func TestEnablePermanentSaveFails(t *testing.T) {
 func uninstallTail(sys *installtest.System) []string {
 	return []string{
 		"Store.Delete",
+		"Store.Remove summaries.json",
+		"Store.Remove session.lock",
+		"Store.Remove update.json",
 		"RemoveFile " + startMenu(sys, "RemoteHelp.lnk"),
 		"RemoveFile " + startMenu(sys, turnOffDE+".lnk"),
 		"RemoveFile " + startMenu(sys, turnOffEN+".lnk"),
 		"RemoveUninstallEntry",
-		"Store.Remove summaries.json",
-		"Store.Remove session.lock",
-		"Store.Remove update.json",
 	}
 }
 
@@ -291,7 +291,7 @@ func TestUninstallOrder(t *testing.T) {
 		forgot = append(forgot, s)
 		return nil
 	}
-	if err := install.Uninstall(sys, store, forget); err != nil {
+	if err := install.Uninstall(sys, store, forget, nil); err != nil {
 		t.Fatal(err)
 	}
 	checkCalls(t, sys, append([]string{"Service", "StopService", "DeleteService", "Forget"}, uninstallTail(sys)...))
@@ -310,7 +310,7 @@ func TestUninstallNotPaired(t *testing.T) {
 		t.Error("forget called without a state")
 		return nil
 	}
-	if err := install.Uninstall(sys, store, forget); err != nil {
+	if err := install.Uninstall(sys, store, forget, nil); err != nil {
 		t.Fatal(err)
 	}
 	checkCalls(t, sys, append([]string{"Service"}, uninstallTail(sys)...))
@@ -320,7 +320,7 @@ func TestUninstallStoppedService(t *testing.T) {
 	sys := installtest.New()
 	sys.SetState(install.ServiceStopped)
 	store := &memStore{sys: sys}
-	if err := install.Uninstall(sys, store, nil); err != nil {
+	if err := install.Uninstall(sys, store, nil, nil); err != nil {
 		t.Fatal(err)
 	}
 	checkCalls(t, sys, append([]string{"Service", "DeleteService"}, uninstallTail(sys)...))
@@ -334,7 +334,7 @@ func TestUninstallForgetFailsContinues(t *testing.T) {
 		sys.Record("Forget")
 		return errors.New("relay down")
 	}
-	if err := install.Uninstall(sys, store, forget); err != nil {
+	if err := install.Uninstall(sys, store, forget, nil); err != nil {
 		t.Fatalf("forget is best effort, got %v", err)
 	}
 	checkCalls(t, sys, append([]string{"Service", "Forget"}, uninstallTail(sys)...))
@@ -346,7 +346,7 @@ func TestUninstallKeepsGoingAfterErrors(t *testing.T) {
 	boom := errors.New("stop timed out")
 	sys.Fail("StopService", boom)
 	store := &memStore{sys: sys}
-	err := install.Uninstall(sys, store, nil)
+	err := install.Uninstall(sys, store, nil, nil)
 	if !errors.Is(err, boom) {
 		t.Fatalf("err = %v", err)
 	}
@@ -429,12 +429,12 @@ func TestRemovePermanentGoesOn(t *testing.T) {
 func TestInstallKeepsNewerProgram(t *testing.T) {
 	sys := installtest.New()
 	sys.SetState(install.ServiceRunning)
-	if err := install.Install(sys, self, "1.4.0", "en", ""); err != nil {
+	if err := install.Install(sys, self, "1.4.0", "en", "", nil); err != nil {
 		t.Fatal(err)
 	}
 	sys.Reset()
 	// An older one-time helper (installed 1.4.0 came from an update, say).
-	if err := install.Install(sys, self, "1.3.9", "en", ""); err != nil {
+	if err := install.Install(sys, self, "1.3.9", "en", "", nil); err != nil {
 		t.Fatal(err)
 	}
 	checkCalls(t, sys, append([]string{
@@ -455,7 +455,7 @@ func TestInstallReplacesSameOrOlderVersion(t *testing.T) {
 		sys := installtest.New()
 		sys.SetUninstallEntry(install.UninstallEntry{DisplayVersion: installed})
 		sys.Reset()
-		if err := install.Install(sys, self, "1.4.0", "en", ""); err != nil {
+		if err := install.Install(sys, self, "1.4.0", "en", "", nil); err != nil {
 			t.Fatal(err)
 		}
 		if !slices.Contains(sys.Calls(), "CopyFile "+self+" "+exe(sys)) {
@@ -471,7 +471,7 @@ func TestInstallNewerEntryButNoProgram(t *testing.T) {
 	sys := installtest.New()
 	sys.SetUninstallEntry(install.UninstallEntry{DisplayVersion: "9.0.0"})
 	sys.Fail("FileSize", errors.New("not found"))
-	install.Install(sys, self, "1.4.0", "en", "")
+	install.Install(sys, self, "1.4.0", "en", "", nil)
 	if !slices.Contains(sys.Calls(), "CopyFile "+self+" "+exe(sys)) {
 		t.Fatal("a missing program was not put back")
 	}
@@ -479,7 +479,7 @@ func TestInstallNewerEntryButNoProgram(t *testing.T) {
 
 func TestSetDisplayVersion(t *testing.T) {
 	sys := installtest.New()
-	if err := install.Install(sys, self, "1.0.0", "en", ""); err != nil {
+	if err := install.Install(sys, self, "1.0.0", "en", "", nil); err != nil {
 		t.Fatal(err)
 	}
 	if err := install.SetDisplayVersion(sys, "1.1.0"); err != nil {
@@ -507,7 +507,7 @@ func TestInstallShortcutRelay(t *testing.T) {
 	}
 
 	sys := installtest.New()
-	if err := install.Install(sys, self, "1.2.3", "en", "ws://10.0.0.5:8080"); err != nil {
+	if err := install.Install(sys, self, "1.2.3", "en", "ws://10.0.0.5:8080", nil); err != nil {
 		t.Fatal(err)
 	}
 	want := installtest.Shortcut{Target: exe(sys), Args: `--relay "ws://10.0.0.5:8080"`, Desc: "RemoteHelp"}
@@ -515,7 +515,7 @@ func TestInstallShortcutRelay(t *testing.T) {
 		t.Errorf("shortcut = %+v, want %+v", sc, want)
 	}
 	// Installing again with the built-in relay drops the argument.
-	if err := install.Install(sys, self, "1.2.3", "en", ""); err != nil {
+	if err := install.Install(sys, self, "1.2.3", "en", "", nil); err != nil {
 		t.Fatal(err)
 	}
 	if sc := sys.Shortcuts()[startMenu(sys, "RemoteHelp.lnk")]; sc.Args != "" {
@@ -523,10 +523,104 @@ func TestInstallShortcutRelay(t *testing.T) {
 	}
 	// An address that can't be quoted is refused before anything is done.
 	sys = installtest.New()
-	if err := install.Install(sys, self, "1.2.3", "en", `ws://x" --evil "`); err == nil {
+	if err := install.Install(sys, self, "1.2.3", "en", `ws://x" --evil "`, nil); err == nil {
 		t.Fatal("a relay with a quote was accepted")
 	}
 	if len(sys.Shortcuts()) != 0 || sys.Entry() != nil {
 		t.Fatal("installed anyway")
 	}
+}
+
+// stepRecorder collects the steps a progress callback is told about.
+type stepRecorder struct{ got []install.Step }
+
+func (r *stepRecorder) add(s install.Step) { r.got = append(r.got, s) }
+
+func (r *stepRecorder) check(t *testing.T, want ...install.Step) {
+	t.Helper()
+	if !slices.Equal(r.got, want) {
+		t.Errorf("progress = %v, want %v", r.got, want)
+	}
+}
+
+func TestInstallProgressOrder(t *testing.T) {
+	sys := installtest.New()
+	var r stepRecorder
+	if err := install.Install(sys, self, "1.2.3", "en", "", r.add); err != nil {
+		t.Fatal(err)
+	}
+	r.check(t, install.StepCopy, install.StepShortcut, install.StepEntry)
+}
+
+func TestInstallProgressSameFile(t *testing.T) {
+	sys := installtest.New()
+	sys.Same = true
+	var r stepRecorder
+	if err := install.Install(sys, exe(sys), "1.2.3", "en", "", r.add); err != nil {
+		t.Fatal(err)
+	}
+	r.check(t, install.StepCopy, install.StepShortcut, install.StepEntry)
+}
+
+func TestInstallTwiceSafe(t *testing.T) {
+	sys := installtest.New()
+	for i := 0; i < 2; i++ {
+		if err := install.Install(sys, self, "1.2.3", "en", "", nil); err != nil {
+			t.Fatalf("call %d: %v", i+1, err)
+		}
+	}
+	copies := 0
+	for _, c := range sys.Calls() {
+		if strings.HasPrefix(c, "CopyFile ") {
+			copies++
+		}
+	}
+	if copies != 2 { // the fake always reports a different file: one copy per call
+		t.Errorf("copies = %d, want 2", copies)
+	}
+	if n := len(sys.Shortcuts()); n != 1 {
+		t.Errorf("shortcuts = %d, want 1", n)
+	}
+	if e := sys.Entry(); e == nil || e.DisplayVersion != "1.2.3" {
+		t.Errorf("entry = %+v", e)
+	}
+	if _, err := sys.FileSize(exe(sys)); err != nil {
+		t.Errorf("program missing: %v", err)
+	}
+}
+
+func TestInstallFailStopsProgress(t *testing.T) {
+	sys := installtest.New()
+	boom := errors.New("no lnk")
+	sys.Fail("CreateShortcut", boom)
+	var r stepRecorder
+	if err := install.Install(sys, self, "1.2.3", "en", "", r.add); !errors.Is(err, boom) {
+		t.Fatalf("err = %v", err)
+	}
+	r.check(t, install.StepCopy)
+}
+
+func TestUninstallProgressOrder(t *testing.T) {
+	sys := installtest.New()
+	st := testState(t, "de")
+	store := &memStore{sys: sys, st: &st}
+	var r stepRecorder
+	if err := install.Uninstall(sys, store, nil, r.add); err != nil {
+		t.Fatal(err)
+	}
+	r.check(t, install.UStepService, install.UStepAccess, install.UStepShortcuts, install.UStepEntry)
+}
+
+func TestUninstallProgressOnFailure(t *testing.T) {
+	sys := installtest.New()
+	sys.SetState(install.ServiceStopped)
+	boom := errors.New("scm says no")
+	sys.Fail("DeleteService", boom)
+	st := testState(t, "de")
+	store := &memStore{sys: sys, st: &st}
+	var r stepRecorder
+	if err := install.Uninstall(sys, store, nil, r.add); !errors.Is(err, boom) {
+		t.Fatalf("err = %v", err)
+	}
+	r.check(t, install.UStepService, install.UStepAccess, install.UStepShortcuts, install.UStepEntry)
 }

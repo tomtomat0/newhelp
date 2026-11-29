@@ -121,7 +121,7 @@ func Pair(ctx context.Context, d PairDeps, supporter string, r proto.PairRequest
 		ScreenAway:    screenAway,
 		Paired:        now(),
 	}
-	if err := Install(d.Sys, d.Self, d.Version, d.Lang, d.ShortcutRelay); err != nil {
+	if err := Install(d.Sys, d.Self, d.Version, d.Lang, d.ShortcutRelay, nil); err != nil {
 		return proto.PairResult{}, err
 	}
 	if saved, created, err := enablePermanent(d.Sys, d.Store, st); err != nil {

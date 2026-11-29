@@ -62,6 +62,6 @@ func installer(relayURL, lang string) func() error {
 	return func() error {
 		installing.Lock()
 		defer installing.Unlock()
-		return install.Install(sys, self, version.Version, lang, install.ShortcutRelay(relayURL, defaultRelay))
+		return install.Install(sys, self, version.Version, lang, install.ShortcutRelay(relayURL, defaultRelay), nil)
 	}
 }

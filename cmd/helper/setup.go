@@ -86,7 +86,7 @@ func runInstall(args []string) int {
 	}
 	self, err := os.Executable()
 	if err == nil {
-		err = install.Install(install.Windows(), self, version.Version, lang, install.ShortcutRelay(relay, defaultRelay))
+		err = install.Install(install.Windows(), self, version.Version, lang, install.ShortcutRelay(relay, defaultRelay), nil)
 	}
 	if err != nil {
 		winui.MessageBox(nil, title, fmt.Sprintf(i18n.T(lang, "install_failed"), err), winui.MBIconError)
@@ -110,7 +110,7 @@ func runUninstall(args []string) int {
 		return elevate(lang, append([]string{"uninstall"}, args...))
 	}
 	sys := install.Windows()
-	err := install.Uninstall(sys, device.NewFileStore(), forgetDevice)
+	err := install.Uninstall(sys, device.NewFileStore(), forgetDevice, nil)
 	if err == nil {
 		err = startFinish(sys, lang)
 	}

@@ -48,6 +48,24 @@ func turnOffShortcuts(sys System) []string {
 	return []string{TurnOffShortcut(sys, "de"), TurnOffShortcut(sys, "en")}
 }
 
+// Step is one finished step of Install or Uninstall, as reported to progress.
+type Step int
+
+// The steps of Install, in order.
+const (
+	StepCopy     Step = 0
+	StepShortcut Step = 1
+	StepEntry    Step = 2
+)
+
+// The steps of Uninstall, in order.
+const (
+	UStepService   Step = 0
+	UStepAccess    Step = 1
+	UStepShortcuts Step = 2
+	UStepEntry     Step = 3
+)
+
 // Install puts self in Program Files (unless the same file is there; a
 // running service is stopped for the copy and started again after), makes
 // the Start menu entry RemoteHelp.lnk and the Apps & features entry. It
@@ -60,7 +78,16 @@ func turnOffShortcuts(sys System) []string {
 // A newer installed program (an automatic update brought it, as the Apps &
 // features version says) is never replaced by an older self: it stays, and
 // so does its version in the entry.
-func Install(sys System, self, version, lang, relay string) error {
+//
+// progress (nil is allowed) is called after each step has completed (StepCopy,
+// StepShortcut, StepEntry), also when a step had nothing to do. A failed step
+// is not reported and ends Install.
+func Install(sys System, self, version, lang, relay string, progress func(Step)) error {
+	report := func(s Step) {
+		if progress != nil {
+			progress(s)
+		}
+	}
 	exe := ExePath(sys)
 	args, err := shortcutArgs(relay)
 	if err != nil {
@@ -81,6 +108,7 @@ func Install(sys System, self, version, lang, relay string) error {
 			return err
 		}
 	}
+	report(StepCopy)
 	e, err := entry(sys, version)
 	if err != nil {
 		return err
@@ -88,9 +116,11 @@ func Install(sys System, self, version, lang, relay string) error {
 	if err := sys.CreateShortcut(filepath.Join(sys.StartMenuDir(), shortcutName), exe, args, productName); err != nil {
 		return fmt.Errorf("install: Start menu entry: %w", err)
 	}
+	report(StepShortcut)
 	if err := sys.SetUninstallEntry(e); err != nil {
 		return fmt.Errorf("install: Apps & features entry: %w", err)
 	}
+	report(StepEntry)
 	return nil
 }
 
@@ -275,7 +305,16 @@ type fileRemover interface {
 // state, the Start menu entries, the Apps & features entry and the other
 // files in the data folder (if store can remove them). It goes on after a
 // failed step and returns every error.
-func Uninstall(sys System, store device.Store, forget func(context.Context, device.State) error) error {
+//
+// progress (nil is allowed) is called after each group, even a failed one:
+// UStepService, UStepAccess (forget, device state, data files),
+// UStepShortcuts, UStepEntry.
+func Uninstall(sys System, store device.Store, forget func(context.Context, device.State) error, progress func(Step)) error {
+	report := func(s Step) {
+		if progress != nil {
+			progress(s)
+		}
+	}
 	var errs []error
 	fail := func(what string, err error) {
 		if err != nil {
@@ -291,6 +330,7 @@ func Uninstall(sys System, store device.Store, forget func(context.Context, devi
 		}
 		fail("delete the service", sys.DeleteService())
 	}
+	report(UStepService)
 
 	st, err := store.Load()
 	if err == nil && forget != nil {
@@ -299,16 +339,19 @@ func Uninstall(sys System, store device.Store, forget func(context.Context, devi
 		cancel()
 	}
 	fail("delete the device state", store.Delete())
-
-	for _, lnk := range append([]string{filepath.Join(sys.StartMenuDir(), shortcutName)}, turnOffShortcuts(sys)...) {
-		fail("Start menu entry", sys.RemoveFile(lnk))
-	}
-	fail("Apps & features entry", sys.RemoveUninstallEntry())
 	if r, ok := store.(fileRemover); ok {
 		for _, name := range dataFiles {
 			fail(name, r.Remove(name))
 		}
 	}
+	report(UStepAccess)
+
+	for _, lnk := range append([]string{filepath.Join(sys.StartMenuDir(), shortcutName)}, turnOffShortcuts(sys)...) {
+		fail("Start menu entry", sys.RemoveFile(lnk))
+	}
+	report(UStepShortcuts)
+	fail("Apps & features entry", sys.RemoveUninstallEntry())
+	report(UStepEntry)
 	return errors.Join(errs...)
 }
 
