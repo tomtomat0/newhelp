@@ -32,6 +32,7 @@ const (
 	wmMouseMove     = 0x0200
 	wmLButtonDown   = 0x0201
 	wmMouseLeave    = 0x02A3
+	wmGetDlgCode    = 0x0087
 	wmChangeUIState = 0x0127
 	wmUpdateUIState = 0x0128
 	wmQueryUIState  = 0x0129
@@ -55,6 +56,9 @@ const (
 	cdisDisabled    = 0x0004
 	cdisFocus       = 0x0010
 	cdisHot         = 0x0040
+
+	dlgcDefPushButton   = 0x0010
+	dlgcUndefPushButton = 0x0020
 
 	tmeLeave = 0x00000002
 
@@ -216,6 +220,17 @@ func buttonSubclassProc(hwnd, m, wp, lp, id, ref uintptr) uintptr {
 			c.hover = false
 			c.redraw()
 		}
+	case wmGetDlgCode:
+		// Answer as a push button does in a dialog: the focused button acts
+		// as the default, so Enter clicks the button showing the focus ring,
+		// not the DM_GETDEFID one. With no default button at all, Enter
+		// clicks nothing (consent questions have none).
+		r, _, _ := procDefSubclassProc.Call(hwnd, m, wp, lp)
+		r &^= dlgcDefPushButton | dlgcUndefPushButton
+		if f, _, _ := procGetFocus.Call(); c != nil && f == hwnd && c.w.defID != 0 {
+			return r | dlgcDefPushButton
+		}
+		return r | dlgcUndefPushButton
 	case bmSetStyle:
 		// The dialog manager may try to make the button a (non-)default push
 		// button; it must stay owner-drawn.

@@ -110,7 +110,12 @@ func checkColors(p Palette, checked bool, s buttonState) (fill, border, tick, te
 		}
 		return fill, border, tick, p.Text
 	}
-	fill, border = p.Background, p.Border
+	// The mockup's box border (#8C959F in light): p.Border would be too
+	// faint on white. High contrast keeps the window-text border.
+	fill, border = p.Background, p.DisabledText
+	if p.HighContrast {
+		border = p.Border
+	}
 	if s.Hover || s.Pressed {
 		border = p.Accent
 	}

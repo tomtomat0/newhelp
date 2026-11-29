@@ -93,3 +93,31 @@ func TestShade(t *testing.T) {
 		t.Errorf("lighten: %#x", got)
 	}
 }
+
+// TestCheckColors: the unchecked box border is DisabledText (the mockup's
+// #8C959F in light), the window-text border in high contrast; disabled
+// boxes keep the disabled border; checked is an accent box.
+func TestCheckColors(t *testing.T) {
+	for name, p := range testPalettes() {
+		_, border, _, text := checkColors(p, false, buttonState{})
+		want := p.DisabledText
+		if p.HighContrast {
+			want = p.Border
+		}
+		if border != want || text != p.Text {
+			t.Errorf("%s unchecked: border %#x text %#x, want %#x / %#x", name, border, text, want, p.Text)
+		}
+		if _, b, _, tx := checkColors(p, false, buttonState{Disabled: true}); b != p.DisabledBorder || tx != p.DisabledText {
+			t.Errorf("%s disabled: border %#x text %#x", name, b, tx)
+		}
+		if _, b, _, _ := checkColors(p, false, buttonState{Hover: true}); b != p.Accent {
+			t.Errorf("%s hover border %#x, want Accent", name, b)
+		}
+		if f, b, tick, _ := checkColors(p, true, buttonState{}); f != p.Accent || b != p.Accent || tick != p.OnAccent {
+			t.Errorf("%s checked: fill %#x border %#x tick %#x", name, f, b, tick)
+		}
+	}
+	if _, b, _, _ := checkColors(LightPalette(), false, buttonState{}); b != RGB(0x8C, 0x95, 0x9F) {
+		t.Errorf("light unchecked border %#x, want #8C959F", b)
+	}
+}

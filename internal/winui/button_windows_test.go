@@ -240,6 +240,57 @@ func TestTabShowsFocusRing(t *testing.T) {
 	}
 }
 
+// TestEnterClicksFocusedButton: with a default button, Enter clicks the
+// focused button (the one showing the ring), not the default; with no
+// default, Enter on a focused button still does nothing.
+func TestEnterClicksFocusedButton(t *testing.T) {
+	clicks := make(chan string, 10)
+	var a, b *Control
+	w := testWindow(t, Options{Title: "enter", Width: 300, Height: 100}, func(w *Window) {
+		a = w.Button(10, 10, 100, 34, "a", func() { clicks <- "a" })
+		b = w.Button(120, 10, 100, 34, "b", func() { clicks <- "b" })
+	})
+	key := func(to *Control, vk uintptr) {
+		onUI(t, w, func() {
+			procPostMessageW.Call(to.hwnd, wmKeyDown, vk, 0)
+			procPostMessageW.Call(to.hwnd, wmKeyUp, vk, 0xC0000000)
+		})
+		time.Sleep(100 * time.Millisecond)
+	}
+	onUI(t, w, func() {
+		paintNow(w)
+		b.Focus()
+	})
+	key(b, vkReturn)
+	select {
+	case c := <-clicks:
+		t.Fatalf("Enter clicked %q with no default button", c)
+	default:
+	}
+
+	onUI(t, w, func() {
+		a.SetDefault()
+		a.Focus()
+	})
+	key(a, 0x09) // Tab to b
+	onUI(t, w, func() {
+		if f, _, _ := procGetFocus.Call(); f != b.hwnd {
+			t.Fatal("Tab did not focus b")
+		}
+	})
+	key(b, vkReturn)
+	expect(t, clicks, "b")
+	select {
+	case c := <-clicks:
+		t.Fatalf("Enter also clicked %q", c)
+	default:
+	}
+	// Back on the default, Enter clicks it.
+	onUI(t, w, func() { a.Focus() })
+	key(a, vkReturn)
+	expect(t, clicks, "a")
+}
+
 // TestButtonSubclass: the subclass is installed: it keeps owner draw
 // against BM_SETSTYLE and tracks hover.
 func TestButtonSubclass(t *testing.T) {
