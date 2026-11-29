@@ -404,6 +404,10 @@ func NewWindow(o Options) (*Window, error) {
 	windowsMu.Unlock()
 
 	w.dpi = dpiForWindow(hwnd)
+	// Focus rings and access-key underlines start hidden, as for a dialog
+	// opened with the mouse; IsDialogMessage shows them once the keyboard
+	// is used (Tab, arrows, Alt).
+	procSendMessageW.Call(hwnd, wmUpdateUIState, uisSet|(uisfHideFocus|uisfHideAccel)<<16, 0)
 	w.loadTheme()
 	w.font = createFont(messageFont(w.dpi))
 	w.resize()
@@ -842,6 +846,14 @@ func wndProc(hwnd, m, wp, lp uintptr) uintptr {
 		return 0
 	case wmCtlColorStatic:
 		if r, ok := w.ctlColor(wp, lp); ok {
+			return r
+		}
+	case wmDrawItem:
+		if w.drawItem(lp) {
+			return 1
+		}
+	case wmNotify:
+		if r, ok := w.customDraw(lp); ok {
 			return r
 		}
 	case wmEraseBkgnd:

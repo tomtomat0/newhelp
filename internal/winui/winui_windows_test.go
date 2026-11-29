@@ -372,6 +372,10 @@ func TestStructSizes(t *testing.T) {
 		{"ACTCTXW", unsafe.Sizeof(actCtx{}), 56},
 		{"FLASHWINFO", unsafe.Sizeof(flashWInfo{}), 32},
 		{"MONITORINFO", unsafe.Sizeof(monitorInfo{}), 40},
+		{"DRAWITEMSTRUCT", unsafe.Sizeof(drawItemStruct{}), 64},
+		{"NMCUSTOMDRAW", unsafe.Sizeof(nmCustomDrawInfo{}), 80},
+		{"TRACKMOUSEEVENT", unsafe.Sizeof(trackMouseEvent{}), 24},
+		{"GdiplusStartupInput", unsafe.Sizeof(gdiplusStartupInput{}), 24},
 	} {
 		if unsafe.Sizeof(uintptr(0)) == 8 && tc.got != tc.want {
 			t.Errorf("%s is %d bytes, want %d", tc.name, tc.got, tc.want)

@@ -102,3 +102,67 @@ func TestChooseFaceFallback(t *testing.T) {
 		t.Errorf("display without display face: %q", got)
 	}
 }
+
+// TestChooseFontSemiboldFallback: without Segoe UI Variable, weight-600
+// styles use the "Segoe UI Semibold" face at normal weight instead of a
+// synthesised bold of Segoe UI.
+func TestChooseFontSemiboldFallback(t *testing.T) {
+	win10 := func(f string) bool { return f == "Segoe UI" || f == "Segoe UI Semibold" }
+	for _, s := range []TextStyle{StyleTitle, StyleHeading, StyleCode, styleButton} {
+		face, weight := chooseFont(specOf(s), win10)
+		if face != "Segoe UI Semibold" || weight != 400 {
+			t.Errorf("style %d on Windows 10: %q %d, want Segoe UI Semibold 400", s, face, weight)
+		}
+	}
+	for _, s := range []TextStyle{StyleBody, StyleSmall} {
+		face, weight := chooseFont(specOf(s), win10)
+		if face != "Segoe UI" || weight != 400 {
+			t.Errorf("style %d on Windows 10: %q %d", s, face, weight)
+		}
+	}
+	if face, weight := chooseFont(specOf(StyleMono), win10); face != "Consolas" || weight != 400 {
+		t.Errorf("mono: %q %d", face, weight)
+	}
+	win11 := func(f string) bool { return true }
+	if face, weight := chooseFont(specOf(StyleTitle), win11); face != "Segoe UI Variable Display" || weight != 600 {
+		t.Errorf("title on Windows 11: %q %d", face, weight)
+	}
+	if face, weight := chooseFont(specOf(styleButton), win11); face != "Segoe UI Variable Text" || weight != 600 {
+		t.Errorf("button on Windows 11: %q %d", face, weight)
+	}
+	// No Semibold face either: Segoe UI at 600 (synthesised).
+	bare := func(f string) bool { return f == "Segoe UI" }
+	if face, weight := chooseFont(specOf(StyleHeading), bare); face != "Segoe UI" || weight != 600 {
+		t.Errorf("heading without Semibold face: %q %d", face, weight)
+	}
+	if sp := specOf(styleButton); sp.dips != 14 || sp.weight != 600 {
+		t.Errorf("button style %+v, want 14 DIPs semibold", sp)
+	}
+}
+
+// TestFrameAttrs: high contrast resets the caption colour to the default
+// instead of leaving the last palette's colour.
+func TestFrameAttrs(t *testing.T) {
+	find := func(attrs []frameAttr, a uint32) (uint32, bool) {
+		for _, x := range attrs {
+			if x.attr == a {
+				return x.val, true
+			}
+		}
+		return 0, false
+	}
+	l := LightPalette()
+	if v, ok := find(frameAttrs(l), 35); !ok || v != l.Background {
+		t.Errorf("light caption colour %#x %v", v, ok)
+	}
+	if v, ok := find(frameAttrs(DarkPalette()), 20); !ok || v != 1 {
+		t.Errorf("dark mode attribute %#x %v", v, ok)
+	}
+	hc := HighContrastPalette(func(i int) uint32 { return uint32(i) })
+	if v, ok := find(frameAttrs(hc), 35); !ok || v != 0xFFFFFFFF {
+		t.Errorf("high contrast caption colour %#x %v, want DWMWA_COLOR_DEFAULT", v, ok)
+	}
+	if v, ok := find(frameAttrs(hc), 33); !ok || v != 2 {
+		t.Errorf("corner preference %#x %v", v, ok)
+	}
+}

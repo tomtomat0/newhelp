@@ -26,11 +26,6 @@ const (
 	spiSetHighContrast = 0x0043
 	hcfHighContrastOn  = 0x00000001
 
-	dwmaUseImmersiveDarkMode   = 20
-	dwmaWindowCornerPreference = 33
-	dwmaCaptionColor           = 35
-	dwmwcpRound                = 2
-
 	defaultCharset = 1
 )
 
@@ -134,23 +129,16 @@ func (w *Window) loadTheme() {
 }
 
 // applyFrame sets the Windows 11 frame attributes: dark caption in dark
-// mode, rounded corners and a caption in the background colour. Windows 10
-// (or any failure) just keeps the standard frame.
+// mode, rounded corners and a caption in the background colour (the
+// default caption in high contrast). Windows 10 (or any failure) just keeps
+// the standard frame.
 func (w *Window) applyFrame(p Palette) {
 	if procDwmSetWindowAttribute.Find() != nil {
 		return
 	}
-	set := func(attr uintptr, v uint32) {
-		procDwmSetWindowAttribute.Call(w.hwnd, attr, uintptr(unsafe.Pointer(&v)), 4)
-	}
-	var dark uint32
-	if p.Dark {
-		dark = 1
-	}
-	set(dwmaUseImmersiveDarkMode, dark)
-	set(dwmaWindowCornerPreference, dwmwcpRound)
-	if !p.HighContrast {
-		set(dwmaCaptionColor, p.Background)
+	for _, a := range frameAttrs(p) {
+		v := a.val
+		procDwmSetWindowAttribute.Call(w.hwnd, uintptr(a.attr), uintptr(unsafe.Pointer(&v)), 4)
 	}
 }
 
@@ -211,13 +199,10 @@ func styleFont(s TextStyle, dpi uint32) uintptr {
 		return f
 	}
 	spec := specOf(s)
-	face := spec.face
-	if face == "" {
-		face = chooseFace(spec.display, faceInstalledLocked)
-	}
+	face, weight := chooseFont(spec, faceInstalledLocked)
 	lf := logFont{
 		Height:  -int32(scale(spec.dips, dpi)),
-		Weight:  int32(spec.weight),
+		Weight:  int32(weight),
 		CharSet: defaultCharset,
 		Quality: 5, // CLEARTYPE_QUALITY
 	}

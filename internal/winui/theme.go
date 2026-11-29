@@ -116,6 +116,9 @@ const (
 	StyleTitle                    // 22 DIPs semibold, display face
 	StyleCode                     // 40 DIPs semibold, display face
 	StyleMono                     // Consolas 13 DIPs
+
+	// styleButton is button text and choice titles: 14 DIPs semibold.
+	styleButton
 )
 
 // styleSpec describes a TextStyle: size in DIPs, weight, whether it uses the
@@ -138,6 +141,8 @@ func specOf(s TextStyle) styleSpec {
 		return styleSpec{dips: 40, weight: 600, display: true}
 	case StyleMono:
 		return styleSpec{dips: 13, weight: 400, face: "Consolas"}
+	case styleButton:
+		return styleSpec{dips: 14, weight: 600}
 	}
 	return styleSpec{dips: 14, weight: 400}
 }
@@ -146,6 +151,9 @@ const (
 	faceDisplay  = "Segoe UI Variable Display"
 	faceText     = "Segoe UI Variable Text"
 	faceFallback = "Segoe UI"
+	// faceSemibold is Segoe UI's semibold face on Windows 10, used instead
+	// of a synthesised weight 600 when Segoe UI Variable is missing.
+	faceSemibold = "Segoe UI Semibold"
 )
 
 // chooseFace returns the face for display (titles, code) or text use: the
@@ -159,4 +167,51 @@ func chooseFace(display bool, has func(face string) bool) string {
 		return f
 	}
 	return faceFallback
+}
+
+// chooseFont returns the face and weight for spec: its fixed face, else the
+// Segoe UI Variable face, else Segoe UI. Without Segoe UI Variable, semibold
+// (600) styles use the "Segoe UI Semibold" face at normal weight, so GDI
+// does not synthesise the weight from Segoe UI.
+func chooseFont(spec styleSpec, has func(face string) bool) (string, int) {
+	if spec.face != "" {
+		return spec.face, spec.weight
+	}
+	f := chooseFace(spec.display, has)
+	if f == faceFallback && spec.weight == 600 && has(faceSemibold) {
+		return faceSemibold, 400
+	}
+	return f, spec.weight
+}
+
+// DWM window attributes applyFrame sets.
+const (
+	dwmaUseImmersiveDarkMode   = 20
+	dwmaWindowCornerPreference = 33
+	dwmaCaptionColor           = 35
+	dwmwcpRound                = 2
+	dwmColorDefault            = 0xFFFFFFFF // DWMWA_COLOR_DEFAULT
+)
+
+// frameAttr is one DWM window attribute and its value.
+type frameAttr struct{ attr, val uint32 }
+
+// frameAttrs returns the frame attributes for p: dark caption in dark
+// mode, rounded corners, and a caption in the background colour, or the
+// system's caption colour in high contrast (so switching high contrast on
+// while a window is open resets it).
+func frameAttrs(p Palette) []frameAttr {
+	var dark uint32
+	if p.Dark {
+		dark = 1
+	}
+	caption := p.Background
+	if p.HighContrast {
+		caption = dwmColorDefault
+	}
+	return []frameAttr{
+		{dwmaUseImmersiveDarkMode, dark},
+		{dwmaWindowCornerPreference, dwmwcpRound},
+		{dwmaCaptionColor, caption},
+	}
 }

@@ -8,14 +8,12 @@ import (
 )
 
 const (
-	bsPushButton    = 0x0000
-	bsDefPushButton = 0x0001
-	bsAutoCheckBox  = 0x0003
-	bmGetCheck      = 0x00F0
-	bmSetCheck      = 0x00F1
-	bmSetStyle      = 0x00F4
-	bnClicked       = 0
-	bstChecked      = 1
+	bsAutoCheckBox = 0x0003
+	bmGetCheck     = 0x00F0
+	bmSetCheck     = 0x00F1
+	bmSetStyle     = 0x00F4
+	bnClicked      = 0
+	bstChecked     = 1
 
 	ssLeft        = 0x0000
 	ssNoPrefix    = 0x0080
@@ -89,6 +87,13 @@ type Control struct {
 	brush  uintptr // background brush for own colours
 
 	extent int // a list box's horizontal extent in pixels
+
+	bkind     ButtonKind // how a button is drawn
+	shield    bool       // a button shows the shield before its text
+	desc      string     // a Choice button's second line
+	hover     bool       // the mouse is over the button
+	drawFocus bool       // the last paint drew the keyboard focus ring
+	paints    int        // how often the control was painted (for tests)
 }
 
 // add creates a child control of class with style (WS_CHILD and WS_VISIBLE
@@ -117,10 +122,14 @@ func (w *Window) Label(x, y, cx, cy int, text string) *Control {
 
 // Button adds a push button that calls onClick (if not nil) when clicked.
 // It is not the default button (Enter does not click it) unless SetDefault
-// is called.
+// is called. It is drawn as a Secondary button (see SetKind) in semibold
+// body text, its shape 3 DIPs inside cx x cy to leave room for the focus
+// ring.
 func (w *Window) Button(x, y, cx, cy int, text string, onClick func()) *Control {
-	c := w.add(kindButton, "BUTTON", bsPushButton|wsTabStop, 0, x, y, cx, cy, text)
+	c := w.add(kindButton, "BUTTON", bsOwnerDraw|wsTabStop, 0, x, y, cx, cy, text)
 	c.onClick = onClick
+	c.SetStyle(styleButton)
+	c.subclass()
 	return c
 }
 
@@ -129,6 +138,7 @@ func (w *Window) Button(x, y, cx, cy int, text string, onClick func()) *Control 
 func (w *Window) CheckBox(x, y, cx, cy int, text string, onChange func(bool)) *Control {
 	c := w.add(kindCheckBox, "BUTTON", bsAutoCheckBox|wsTabStop, 0, x, y, cx, cy, text)
 	c.onChange = onChange
+	c.SetStyle(StyleBody)
 	return c
 }
 
@@ -186,6 +196,9 @@ func (c *Control) SetText(s string) {
 		s = strings.ReplaceAll(strings.ReplaceAll(s, "\r\n", "\n"), "\n", "\r\n")
 	}
 	procSetWindowTextW.Call(c.hwnd, uintptr(unsafe.Pointer(utf16Ptr(s))))
+	if c.kind == kindButton || c.kind == kindCheckBox {
+		c.redraw()
+	}
 }
 
 // Text returns the control's text, with \n for line breaks.
@@ -255,6 +268,7 @@ func (c *Control) SetChecked(on bool) {
 		v = bstChecked
 	}
 	c.send(bmSetCheck, v, 0)
+	c.redraw()
 }
 
 // Checked reports whether a check box is checked.
@@ -293,14 +307,11 @@ func (c *Control) clicked() {
 	}
 }
 
-// SetDefault makes a button the default button: Enter clicks it, and it is
-// drawn as such. Any earlier default button stops being the default.
+// SetDefault makes a button the default button: Enter clicks it (the window
+// answers DM_GETDEFID with it). Any earlier default button stops being the
+// default. The button stays owner-drawn, so its look does not change.
 func (c *Control) SetDefault() {
-	if old := c.w.byID[c.w.defID]; old != nil && old != c {
-		old.send(bmSetStyle, bsPushButton, 1)
-	}
 	c.w.defID = c.id
-	c.send(bmSetStyle, bsDefPushButton, 1)
 }
 
 // IsDefault reports whether the button is the default button (SetDefault).
@@ -450,7 +461,8 @@ func (c *Control) SetMuted(on bool) {
 }
 
 // SetColors gives a label (or check box, or read-only text box) its own
-// text and background colours, as 0x00BBGGRR.
+// text and background colours, as 0x00BBGGRR. Buttons ignore it: they are
+// drawn in the palette.
 func (c *Control) SetColors(fg, bg uint32) {
 	old := c.brush
 	c.fg, c.bg = fg, bg
