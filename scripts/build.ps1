@@ -63,6 +63,9 @@ $savedArch = $env:GOARCH
 try {
     $env:GOOS = 'windows'; $env:GOARCH = 'amd64'
     Invoke-Go build -trimpath -ldflags $versionFlag -o bin\relay.exe ./cmd/relay
+    # Icons and version info: the Go linker picks up the .syso next to main.
+    Invoke-Go run ./cmd/mkwinres -version $Version -desc RemoteHelp -orig helper.exe -connected -out cmd/helper/rsrc_windows_amd64.syso
+    Invoke-Go run ./cmd/mkwinres -version $Version -desc 'RemoteHelp Supporter' -orig supporter.exe -out cmd/supporter/rsrc_windows_amd64.syso
     Invoke-Go build -trimpath -ldflags "-s -w -H windowsgui -X main.defaultRelay=$env:REMOTEHELP_RELAY $versionFlag $releaseFlag" -o bin\helper.exe ./cmd/helper
     Invoke-Go build -trimpath -ldflags "-s -w $versionFlag" -o bin\supporter.exe ./cmd/supporter
 
@@ -72,6 +75,8 @@ try {
 finally {
     $env:GOOS = $savedOS
     $env:GOARCH = $savedArch
+    # Generated files, git-ignored; do not leave them in the tree.
+    Remove-Item -Force -ErrorAction SilentlyContinue cmd\helper\rsrc_windows_amd64.syso, cmd\supporter\rsrc_windows_amd64.syso
 }
 
 if ($env:REMOTEHELP_SIGN_CERT) {
@@ -80,6 +85,10 @@ if ($env:REMOTEHELP_SIGN_CERT) {
         if ($LASTEXITCODE -ne 0) { throw "signtool failed for $exe (exit $LASTEXITCODE)" }
     }
 }
+
+# The client's download name (a copy of the signed helper.exe); helper.exe
+# stays the build, update and -Release file.
+Copy-Item -Force bin\helper.exe bin\RemoteHelp.exe
 
 if ($Release) {
     # helper.exe is final now (signed by signtool above, if configured): the
