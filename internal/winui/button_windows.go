@@ -126,6 +126,7 @@ const (
 	choicePad    = 16
 	choiceGap    = 14
 	shieldGap    = 6
+	labelPad     = 8 // between a button's border and its text
 )
 
 // SetKind sets how a button is drawn (Secondary by default). It does
@@ -327,7 +328,9 @@ func (c *Control) paintButton(hdc uintptr, r rect, state uint32) {
 	if c.bkind == Choice {
 		c.paintChoice(dc, content, p, st, text, prefix)
 	} else {
-		c.paintLabel(dc, content, text, prefix, st.Disabled)
+		// Pad once from the control's edge (ring room, border and 8 DIPs of
+		// space), so TextWidth + 24 DIPs always fits whatever the rounding.
+		c.paintLabel(dc, inset(full, w.px(ringInset+1+labelPad)), text, prefix)
 	}
 	if buf != nil {
 		buf.flush(r.Left, r.Top)
@@ -335,10 +338,8 @@ func (c *Control) paintButton(hdc uintptr, r rect, state uint32) {
 }
 
 // paintLabel draws a push button's text (and shield) centred in r.
-func (c *Control) paintLabel(dc uintptr, r rect, color uint32, prefix uintptr, disabled bool) {
+func (c *Control) paintLabel(dc uintptr, r rect, color uint32, prefix uintptr) {
 	w := c.w
-	r.Left += int32(w.px(8))
-	r.Right -= int32(w.px(8))
 	font := c.currentFont()
 	s := c.Text()
 	flags := dtSingleLine | dtVCenter | dtEndEllipsis | prefix

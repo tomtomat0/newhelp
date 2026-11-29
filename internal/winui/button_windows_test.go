@@ -193,6 +193,76 @@ func TestFocusRingFromKeyboard(t *testing.T) {
 	})
 }
 
+// TestTabShowsFocusRing: a real Tab through the message loop (no hand-sent
+// WM_UPDATEUISTATE) shows the ring on the button and the check box it
+// reaches.
+func TestTabShowsFocusRing(t *testing.T) {
+	var a, b, cb *Control
+	w := testWindow(t, Options{Title: "tab ring", Width: 300, Height: 120}, func(w *Window) {
+		a = w.Button(10, 10, 100, 34, "a", nil)
+		b = w.Button(120, 10, 100, 34, "b", nil)
+		cb = w.CheckBox(10, 60, 200, 24, "box", nil)
+	})
+	tab := func(from *Control) {
+		onUI(t, w, func() {
+			procPostMessageW.Call(from.hwnd, wmKeyDown, 0x09, 0)
+			procPostMessageW.Call(from.hwnd, wmKeyUp, 0x09, 0xC0000000)
+		})
+		time.Sleep(100 * time.Millisecond)
+	}
+	onUI(t, w, func() {
+		paintNow(w)
+		a.Focus()
+		procRedrawWindow.Call(w.hwnd, 0, 0, rdwInvalidate|rdwUpdateNow|rdwAllChildren)
+		if a.drawFocus {
+			t.Error("focus ring before any keyboard use")
+		}
+	})
+	for _, want := range []*Control{b, cb} {
+		from := a
+		if want == cb {
+			from = b
+		}
+		tab(from)
+		onUI(t, w, func() {
+			if f, _, _ := procGetFocus.Call(); f != want.hwnd {
+				t.Fatalf("Tab did not move focus to %q", want.Text())
+			}
+			want.paints = 0
+			procRedrawWindow.Call(w.hwnd, 0, 0, rdwInvalidate|rdwUpdateNow|rdwAllChildren)
+			if want.paints == 0 {
+				t.Fatalf("%q never painted", want.Text())
+			}
+			if !want.drawFocus {
+				t.Errorf("no focus ring on %q after Tab", want.Text())
+			}
+		})
+	}
+}
+
+// TestButtonSubclass: the subclass is installed: it keeps owner draw
+// against BM_SETSTYLE and tracks hover.
+func TestButtonSubclass(t *testing.T) {
+	var b *Control
+	w := testWindow(t, Options{Title: "subclass", Width: 300, Height: 100}, func(w *Window) {
+		b = w.Button(10, 10, 100, 34, "b", nil)
+	})
+	onUI(t, w, func() {
+		b.send(bmSetStyle, 1 /* BS_DEFPUSHBUTTON */, 1)
+		if buttonType(b) != bsOwnerDraw {
+			t.Errorf("type %#x after BM_SETSTYLE, want BS_OWNERDRAW", buttonType(b))
+		}
+		b.send(wmMouseMove, 0, 5<<16|5)
+		if !b.hover {
+			t.Error("no hover after WM_MOUSEMOVE")
+		}
+		b.send(wmMouseLeave, 0, 0)
+		if b.hover {
+			t.Error("still hover after WM_MOUSELEAVE")
+		}
+	})
+}
+
 func TestTabOrder(t *testing.T) {
 	var hidden, disabled *Control
 	w := testWindow(t, Options{Title: "tab", Width: 400, Height: 200}, func(w *Window) {
