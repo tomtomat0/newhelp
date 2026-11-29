@@ -147,6 +147,7 @@ func (w *Window) themeChanged() {
 	w.loadTheme()
 	procInvalidateRect.Call(w.hwnd, 0, 1)
 	for _, c := range w.controls {
+		c.applyListTheme()
 		procInvalidateRect.Call(c.hwnd, 0, 1)
 	}
 }
@@ -175,6 +176,7 @@ func (w *Window) eraseBackground(hdc uintptr) {
 	b := w.bgBrush
 	w.mu.Unlock()
 	procFillRect.Call(hdc, uintptr(unsafe.Pointer(&r)), b)
+	w.paintSurfaces(hdc)
 }
 
 // Fonts: one HFONT per (style, dpi), kept for the life of the process.

@@ -179,8 +179,14 @@ func (w *Window) TabOrder() []string {
 	return out
 }
 
-// backColor is the colour behind a control: the window background.
-func (c *Control) backColor(p Palette) uint32 { return p.Background }
+// backColor is the colour behind a control: the colour of the card it lies
+// in, else the window background.
+func (c *Control) backColor(p Palette) uint32 {
+	if fill, ok := c.w.cardColorAt(c.x, c.y, c.cx, c.cy, p); ok {
+		return fill
+	}
+	return p.Background
+}
 
 // Hover tracking: one subclass procedure for every button, dispatching by
 // hwnd (callbacks are a limited resource and never freed).
@@ -254,7 +260,18 @@ func buttonSubclassProc(hwnd, m, wp, lp, id, ref uintptr) uintptr {
 // drawItem answers WM_DRAWITEM for an owner-drawn button.
 func (w *Window) drawItem(lp uintptr) bool {
 	dis := *(**drawItemStruct)(unsafe.Pointer(&lp))
-	if dis.CtlType != odtButton {
+	switch dis.CtlType {
+	case odtStatic:
+		return w.drawStatic(dis)
+	case odtListBox:
+		c := w.byID[uint16(dis.CtlID)]
+		if c == nil || c.kind != kindListBox || c.hwnd != dis.HwndItem {
+			return false
+		}
+		c.paintListItem(dis)
+		return true
+	case odtButton:
+	default:
 		return false
 	}
 	c := w.byID[uint16(dis.CtlID)]

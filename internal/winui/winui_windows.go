@@ -114,6 +114,9 @@ const (
 	wmCommand         = 0x0111
 	wmSetFont         = 0x0030
 	wmCtlColorStatic  = 0x0138
+	wmCtlColorEdit    = 0x0133
+	wmCtlColorListBox = 0x0134
+	wmMeasureItem     = 0x002C
 	wmLButtonUp       = 0x0202
 	wmLButtonDblClk   = 0x0203
 	wmRButtonUp       = 0x0205
@@ -263,7 +266,12 @@ type Window struct {
 	controls []*Control
 	byID     map[uint16]*Control
 	nextID   uint16
-	defID    uint16 // the default button's ID, 0 for none
+
+	cards       []*Card
+	cardBrushes map[uint32]uintptr // brushes for controls on a card (UI thread)
+	timers      map[uintptr]func() // WM_TIMER handlers by timer ID
+	nextTimer   uintptr
+	defID       uint16 // the default button's ID, 0 for none
 
 	trayOn  bool
 	trayTip string
@@ -403,7 +411,7 @@ func NewWindow(o Options) (*Window, error) {
 	windowsByHwnd[hwnd] = w
 	windowsMu.Unlock()
 
-	w.dpi = dpiForWindow(hwnd)
+	w.dpi = windowDPI(hwnd)
 	// Focus rings and access-key underlines start hidden, as for a dialog
 	// opened with the mouse; IsDialogMessage shows them once the keyboard
 	// is used (Tab, arrows, Alt).
@@ -630,6 +638,7 @@ func (w *Window) setDPI(dpi uint32, suggested *rect) {
 	if old != 0 {
 		procDeleteObject.Call(old)
 	}
+	w.repaintAll()
 	if w.opts.OnResize != nil {
 		w.opts.OnResize(w.ClientSize())
 	}
@@ -795,6 +804,10 @@ func (w *Window) cleanup() {
 	for _, c := range w.controls {
 		c.free()
 	}
+	for _, b := range w.cardBrushes {
+		procDeleteObject.Call(b)
+	}
+	w.cardBrushes = nil
 	if w.font != 0 {
 		procDeleteObject.Call(w.font)
 		w.font = 0
@@ -844,7 +857,7 @@ func wndProc(hwnd, m, wp, lp uintptr) uintptr {
 			return dcHasDefID<<16 | uintptr(w.defID)
 		}
 		return 0
-	case wmCtlColorStatic:
+	case wmCtlColorStatic, wmCtlColorEdit, wmCtlColorListBox:
 		if r, ok := w.ctlColor(wp, lp); ok {
 			return r
 		}
@@ -852,6 +865,13 @@ func wndProc(hwnd, m, wp, lp uintptr) uintptr {
 		if w.drawItem(lp) {
 			return 1
 		}
+	case wmMeasureItem:
+		if w.measureItem(lp) {
+			return 1
+		}
+	case wmTimer:
+		w.timer(wp)
+		return 0
 	case wmNotify:
 		if r, ok := w.customDraw(lp); ok {
 			return r
@@ -896,15 +916,16 @@ func wndProc(hwnd, m, wp, lp uintptr) uintptr {
 	return r
 }
 
-// ctlColor answers WM_CTLCOLORSTATIC: labels, check boxes and read-only
-// text boxes get the control's own colours if it has them (SetColors), else
-// the palette's text (or muted text) on its background, so they don't show
-// grey boxes on the window.
+// ctlColor answers WM_CTLCOLORSTATIC, ...EDIT and ...LISTBOX: labels, check
+// boxes and text boxes get the control's own colours if it has them
+// (SetColors), else the palette's text (or muted text) on its background (the
+// colour of the card it lies in, if any), so they don't show grey boxes on
+// the window.
 func (w *Window) ctlColor(hdc, child uintptr) (uintptr, bool) {
 	w.mu.Lock()
 	p, bg := w.pal, w.bgBrush
 	w.mu.Unlock()
-	fg := p.Text
+	fg, back := p.Text, p.Background
 	for _, c := range w.controls {
 		if c.hwnd != child {
 			continue
@@ -917,10 +938,13 @@ func (w *Window) ctlColor(hdc, child uintptr) (uintptr, bool) {
 		if c.muted {
 			fg = p.Muted
 		}
+		if fill, ok := w.cardColorAt(c.x, c.y, c.cx, c.cy, p); ok {
+			back, bg = fill, w.cardBrush(fill)
+		}
 		break
 	}
 	procSetTextColor.Call(hdc, uintptr(fg))
-	procSetBkColor.Call(hdc, uintptr(p.Background))
+	procSetBkColor.Call(hdc, uintptr(back))
 	return bg, true
 }
 

@@ -119,6 +119,9 @@ const (
 
 	// styleButton is button text and choice titles: 14 DIPs semibold.
 	styleButton
+
+	// stylePill is the status pill's text: 12 DIPs semibold.
+	stylePill
 )
 
 // styleSpec describes a TextStyle: size in DIPs, weight, whether it uses the
@@ -143,6 +146,8 @@ func specOf(s TextStyle) styleSpec {
 		return styleSpec{dips: 13, weight: 400, face: "Consolas"}
 	case styleButton:
 		return styleSpec{dips: 14, weight: 600}
+	case stylePill:
+		return styleSpec{dips: 12, weight: 600}
 	}
 	return styleSpec{dips: 14, weight: 400}
 }

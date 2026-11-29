@@ -29,6 +29,10 @@ const (
 	emSetLimit    = 0x00C5
 
 	lbsNoIntegralHeight = 0x0100
+	lbsOwnerDrawFixed   = 0x0010
+	lbsHasStrings       = 0x0040
+	lbSetItemHeight     = 0x01A0
+	lbGetItemHeight     = 0x01A1
 	lbAddString         = 0x0180
 	lbDeleteString      = 0x0182
 	lbGetText           = 0x0189
@@ -57,6 +61,8 @@ const (
 	kindCheckBox
 	kindListBox
 	kindTextBox
+	kindPill   // an owner-drawn status pill
+	kindMarker // an owner-drawn step marker
 )
 
 // Control is a child control of a Window. Its methods must be called on
@@ -94,6 +100,9 @@ type Control struct {
 	hover     bool       // the mouse is over the button
 	drawFocus bool       // the last paint drew the keyboard focus ring
 	paints    int        // how often the control was painted (for tests)
+
+	mark  StepState // a step marker's state
+	angle int       // a running step marker's spinner angle in degrees
 }
 
 // add creates a child control of class with style (WS_CHILD and WS_VISIBLE
@@ -143,9 +152,16 @@ func (w *Window) CheckBox(x, y, cx, cy int, text string, onChange func(bool)) *C
 }
 
 // ListBox adds an empty list of lines (see AddLine), with scroll bars when
-// needed.
+// needed. It is owner-drawn: rows 28 DIPs high with a divider between them,
+// a leading "HH:MM " in muted text, and a rounded border that the window
+// draws just outside the control's rectangle.
 func (w *Window) ListBox(x, y, cx, cy int) *Control {
-	return w.add(kindListBox, "LISTBOX", lbsNoIntegralHeight|wsVScroll|wsHScroll|wsTabStop, wsExClientEdge, x, y, cx, cy, "")
+	c := w.add(kindListBox, "LISTBOX", lbsNoIntegralHeight|lbsOwnerDrawFixed|lbsHasStrings|wsVScroll|wsHScroll|wsTabStop, 0, x, y, cx, cy, "")
+	c.send(lbSetItemHeight, 0, uintptr(w.px(rowHeight)))
+	c.SetStyle(StyleBody)
+	c.applyRegion()
+	c.applyListTheme()
+	return c
 }
 
 // TextBox adds an empty text box. A multiline one has scroll bars and does
@@ -196,7 +212,7 @@ func (c *Control) SetText(s string) {
 		s = strings.ReplaceAll(strings.ReplaceAll(s, "\r\n", "\n"), "\n", "\r\n")
 	}
 	procSetWindowTextW.Call(c.hwnd, uintptr(unsafe.Pointer(utf16Ptr(s))))
-	if c.kind == kindButton || c.kind == kindCheckBox {
+	if c.kind == kindButton || c.kind == kindCheckBox || c.kind == kindPill {
 		c.redraw()
 	}
 }
@@ -218,10 +234,14 @@ func (c *Control) Text() string {
 func (c *Control) Show(on bool) {
 	if on {
 		procShowWindow.Call(c.hwnd, swShow)
-		return
+	} else {
+		c.dropFocus()
+		procShowWindow.Call(c.hwnd, swHide)
 	}
-	c.dropFocus()
-	procShowWindow.Call(c.hwnd, swHide)
+	if c.kind == kindListBox {
+		// The window draws the list's border: redraw it.
+		procInvalidateRect.Call(c.w.hwnd, 0, 1)
+	}
 }
 
 // Visible reports whether the control itself is shown (whether or not its
@@ -358,7 +378,7 @@ func (c *Control) Select(i int) {
 
 // widen makes a list box scroll sideways far enough for line s.
 func (c *Control) widen(s string) {
-	if w := c.textWidth(s) + c.w.px(8); w > c.extent {
+	if w := c.textWidth(s) + c.w.px(2*listPadX+timeGap); w > c.extent {
 		c.extent = w
 		c.send(lbSetHorizExtent, uintptr(w), 0)
 	}
@@ -519,12 +539,20 @@ func (c *Control) TextHeight() int {
 func (c *Control) Move(x, y, cx, cy int) {
 	c.x, c.y, c.cx, c.cy = x, y, cx, cy
 	procMoveWindow.Call(c.hwnd, uintptr(c.w.px(x)), uintptr(c.w.px(y)), uintptr(c.w.px(cx)), uintptr(c.w.px(cy)), 1)
+	if c.kind == kindListBox {
+		c.applyRegion()
+		procInvalidateRect.Call(c.w.hwnd, 0, 1)
+	}
 }
 
 // layout moves and sizes the control for the window's current DPI and
 // gives it a font for it.
 func (c *Control) layout() {
 	procMoveWindow.Call(c.hwnd, uintptr(c.w.px(c.x)), uintptr(c.w.px(c.y)), uintptr(c.w.px(c.cx)), uintptr(c.w.px(c.cy)), 1)
+	if c.kind == kindListBox {
+		c.send(lbSetItemHeight, 0, uintptr(c.w.px(rowHeight)))
+		c.applyRegion()
+	}
 	c.applyFont()
 }
 
