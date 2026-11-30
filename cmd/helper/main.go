@@ -132,6 +132,7 @@ func run() int {
 		winui.MessageBox(nil, title, fmt.Sprintf("--lang must be de or en, not %q", *lang), winui.MBIconError)
 		return 2
 	}
+	winui.SetLanguage(*lang)
 	if *console {
 		return runConsole(*relayURL, *lang, *noAdmin)
 	}

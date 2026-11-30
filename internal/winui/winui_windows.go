@@ -248,6 +248,8 @@ type Options struct {
 	// Popup makes a window without title bar, close box or taskbar button,
 	// with a thin border: a banner. Alt+F4 still calls OnClose.
 	Popup bool
+	// NoMinimize leaves out the minimize box (a dialog).
+	NoMinimize bool
 }
 
 // Window is a top-level window and its controls. Its methods, except Post,
@@ -443,6 +445,9 @@ func allowTaskbarCreated(hwnd uintptr) error {
 func (w *Window) style() uintptr {
 	if w.opts.Popup {
 		return wsPopup | wsBorder | wsClipChildren
+	}
+	if w.opts.NoMinimize {
+		return wsOverlapped | wsCaption | wsSysMenu | wsClipChildren
 	}
 	return wsOverlapped | wsCaption | wsSysMenu | wsMinimizeBox | wsClipChildren
 }
@@ -952,6 +957,37 @@ func (w *Window) ctlColor(hdc, child uintptr) (uintptr, bool) {
 // returns the button the user chose (IDOK, IDYes, IDNo). flags are the
 // MB... constants.
 func MessageBox(owner *Window, title, text string, flags uint32) int {
+	s := DialogSpec{Title: title, Text: text, TopMost: flags&MBTopMost != 0}
+	switch flags & 0xF0 {
+	case MBIconError:
+		s.Icon = DialogError
+	case MBIconWarning:
+		s.Icon = DialogWarning
+	case MBIconInformation:
+		s.Icon = DialogInfo
+	case 0x20:
+		s.Icon = DialogQuestion
+	}
+	// No default buttons (MBDefButton2 is ignored): Enter answers nothing.
+	if flags&0xF == MBYesNo {
+		s.Buttons = []DialogButton{
+			{Text: dialogText("no"), Kind: Secondary, Result: IDNo},
+			{Text: dialogText("yes"), Kind: Primary, Result: IDYes},
+		}
+		s.CancelResult = IDNo
+	} else {
+		s.Buttons = []DialogButton{{Text: dialogText("ok"), Kind: Primary, Result: IDOK}}
+		s.CancelResult = IDOK
+	}
+	if r, ok := dialog(owner, s); ok {
+		return r
+	}
+	return nativeMessageBox(owner, title, text, flags)
+}
+
+// nativeMessageBox is the Windows message box, the fallback if a dialog
+// window cannot be made.
+func nativeMessageBox(owner *Window, title, text string, flags uint32) int {
 	enableVisualStyles()
 	var h uintptr
 	if owner != nil && !owner.isDestroyed() {

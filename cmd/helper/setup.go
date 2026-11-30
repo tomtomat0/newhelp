@@ -47,8 +47,11 @@ func subFlags(name string, args []string, add func(fs *flag.FlagSet)) (lang stri
 	}
 	switch *l {
 	case "":
-		return i18n.Detect(), true
+		l := i18n.Detect()
+		winui.SetLanguage(l)
+		return l, true
 	case "de", "en":
+		winui.SetLanguage(*l)
 		return *l, true
 	}
 	winui.MessageBox(nil, title, fmt.Sprintf("--lang must be de or en, not %q", *l), winui.MBIconError)
