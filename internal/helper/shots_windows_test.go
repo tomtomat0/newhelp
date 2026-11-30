@@ -132,7 +132,7 @@ func shotHelper(t *testing.T, state, path string, setup func(u *WindowUI)) {
 		waitUI(t, u, "the question", func() bool { return promptOpen(u) || permOpen(u) })
 	}
 	onUI(t, u, func() { u.w.Show() })
-	time.Sleep(600 * time.Millisecond)
+	time.Sleep(100 * time.Millisecond) // Capture itself waits for a stable picture
 	onUI(t, u, func() {}) // everything posted has run
 	if err := winui.Capture(u.w, path); err != nil {
 		t.Errorf("%s: %v", path, err)
@@ -190,7 +190,7 @@ func shotSetup(t *testing.T, path func(state string) string) {
 		}
 		s.sync(t, func() {})
 		s.sync(t, func() { s.w.Show() })
-		time.Sleep(600 * time.Millisecond)
+		time.Sleep(100 * time.Millisecond) // Capture itself waits for a stable picture
 		if err := winui.Capture(s.w, path(pg.state)); err != nil {
 			t.Errorf("%s: %v", path(pg.state), err)
 		}

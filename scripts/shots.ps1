@@ -12,7 +12,7 @@ $old = $env:RH_SHOTS_DIR
 $env:RH_SHOTS_DIR = $dir
 Push-Location $root
 try {
-    go test -tags uishots -count=1 -run TestShots ./internal/helper ./internal/agent ./internal/supporter
+    go test -tags uishots -p 1 -count=1 -run TestShots ./internal/helper ./internal/agent ./internal/supporter
     if ($LASTEXITCODE -ne 0) { throw "go test failed with exit code $LASTEXITCODE" }
 } finally {
     Pop-Location

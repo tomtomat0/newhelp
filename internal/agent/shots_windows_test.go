@@ -103,7 +103,7 @@ func TestShotsPart(t *testing.T) {
 					waitOn(t, u.ban.w, "the banner", func() bool { return u.ban.shown })
 					captured := make(chan error, 1)
 					winui.SetDialogShotHook(func(w *winui.Window, press func(int)) {
-						time.Sleep(600 * time.Millisecond)
+						time.Sleep(100 * time.Millisecond) // Capture itself waits for a stable picture
 						captured <- winui.Capture(w, path("end"))
 						press(endCancel)
 					})
@@ -158,7 +158,7 @@ func TestShotsPart(t *testing.T) {
 // posted to it has run.
 func settle(t *testing.T, w *winui.Window) {
 	t.Helper()
-	time.Sleep(600 * time.Millisecond)
+	time.Sleep(100 * time.Millisecond) // Capture itself waits for a stable picture
 	on(t, w, func() {})
 }
 

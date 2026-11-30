@@ -97,7 +97,7 @@ func shotApproval(t *testing.T, a Approval, delay time.Duration, path string) {
 	}()
 	select {
 	case d := <-opened:
-		time.Sleep(600 * time.Millisecond)
+		time.Sleep(100 * time.Millisecond) // Capture itself waits for a stable picture
 		if err := winui.Capture(d.w, path); err != nil {
 			t.Errorf("%s: %v", path, err)
 		}
@@ -127,7 +127,7 @@ func shotFeed(t *testing.T, path string) {
 		fw.w.Post(func() { fw.show(e) })
 	}
 	fw.w.Post(func() { fw.list.Select(2) })
-	time.Sleep(800 * time.Millisecond)
+	time.Sleep(100 * time.Millisecond) // Capture itself waits for a stable picture
 	if err := winui.Capture(fw.w, path); err != nil {
 		t.Errorf("%s: %v", path, err)
 	}

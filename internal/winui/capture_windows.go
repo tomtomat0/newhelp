@@ -16,11 +16,15 @@ import (
 var (
 	procPrintWindow      = user32.NewProc("PrintWindow")
 	procCreateDIBSection = gdi32.NewProc("CreateDIBSection")
+	procDwmFlush         = dwmapi.NewProc("DwmFlush")
+	procClientToScreen   = user32.NewProc("ClientToScreen")
 )
 
 const (
 	pwRenderFullContent = 0x00000002
-	captureTries        = 8
+	// captureBudget is how long Capture keeps trying on a busy desktop to get
+	// two equal, complete pictures in a row.
+	captureBudget = 3 * time.Second
 )
 
 // testDPI, if not 0, is the DPI new windows use instead of their monitor's.
@@ -89,13 +93,17 @@ func Capture(w *Window, path string) error {
 	// A window shown a moment ago may not have its composed surface yet, or
 	// only part of it (cards but no controls). Force a synchronous repaint and
 	// capture until two captures in a row are the same and not blank.
+	// Only the client area is compared: the caption (focus, hover and DWM
+	// animations) may change between captures and is not what is tested.
+	client := w.clientRectInWindow()
 	var prev []byte
 	ok := false
-	for try := 0; try < captureTries && !ok; try++ {
+	for deadline := time.Now().Add(captureBudget); !ok && time.Now().Before(deadline); {
 		procRedrawWindow.Call(w.hwnd, 0, 0, rdwInvalidate|rdwUpdateNow|rdwAllChildren|rdwErase)
+		procDwmFlush.Call() // the compositor has the repaint before PrintWindow asks
 		fillSentinel(src)
 		if r, _, _ := procPrintWindow.Call(w.hwnd, dc, pwRenderFullContent); r != 0 && !unpainted(src[len(src)/2:]) {
-			if prev != nil && bytes.Equal(prev, src) {
+			if prev != nil && sameRect(prev, src, cx, client) {
 				ok = true
 				break
 			}
@@ -122,6 +130,36 @@ func Capture(w *Window, path string) error {
 		return err
 	}
 	return f.Close()
+}
+
+// clientRectInWindow is the client area as a rectangle in the pixels of the
+// whole window picture (left, top, right, bottom); the whole window if it
+// cannot be told.
+func (w *Window) clientRectInWindow() rect {
+	cw, ch := w.clientSizePx()
+	wx, wy := w.windowSizePx()
+	var outer rect
+	procGetWindowRect.Call(w.hwnd, uintptr(unsafe.Pointer(&outer)))
+	pt := struct{ X, Y int32 }{}
+	if r, _, _ := procClientToScreen.Call(w.hwnd, uintptr(unsafe.Pointer(&pt))); r == 0 || cw <= 0 || ch <= 0 {
+		return rect{Right: int32(wx), Bottom: int32(wy)}
+	}
+	x, y := pt.X-outer.Left, pt.Y-outer.Top
+	return rect{Left: x, Top: y, Right: min(x+int32(cw), int32(wx)), Bottom: min(y+int32(ch), int32(wy))}
+}
+
+// sameRect reports whether the BGRA pictures a and b, width px wide, are the
+// same inside r.
+func sameRect(a, b []byte, width int, r rect) bool {
+	if len(a) != len(b) || r.Left < 0 || r.Top < 0 || r.Right <= r.Left || r.Bottom <= r.Top {
+		return bytes.Equal(a, b)
+	}
+	for y := int(r.Top); y < int(r.Bottom); y++ {
+		if !bytes.Equal(a[(y*width+int(r.Left))*4:(y*width+int(r.Right))*4], b[(y*width+int(r.Left))*4:(y*width+int(r.Right))*4]) {
+			return false
+		}
+	}
+	return true
 }
 
 // sentinel is a pixel (BGRA) that no palette uses; Capture fills its bitmap
