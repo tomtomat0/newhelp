@@ -338,6 +338,12 @@ func (c *Control) SetDefault() {
 // IsDefault reports whether the button is the default button (SetDefault).
 func (c *Control) IsDefault() bool { return c.w.defID == c.id }
 
+// ClearDefault leaves the window without a default button (UI thread).
+func (w *Window) ClearDefault() { w.defID = 0 }
+
+// DefaultID is the default button's control ID, 0 for none (UI thread).
+func (w *Window) DefaultID() uint16 { return w.defID }
+
 // AddLine appends s to a list box, drops the oldest lines beyond 500 and
 // scrolls to the end.
 func (c *Control) AddLine(s string) {

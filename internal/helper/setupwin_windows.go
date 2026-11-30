@@ -74,6 +74,7 @@ type setupSpec struct {
 	focusBtn     int  // the button that gets the focus; -1 none
 	focusChoice  bool // the first choice gets the focus
 	noClose      bool // the window cannot be closed
+	enterDefault bool // the last (Primary) button is the default: Enter clicks it
 	onClose      func()
 	progressRows int
 }
@@ -242,6 +243,11 @@ func (s *SetupWindow) show(sp setupSpec) {
 	s.noticeText = ""
 	s.page.Store(int32(sp.page))
 	end := s.layout()
+	if sp.enterDefault && len(sp.btns) > 0 {
+		s.btn[1].SetDefault()
+	} else {
+		s.w.ClearDefault()
+	}
 	if sp.progressRows > 0 {
 		s.steps = s.w.Steps(setupMargin, end+setupFootGap, setupInner, s.progressLabels)
 		s.stepCount = len(s.progressLabels)
@@ -448,7 +454,7 @@ func (s *SetupWindow) ShowDone(title, text, primary string, onPrimary, onClose f
 			}
 		}
 		s.show(setupSpec{page: PageDone, heading: title, body: text, onClose: onClose,
-			focusBtn: len(btns) - 1, btns: btns})
+			focusBtn: len(btns) - 1, enterDefault: true, btns: btns})
 	})
 }
 
@@ -460,7 +466,8 @@ func (s *SetupWindow) ShowFailed(title, text string, onRetry, onClose func()) {
 			onClose = s.w.Destroy
 		}
 		s.show(setupSpec{page: PageFailed, heading: title, danger: true, body: text, onClose: onClose,
-			focusBtn: 1,
+			focusBtn:     1,
+			enterDefault: true,
 			btns: []setupBtn{
 				{s.tr("close"), winui.Secondary, false, onClose},
 				{s.tr("try_again"), winui.Primary, false, onRetry},

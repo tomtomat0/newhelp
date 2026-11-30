@@ -536,3 +536,41 @@ func TestSetupDoneNilCloseDestroys(t *testing.T) {
 		t.Fatal("Close with no callback did not end the window")
 	}
 }
+
+// TestSetupEnterDefault: Enter clicks the Primary button on the done and
+// failed pages; the start page and both confirm pages (which lead to UAC or
+// a consequential action) have no default button.
+func TestSetupEnterDefault(t *testing.T) {
+	s := newTestSetup(t, SetupOptions{Lang: "en"})
+	var got []string
+	check := func(name string, want bool) {
+		s.sync(t, func() {
+			def := s.btn[1].IsDefault() && s.btn[1].Visible()
+			if def != want {
+				got = append(got, fmt.Sprintf("%s: default=%v, want %v", name, def, want))
+			}
+			if !want && s.w.DefaultID() != 0 {
+				got = append(got, name+": a default button exists")
+			}
+		})
+	}
+	s.ShowStart(true, func() {}, func() {})
+	check("start", false)
+	s.ShowInstallConfirm("dir", func() {}, func() {})
+	check("install confirm", false)
+	s.ShowUninstallConfirm(func() {}, func() {})
+	check("uninstall confirm", false)
+	s.ShowProgress("run", []string{"a"})
+	check("progress", false)
+	s.ShowDone("T", "b", "Open", func() {}, nil)
+	check("done", true)
+	s.ShowDone("T", "b", "", nil, nil)
+	check("done, lone Close", true)
+	s.ShowFailed("F", "why", func() {}, nil)
+	check("failed", true)
+	s.ShowStart(true, func() {}, func() {})
+	check("start again", false)
+	for _, g := range got {
+		t.Error(g)
+	}
+}

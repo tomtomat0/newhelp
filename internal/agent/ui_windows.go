@@ -460,10 +460,10 @@ func (u *PartUI) newActivity() (*actWin, error) {
 		a.prompt = w.Label(margin+pad, topGap+pad, inner-2*pad, 22, "")
 		a.prompt.SetStyle(winui.StyleHeading)
 		a.prompt.Show(false)
-		// Both Secondary and neither the default; Deny comes first in the Tab
-		// order.
-		a.deny = w.Button(margin, 0, btnMin, btnH, u.text("btn_deny"), nil)
+		// Both Secondary and neither the default; Allow comes first in the Tab
+		// order, as in the other question windows.
 		a.allow = w.Button(margin, 0, btnMin, btnH, u.text("btn_allow"), nil)
+		a.deny = w.Button(margin, 0, btnMin, btnH, u.text("btn_deny"), nil)
 		a.title = w.Label(margin, 0, inner, 20, u.text("activity"))
 		a.title.SetFont(10, true)
 		a.list = w.ListBox(margin, 0, inner, 100)

@@ -463,7 +463,9 @@ func TestPartAskAllow(t *testing.T) {
 		ans := make(chan bool, 1)
 		go func() { ans <- u.AskAllow(context.Background(), "Tom", proto.ModeAuto) }()
 		waitOn(t, act.w, "the Allow prompt", promptOpen)
+		var order []string
 		on(t, act.w, func() {
+			order = act.w.TabOrder()
 			if got, want := act.prompt.Text(), "Tom wants to connect to this PC (automatic – changes without asking). Allow?"; got != want {
 				t.Errorf("prompt %q, want %q", got, want)
 			}
@@ -481,6 +483,18 @@ func TestPartAskAllow(t *testing.T) {
 		})
 		if got := waitBool(t, ans); got != tc.want {
 			t.Errorf("%s: answer %v", tc.click, got)
+		}
+		iAllow, iDeny := -1, -1
+		for i, s := range order {
+			switch s {
+			case u.text("btn_allow"):
+				iAllow = i
+			case u.text("btn_deny"):
+				iDeny = i
+			}
+		}
+		if iAllow < 0 || iDeny < 0 || iAllow > iDeny {
+			t.Errorf("Tab order %q: want Allow before Deny", order)
 		}
 		on(t, act.w, func() {
 			if act.prompt.Visible() || act.allow.Visible() {
