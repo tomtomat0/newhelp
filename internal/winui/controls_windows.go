@@ -28,21 +28,21 @@ const (
 	esWantReturn  = 0x1000
 	emSetLimit    = 0x00C5
 
-	lbsNoIntegralHeight = 0x0100
-	lbsOwnerDrawFixed   = 0x0010
-	lbsHasStrings       = 0x0040
-	lbSetItemHeight     = 0x01A0
-	lbGetItemHeight     = 0x01A1
-	lbAddString         = 0x0180
-	lbDeleteString      = 0x0182
-	lbGetText           = 0x0189
-	lbGetTextLen        = 0x018A
-	lbGetCount          = 0x018B
-	lbSetCurSel         = 0x0186
-	lbGetCurSel         = 0x0188
-	lbGetTopIndex       = 0x018E
-	lbSetHorizExtent    = 0x0194
-	lbSetTopIndex       = 0x0197
+	lbsNoIntegralHeight  = 0x0100
+	lbsOwnerDrawFixed    = 0x0010
+	lbsOwnerDrawVariable = 0x0020
+	lbsHasStrings        = 0x0040
+	lbSetItemHeight      = 0x01A0
+	lbGetItemHeight      = 0x01A1
+	lbAddString          = 0x0180
+	lbDeleteString       = 0x0182
+	lbGetText            = 0x0189
+	lbGetTextLen         = 0x018A
+	lbGetCount           = 0x018B
+	lbSetCurSel          = 0x0186
+	lbGetCurSel          = 0x0188
+	lbGetTopIndex        = 0x018E
+	lbSetTopIndex        = 0x0197
 
 	dtWordBreak   = 0x0010
 	dtCalcRect    = 0x0400
@@ -93,7 +93,7 @@ type Control struct {
 	fg, bg uint32  // own colours, if brush != 0
 	brush  uintptr // background brush for own colours
 
-	extent int // a list box's horizontal extent in pixels
+	measuredW int // the pixel width a list box's row heights were measured for
 
 	bkind     ButtonKind // how a button is drawn
 	shield    bool       // a button shows the shield before its text
@@ -158,8 +158,7 @@ func (w *Window) CheckBox(x, y, cx, cy int, text string, onChange func(bool)) *C
 // a leading "HH:MM " in muted text, and a rounded border that the window
 // draws just outside the control's rectangle.
 func (w *Window) ListBox(x, y, cx, cy int) *Control {
-	c := w.add(kindListBox, "LISTBOX", lbsNoIntegralHeight|lbsOwnerDrawFixed|lbsHasStrings|wsVScroll|wsHScroll|wsTabStop, 0, x, y, cx, cy, "")
-	c.send(lbSetItemHeight, 0, uintptr(w.px(rowHeight)))
+	c := w.add(kindListBox, "LISTBOX", lbsNoIntegralHeight|lbsOwnerDrawVariable|lbsHasStrings|wsVScroll|wsTabStop, 0, x, y, cx, cy, "")
 	c.SetStyle(StyleBody)
 	c.applyRegion()
 	c.applyListTheme()
@@ -347,7 +346,7 @@ func (c *Control) AddLine(s string) {
 	for ; n > maxLines; n-- {
 		c.send(lbDeleteString, 0, 0)
 	}
-	c.widen(s)
+	c.send(lbSetItemHeight, uintptr(max(n-1, 0)), uintptr(c.rowHeightPx(s)))
 	c.send(lbSetTopIndex, uintptr(max(n-1, 0)), 0)
 }
 
@@ -376,14 +375,6 @@ func (c *Control) Selected() int {
 // Select selects line i of a list box; -1 selects none.
 func (c *Control) Select(i int) {
 	c.send(lbSetCurSel, uintptr(i), 0)
-}
-
-// widen makes a list box scroll sideways far enough for line s.
-func (c *Control) widen(s string) {
-	if w := c.textWidth(s) + c.w.px(2*listPadX+timeGap); w > c.extent {
-		c.extent = w
-		c.send(lbSetHorizExtent, uintptr(w), 0)
-	}
 }
 
 // TextWidth returns the width in DIPs of s on one line in the control's
@@ -460,11 +451,7 @@ func (c *Control) applyFont() {
 		procDeleteObject.Call(old)
 	}
 	if c.kind == kindListBox {
-		c.extent = 0
-		c.send(lbSetHorizExtent, 0, 0)
-		for _, l := range c.Lines() {
-			c.widen(l)
-		}
+		c.remeasure()
 	}
 }
 
@@ -553,6 +540,7 @@ func (c *Control) Move(x, y, cx, cy int) {
 	procMoveWindow.Call(c.hwnd, uintptr(c.w.px(x)), uintptr(c.w.px(y)), uintptr(c.w.px(cx)), uintptr(c.w.px(cy)), 1)
 	if c.kind == kindListBox {
 		c.applyRegion()
+		c.remeasure()
 		procInvalidateRect.Call(c.w.hwnd, 0, 1)
 	}
 }
@@ -562,10 +550,13 @@ func (c *Control) Move(x, y, cx, cy int) {
 func (c *Control) layout() {
 	procMoveWindow.Call(c.hwnd, uintptr(c.w.px(c.x)), uintptr(c.w.px(c.y)), uintptr(c.w.px(c.cx)), uintptr(c.w.px(c.cy)), 1)
 	if c.kind == kindListBox {
-		c.send(lbSetItemHeight, 0, uintptr(c.w.px(rowHeight)))
 		c.applyRegion()
 	}
 	c.applyFont()
+	if c.kind == kindListBox {
+		c.measuredW = 0
+		c.remeasure()
+	}
 }
 
 // rectPx returns the control's position in its window's client area and

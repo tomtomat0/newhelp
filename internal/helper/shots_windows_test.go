@@ -82,7 +82,7 @@ func TestShotsHelper(t *testing.T) {
 					go u.AskPermanent(context.Background(), install.Question{Supporter: "Tom",
 						Note: "damit ich die Sicherungen weiter betreuen kann"})
 				})
-				shotSetup(t, path, pal.name == "hc")
+				shotSetup(t, path)
 			})
 		}
 	}
@@ -140,7 +140,7 @@ func shotHelper(t *testing.T, state, path string, setup func(u *WindowUI)) {
 }
 
 // shotSetup captures the setup window's pages.
-func shotSetup(t *testing.T, path func(state string) string, blackWindow bool) {
+func shotSetup(t *testing.T, path func(state string) string) {
 	t.Helper()
 	type made struct {
 		s   *SetupWindow
@@ -184,12 +184,6 @@ func shotSetup(t *testing.T, path func(state string) string, blackWindow bool) {
 		{"setup-failed", func() { s.ShowFailed(tr("inst_failed_title"), "Zugriff verweigert", nil, nil) }, nil},
 		{"setup-uninstall", func() { s.ShowUninstallConfirm(nil, nil) }, nil},
 	} {
-		if blackWindow && pg.state == "setup-progress" {
-			// Capture takes an all-black lower half for an unpainted window, and
-			// this page has no button there.
-			t.Log("skipping the progress page on a black window")
-			continue
-		}
 		pg.show()
 		if pg.after != nil {
 			pg.after()

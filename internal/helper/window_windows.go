@@ -72,6 +72,7 @@ type WindowUI struct {
 	codeTitle, code, hint *winui.Control
 	codeCard, askCard     *winui.Card
 	need                  int  // the client height the last layout wanted (tests read it)
+	connNow               bool // someone is connected (the pill may still be hidden)
 	laying                bool // layout is running (it can resize the window, which calls it again)
 	active                bool // someone has connected: the activity parts are shown
 	newCode               *winui.Control
@@ -253,11 +254,32 @@ func (u *WindowUI) layout() {
 	}
 	u.laying = true
 	defer func() { u.laying = false }()
+	if !u.layoutMode(false) {
+		// Too little room (a small screen at 200 %): the tight form. It drops
+		// the status line (the activity list says the same), shrinks the list
+		// and the air, and the setup panel, the tallest part, also gives up
+		// the pill and shares its button row with End session.
+		u.layoutMode(true)
+	}
+}
 
+// layoutMode places the parts; compact is the tight form for a small screen. It
+// reports whether the window got the height it wanted (UI thread).
+func (u *WindowUI) layoutMode(compact bool) bool {
 	q, open := u.asker.Current()
 	panel := open && q.permanent
-	u.status.Show(!panel && u.status.Text() != "")
+	pad, gapY, secGap, topGap := pad, gapY, secGap, topGap
+	if compact {
+		pad, gapY, secGap, topGap = 12, 4, 8, 12
+	}
+	u.pill.Show(u.connNow && !(compact && panel))
+	u.modeText.Show(u.connNow && !(compact && panel))
+	minAct := minActivity
+	if compact {
+		minAct = 28
+	}
 	group := u.active && !panel
+	u.status.Show(!panel && u.status.Text() != "" && !(compact && group))
 	for _, c := range []*winui.Control{u.screen, u.actTitle, u.activity} {
 		c.Show(group)
 	}
@@ -310,10 +332,18 @@ func (u *WindowUI) layout() {
 		} else {
 			cy += fit(u.prompt, cx, cy, cw) + gapY + 4
 		}
-		aw := max(btnMin, u.allow.TextWidth(u.allow.Text())+2*20+2*ring)
-		dw := max(btnMin, u.deny.TextWidth(u.deny.Text())+2*20+2*ring)
+		bmin, bpad := btnMin, 20
+		if compact {
+			bmin, bpad = 80, 12 // three buttons share the row
+		}
+		aw := max(bmin, u.allow.TextWidth(u.allow.Text())+2*bpad+2*ring)
+		dw := max(bmin, u.deny.TextWidth(u.deny.Text())+2*bpad+2*ring)
 		u.allow.Move(cx-ring, cy-ring, aw, btnH)
 		u.deny.Move(cx-ring+aw+btnGap, cy-ring, dw, btnH)
+		if compact && panel {
+			ew := max(bmin, u.end.TextWidth(u.end.Text())+2*bpad+2*ring)
+			u.end.Move(margin+inner-pad+ring-ew, cy-ring, ew, btnH)
+		}
 		cy += btnH - 2*ring + pad
 		u.askCard.Move(margin, y, inner, cy-y)
 		y = cy + secGap
@@ -329,25 +359,35 @@ func (u *WindowUI) layout() {
 	// The window is as high as the parts above and the bottom row need, but
 	// never less than winHeight.
 	need := y + 12 + btnH + below
+	if compact && panel {
+		need = y + 12
+	}
 	sh := checkH
 	if group {
 		sh = fitCheck(u.screen, margin, y, inner)
-		need = y + minActivity + 10 + sh + 12 + btnH + below
+		need = y + minAct + 10 + sh + 12 + btnH + below
 	}
-	u.need = max(winHeight, need)
-	if _, cur := u.w.ClientSize(); cur != u.need {
-		u.w.SetClientSize(winWidth, u.need)
+	u.need = need
+	want := max(winHeight, need)
+	if compact && panel {
+		want = need
+	}
+	if _, cur := u.w.ClientSize(); cur != want {
+		u.w.SetClientSize(winWidth, want)
 	}
 	_, height := u.w.ClientSize()
 
 	endY := height - below - btnH
-	ew := max(btnMin, u.end.TextWidth(u.end.Text())+2*20+2*ring)
-	u.end.Move(winWidth-margin+ring-ew, endY, ew, btnH)
+	if !(compact && panel) {
+		ew := max(btnMin, u.end.TextWidth(u.end.Text())+2*20+2*ring)
+		u.end.Move(winWidth-margin+ring-ew, endY, ew, btnH)
+	}
 	if group {
 		scrY := endY - 10 - sh
 		u.screen.Move(margin, scrY, inner, sh)
-		u.activity.Move(margin, y, inner, max(scrY-10-y, minActivity))
+		u.activity.Move(margin, y, inner, max(scrY-10-y, minAct))
 	}
+	return height >= u.need
 }
 
 // post runs f on the UI thread, then lays the window out again.
@@ -386,6 +426,7 @@ func (u *WindowUI) close() {
 // muted mode next to it, and End session as a Danger button; nobody is
 // connected: no pill, End session Secondary (UI thread).
 func (u *WindowUI) setBanner(connected bool) {
+	u.connNow = connected
 	u.pill.Show(connected)
 	u.modeText.Show(connected)
 	if connected {

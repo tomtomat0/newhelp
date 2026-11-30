@@ -208,6 +208,64 @@ func (w *Window) measureItem(lp uintptr) bool {
 	return true
 }
 
+// listScroll is the width in DIPs a row keeps free for the vertical scroll
+// bar, whether it is shown or not (so a row never wraps differently when the
+// bar comes).
+const listScroll = 17
+
+// rowLayout returns, for a row's text, the stamp (or ""), the rest, the
+// stamp's width in pixels and the pixel width the rest wraps in.
+func (c *Control) rowLayout(line string) (stamp, rest string, stampW, avail int) {
+	w := c.w
+	rest = line
+	if st, r, ok := splitTime(line); ok {
+		stamp, rest = st, r
+		stampW = c.textWidth(stamp) + w.px(timeGap)
+	}
+	avail = max(w.px(c.cx)-w.px(listScroll)-w.px(2*listPadX)-stampW, w.px(40))
+	return
+}
+
+// textHeightPx measures s wrapped at width px in the control's font, the way
+// paintListItem draws it.
+func (c *Control) textHeightPx(s string, width int) int {
+	hdc, _, _ := procGetDC.Call(c.hwnd)
+	if hdc == 0 {
+		return 0
+	}
+	defer procReleaseDC.Call(c.hwnd, hdc)
+	old, _, _ := procSelectObject.Call(hdc, c.currentFont())
+	defer procSelectObject.Call(hdc, old)
+	if s == "" {
+		s = " "
+	}
+	r := rect{Right: int32(width)}
+	procDrawTextW.Call(hdc, uintptr(unsafe.Pointer(utf16Ptr(s))), ^uintptr(0), uintptr(unsafe.Pointer(&r)),
+		dtCalcRect|dtWordBreak|dtNoPrefix)
+	return int(r.Bottom - r.Top)
+}
+
+// rowHeightPx is the height in pixels of a row showing line: one row, or as
+// many lines as its text wraps to.
+func (c *Control) rowHeightPx(line string) int {
+	_, rest, _, avail := c.rowLayout(line)
+	return max(c.w.px(rowHeight), c.textHeightPx(rest, avail)+c.w.px(8)+c.w.border())
+}
+
+// remeasure sets every row's height for the list box's current width and
+// font, if the width changed since the last time.
+func (c *Control) remeasure() {
+	wpx := c.w.px(c.cx)
+	if wpx == c.measuredW {
+		return
+	}
+	c.measuredW = wpx
+	for i, l := range c.Lines() {
+		c.send(lbSetItemHeight, uintptr(i), uintptr(c.rowHeightPx(l)))
+	}
+	c.redraw()
+}
+
 // paintListItem draws one row of an owner-drawn list box: the row colour
 // (accent surface when selected), a time in muted text, the text, the divider
 // under the row and, for keyboard focus, the accent ring.
@@ -243,16 +301,17 @@ func (c *Control) paintListItem(dis *drawItemStruct) {
 		fillSolid(dc, rect{full.Left, full.Bottom - bw, full.Right, full.Bottom}, p.Divider)
 	}
 	font := c.currentFont()
+	stamp, rest, stampW, avail := c.rowLayout(line)
 	x := full.Left + int32(w.px(listPadX))
-	flags := uintptr(dtSingleLine | dtVCenter | dtNoPrefix)
-	at := func(left int32) rect { return rect{left, full.Top, full.Right, full.Bottom - bw} }
-	if stamp, rest, ok := splitTime(line); ok {
-		m := drawText(dc, stamp, font, muted, at(x), flags|dtCalcRect)
-		drawText(dc, stamp, font, muted, at(x), flags)
-		x += (m.Right - m.Left) + int32(w.px(timeGap))
-		line = rest
+	flags := uintptr(dtNoPrefix)
+	// The text wraps; it and the time start at the same height, centred in
+	// the row.
+	th := int32(c.textHeightPx(rest, avail))
+	top := full.Top + (full.Bottom-full.Top-bw-th)/2
+	if stamp != "" {
+		drawText(dc, stamp, font, muted, rect{x, top, x + int32(stampW), top + th}, flags|dtSingleLine)
 	}
-	drawText(dc, line, font, text, at(x), flags)
+	drawText(dc, rest, font, text, rect{x + int32(stampW), top, x + int32(stampW) + int32(avail), top + th + 2}, flags|dtWordBreak)
 	if focus {
 		strokeRoundRect(dc, full, 0, w.px(ringWidth), p.Accent)
 	}

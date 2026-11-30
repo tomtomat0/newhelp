@@ -667,32 +667,29 @@ func TestWindowUIMoveTo(t *testing.T) {
 	})
 }
 
-// layoutProblems returns winui.Overlaps for u, on its UI thread, after moving
-// the window to the primary monitor's corner and laying it out again. A screen
-// can be too small for the window at 200 %: the test is skipped then.
+// layoutProblems returns winui.Overlaps for u, on its UI thread.
 func layoutProblems(t *testing.T, u *WindowUI) []string {
 	t.Helper()
 	var p []string
-	var have, need int
 	onUI(t, u, func() {
-		u.MoveTo(0, 0)
-		u.layout()
 		p = winui.Overlaps(u.w)
-		_, have = u.w.ClientSize()
-		need = u.need
+		cx0, cy0 := u.w.ClientSize()
+		t.Logf("client %dx%d DIPs, wanted %d", cx0, cy0, u.need)
+		if len(p) > 0 {
+			cx, cy := u.w.ClientSize()
+			p = append(p, fmt.Sprintf("client %dx%d DIPs, wanted %d", cx, cy, u.need))
+		}
 	})
-	if len(p) > 0 && have < need {
-		t.Skipf("the screen allows %d DIPs, the window needs %d", have, need)
-	}
 	return p
 }
 
 // TestWindowLayoutNoOverlap: in every state, in German, at 100 % and 200 %,
-// with the longest supporter name and note, no control overlaps another or
-// leaves the window.
+// with the longest supporter name and note the window shows (both cut to
+// maxNote characters), no control overlaps another or leaves the window, even
+// on a screen about 520 DIPs high at 200 %.
 func TestWindowLayoutNoOverlap(t *testing.T) {
-	long := strings.Repeat("Wolfgang ", 14)[:120]
-	note := strings.Repeat("Drucker einrichten ", 22)[:400]
+	long := strings.Repeat("Wolfgang ", 14)[:maxNote]
+	note := strings.Repeat("Drucker einrichten ", 22)[:maxNote]
 	for _, dpi := range []uint32{96, 192} {
 		t.Run(fmt.Sprintf("dpi%d", dpi), func(t *testing.T) {
 			winui.SetDPIForTest(dpi)
@@ -725,6 +722,7 @@ func TestWindowLayoutNoOverlap(t *testing.T) {
 				if p := layoutProblems(t, u); len(p) > 0 {
 					t.Errorf("overlaps: %q", p)
 				}
+				tightCheck(t, u)
 				onUI(t, u, func() { u.deny.Click() })
 				waitBool(t, ans)
 			})
@@ -736,10 +734,31 @@ func TestWindowLayoutNoOverlap(t *testing.T) {
 				if p := layoutProblems(t, u); len(p) > 0 {
 					t.Errorf("overlaps: %q", p)
 				}
+				tightCheck(t, u)
 				onUI(t, u, func() { u.deny.Click() })
 				waitPerm(t, ans)
 			})
 		})
+	}
+}
+
+// tightCheck lays u out in its tight form, which a screen about 520 DIPs high
+// at 200 % gets: at most 500 DIPs high, and no overlaps either.
+func tightCheck(t *testing.T, u *WindowUI) {
+	t.Helper()
+	var tight []string
+	var need int
+	onUI(t, u, func() {
+		u.laying = true
+		defer func() { u.laying = false }()
+		u.layoutMode(true)
+		tight, need = winui.Overlaps(u.w), u.need
+	})
+	if need > 500 {
+		t.Errorf("the tight form wants %d DIPs, at most 500", need)
+	}
+	if len(tight) > 0 {
+		t.Errorf("tight form overlaps: %q", tight)
 	}
 }
 

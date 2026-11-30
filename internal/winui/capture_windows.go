@@ -93,8 +93,8 @@ func Capture(w *Window, path string) error {
 	ok := false
 	for try := 0; try < captureTries && !ok; try++ {
 		procRedrawWindow.Call(w.hwnd, 0, 0, rdwInvalidate|rdwUpdateNow|rdwAllChildren|rdwErase)
-		clear(src)
-		if r, _, _ := procPrintWindow.Call(w.hwnd, dc, pwRenderFullContent); r != 0 && !blank(src[len(src)/2:]) {
+		fillSentinel(src)
+		if r, _, _ := procPrintWindow.Call(w.hwnd, dc, pwRenderFullContent); r != 0 && !unpainted(src[len(src)/2:]) {
 			if prev != nil && bytes.Equal(prev, src) {
 				ok = true
 				break
@@ -124,11 +124,24 @@ func Capture(w *Window, path string) error {
 	return f.Close()
 }
 
-// blank reports whether every pixel of a BGRA bitmap is black. Capture
-// looks at the lower half of the window, below the caption.
-func blank(bgra []byte) bool {
+// sentinel is a pixel (BGRA) that no palette uses; Capture fills its bitmap
+// with it so it can tell a window that was not painted from one painted black
+// (high contrast).
+var sentinel = [4]byte{0x5A, 0xA5, 0x5A, 0x00}
+
+// fillSentinel fills a BGRA bitmap with the sentinel pixel.
+func fillSentinel(bgra []byte) {
 	for i := 0; i+3 < len(bgra); i += 4 {
-		if bgra[i] != 0 || bgra[i+1] != 0 || bgra[i+2] != 0 {
+		copy(bgra[i:i+4], sentinel[:])
+	}
+}
+
+// unpainted reports whether every pixel of a BGRA bitmap is still the
+// sentinel, that is, nothing was drawn into it. Capture looks at the lower
+// half of the window, below the caption.
+func unpainted(bgra []byte) bool {
+	for i := 0; i+3 < len(bgra); i += 4 {
+		if bgra[i] != sentinel[0] || bgra[i+1] != sentinel[1] || bgra[i+2] != sentinel[2] {
 			return false
 		}
 	}

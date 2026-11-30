@@ -6,6 +6,7 @@ import (
 	"path/filepath"
 	"reflect"
 	"slices"
+	"strings"
 	"testing"
 	"time"
 )
@@ -125,7 +126,7 @@ func TestListLinesUnchanged(t *testing.T) {
 		t.Errorf("Lines() = %q", got)
 	}
 	s, _, _ := procGetWindowLongPtrW.Call(list.hwnd, gwlStyle)
-	if s&lbsOwnerDrawFixed == 0 || s&lbsHasStrings == 0 {
+	if s&lbsOwnerDrawVariable == 0 || s&lbsHasStrings == 0 {
 		t.Errorf("list style %x is not owner-drawn with strings", s)
 	}
 	ex, _, _ := procGetWindowLongPtrW.Call(list.hwnd, gwlExStyle)
@@ -143,6 +144,38 @@ func TestListRowHeight(t *testing.T) {
 	h := int(list.send(lbGetItemHeight, 0, 0))
 	if h != w.px(28) {
 		t.Errorf("row height %d, want %d", h, w.px(28))
+	}
+}
+
+// TestListWrapsLongRows: a long line wraps into a taller row instead of being
+// cut off or scrolled sideways: no horizontal scroll bar, short rows keep
+// their height, and a narrower list makes the row taller still.
+func TestListWrapsLongRows(t *testing.T) {
+	var list *Control
+	w := testWindow(t, Options{Title: "wrap", Width: 320, Height: 300}, func(w *Window) {
+		list = w.ListBox(10, 10, 250, 200)
+		list.AddLine("02:44  short")
+		list.AddLine("02:45  " + strings.Repeat("a long line that has to wrap ", 6))
+	})
+	s, _, _ := procGetWindowLongPtrW.Call(list.hwnd, gwlStyle)
+	if s&wsHScroll != 0 {
+		t.Error("list box has a horizontal scroll bar")
+	}
+	var short, long, narrow int
+	onUI(t, w, func() {
+		short = int(list.send(lbGetItemHeight, 0, 0))
+		long = int(list.send(lbGetItemHeight, 1, 0))
+		list.Move(10, 10, 150, 200)
+		narrow = int(list.send(lbGetItemHeight, 1, 0))
+	})
+	if short != w.px(28) {
+		t.Errorf("short row %d, want %d", short, w.px(28))
+	}
+	if long < 3*short {
+		t.Errorf("long row %d is not several lines high (short %d)", long, short)
+	}
+	if narrow <= long {
+		t.Errorf("row %d after narrowing, was %d", narrow, long)
 	}
 }
 
@@ -176,6 +209,36 @@ func TestOverlaps(t *testing.T) {
 	onUI(t, w3, func() { got = Overlaps(w3) })
 	if len(got) != 1 || got[0] != "Far|"+outsideName {
 		t.Errorf("past the edge: %q", got)
+	}
+}
+
+// TestCaptureBlackWindow: a window painted black (a high-contrast theme) with
+// nothing on its lower half is a valid picture; only an unpainted bitmap is
+// refused.
+func TestCaptureBlackWindow(t *testing.T) {
+	hc := HighContrastPalette(func(i int) uint32 {
+		if i == 8 || i == 13 || i == 14 || i == 17 {
+			return RGB(255, 255, 255)
+		}
+		return 0
+	})
+	SetPaletteForTest(&hc)
+	t.Cleanup(func() { SetPaletteForTest(nil) })
+	w := testWindow(t, Options{Title: "black", Width: 300, Height: 200}, func(w *Window) {
+		w.Label(10, 10, 200, 20, "top only")
+	})
+	onUI(t, w, func() { w.Show() })
+	if err := Capture(w, filepath.Join(t.TempDir(), "b.png")); err != nil {
+		t.Fatal(err)
+	}
+	px := make([]byte, 16)
+	fillSentinel(px)
+	if !unpainted(px) {
+		t.Error("an untouched bitmap counts as painted")
+	}
+	px[0] = 0
+	if unpainted(px) {
+		t.Error("a black pixel counts as unpainted")
 	}
 }
 
