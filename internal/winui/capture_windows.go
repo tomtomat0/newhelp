@@ -1,11 +1,13 @@
 package winui
 
 import (
+	"bytes"
 	"errors"
 	"image"
 	"image/png"
 	"os"
 	"sync/atomic"
+	"time"
 	"unsafe"
 )
 
@@ -16,7 +18,10 @@ var (
 	procCreateDIBSection = gdi32.NewProc("CreateDIBSection")
 )
 
-const pwRenderFullContent = 0x00000002
+const (
+	pwRenderFullContent = 0x00000002
+	captureTries        = 8
+)
 
 // testDPI, if not 0, is the DPI new windows use instead of their monitor's.
 var testDPI atomic.Uint32
@@ -81,19 +86,25 @@ func Capture(w *Window, path string) error {
 	old, _, _ := procSelectObject.Call(dc, bmp)
 	defer procSelectObject.Call(dc, old)
 	src := unsafe.Slice((*byte)(bits), cx*cy*4) // BGRA, top-down
-	// A window shown a moment ago may not have its composed surface yet and
-	// comes out black; PrintWindow without PW_RENDERFULLCONTENT asks the
-	// window to paint itself (WM_PRINT), which always works.
+	// A window shown a moment ago may not have its composed surface yet, or
+	// only part of it (cards but no controls). Force a synchronous repaint and
+	// capture until two captures in a row are the same and not blank.
+	var prev []byte
 	ok := false
-	for _, flags := range []uintptr{pwRenderFullContent, 0} {
+	for try := 0; try < captureTries && !ok; try++ {
+		procRedrawWindow.Call(w.hwnd, 0, 0, rdwInvalidate|rdwUpdateNow|rdwAllChildren|rdwErase)
 		clear(src)
-		if r, _, _ := procPrintWindow.Call(w.hwnd, dc, flags); r != 0 && !blank(src[len(src)/2:]) {
-			ok = true
-			break
+		if r, _, _ := procPrintWindow.Call(w.hwnd, dc, pwRenderFullContent); r != 0 && !blank(src[len(src)/2:]) {
+			if prev != nil && bytes.Equal(prev, src) {
+				ok = true
+				break
+			}
+			prev = append(prev[:0], src...)
 		}
+		time.Sleep(40 * time.Millisecond)
 	}
 	if !ok {
-		return errors.New("PrintWindow produced no picture")
+		return errors.New("PrintWindow gave no complete, stable picture")
 	}
 	img := image.NewNRGBA(image.Rect(0, 0, cx, cy))
 	for i := 0; i < cx*cy; i++ {

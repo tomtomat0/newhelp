@@ -205,20 +205,21 @@ func TestCapturePNG(t *testing.T) {
 	if b := img.Bounds(); b.Dx() != cx || b.Dy() != cy {
 		t.Errorf("png %v, window %dx%d", b, cx, cy)
 	}
-	// The card's fill must be in the picture (not a blank capture).
+	// The card's fill and the button's (surface) fill must both be in the
+	// picture: a frame with the card but empty controls must not pass.
 	p := w.Palette()
-	found := false
-	for y := img.Bounds().Min.Y; y < img.Bounds().Max.Y && !found; y += 4 {
-		for x := img.Bounds().Min.X; x < img.Bounds().Max.X; x += 4 {
+	seen := map[uint32]bool{}
+	for y := img.Bounds().Min.Y; y < img.Bounds().Max.Y; y += 2 {
+		for x := img.Bounds().Min.X; x < img.Bounds().Max.X; x += 2 {
 			r, g, b, _ := img.At(x, y).RGBA()
-			if uint32(r>>8)|uint32(g>>8)<<8|uint32(b>>8)<<16 == p.AccentSurface {
-				found = true
-				break
-			}
+			seen[uint32(r>>8)|uint32(g>>8)<<8|uint32(b>>8)<<16] = true
 		}
 	}
-	if !found {
+	if !seen[p.AccentSurface] {
 		t.Error("the card colour is not in the captured picture")
+	}
+	if !seen[p.Surface] {
+		t.Error("the button is not in the captured picture")
 	}
 }
 
