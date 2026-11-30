@@ -111,20 +111,52 @@ func TestExecutorTimeoutKillsTree(t *testing.T) {
 
 func TestExecutorCancelKillsTree(t *testing.T) {
 	t.Parallel()
-	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
+	// Cancel only once the script has started its child (it writes the pid
+	// file then): a cold powershell.exe start can take seconds, and a fixed
+	// timeout would cancel before there is a tree to kill.
+	pidFile := filepath.Join(t.TempDir(), "pid.txt")
+	script := pingChildScript[:strings.LastIndex(pingChildScript, "; Start-Sleep")] +
+		"; Set-Content -LiteralPath '" + pidFile + "' -Value $p.Id; Start-Sleep 60"
+	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
+	type out struct {
+		res ExecResult
+		err error
+	}
+	done := make(chan out, 1)
+	go func() {
+		res, err := NewPowerShellExecutor(1<<20).Run(ctx, script, time.Minute)
+		done <- out{res, err}
+	}()
+	deadline := time.Now().Add(30 * time.Second)
+	for {
+		if b, err := os.ReadFile(pidFile); err == nil && len(strings.TrimSpace(string(b))) > 0 {
+			break
+		}
+		if time.Now().After(deadline) {
+			cancel()
+			t.Fatal("the script never started its child")
+		}
+		time.Sleep(20 * time.Millisecond)
+	}
 	start := time.Now()
-	res, err := NewPowerShellExecutor(1<<20).Run(ctx, pingChildScript, time.Minute)
+	cancel()
+	var o out
+	select {
+	case o = <-done:
+	case <-time.After(10 * time.Second):
+		t.Fatal("Run did not return after the cancel")
+	}
 	if elapsed := time.Since(start); elapsed > 5*time.Second {
-		t.Fatalf("Run took %v", elapsed)
+		t.Fatalf("Run took %v after the cancel", elapsed)
 	}
-	if !errors.Is(err, context.DeadlineExceeded) {
-		t.Fatalf("err = %v, want the context's error", err)
+	if !errors.Is(o.err, context.Canceled) {
+		t.Fatalf("err = %v, want the context's error", o.err)
 	}
-	if res.TimedOut {
+	if o.res.TimedOut {
 		t.Fatal("a cancelled run must not report TimedOut")
 	}
-	assertExited(t, childPID(t, res.Stdout))
+	assertExited(t, childPID(t, o.res.Stdout))
 }
 
 func TestExecutorTruncates(t *testing.T) {

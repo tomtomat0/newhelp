@@ -338,3 +338,36 @@ func TestApprovalKinds(t *testing.T) {
 		}
 	})
 }
+
+// TestApprovalDialogEscDeclines: Esc, through the dialog's message loop (a
+// WM_KEYDOWN that IsDialogMessage turns into IDCANCEL) and as the WM_COMMAND
+// itself, declines with (false, nil), also once Approve is enabled.
+func TestApprovalDialogEscDeclines(t *testing.T) {
+	const vkEscape, wmCommand, idCancel = 0x1B, 0x0111, 2
+	for _, tc := range []struct {
+		name string
+		send func(d *approvalDialog)
+	}{
+		{"WM_KEYDOWN", func(d *approvalDialog) {
+			testPostMessageW.Call(d.w.Handle(), testWMKeyDown, vkEscape, 0)
+			testPostMessageW.Call(d.w.Handle(), testWMKeyUp, vkEscape, 0xC0000000)
+		}},
+		{"IDCANCEL", func(d *approvalDialog) {
+			testPostMessageW.Call(d.w.Handle(), wmCommand, idCancel, 0)
+		}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			d, done := testDialog(t, context.Background(), runApproval("Restart-Service Spooler", "r"), 0)
+			var enabled bool
+			onDialog(t, d, func() { enabled = d.approve.Enabled() })
+			if !enabled {
+				t.Error("Approve disabled with no delay")
+			}
+			tc.send(d)
+			if r := waitResult(t, done); r.ok || r.err != nil {
+				t.Fatalf("showApproval = %v, %v after Esc; want false, nil", r.ok, r.err)
+			}
+			waitGone(t, d)
+		})
+	}
+}
