@@ -29,11 +29,13 @@ func TestTrayMenuItems(t *testing.T) {
 			{Text: "End session", Disabled: true, OnClick: func() { ran <- "end" }},
 		})
 		if got := len(w.TrayMenu()); got != 3 {
-			t.Fatalf("TrayMenu has %d items, want 3", got)
+			t.Errorf("TrayMenu has %d items, want 3", got)
+			return
 		}
 		m := buildMenu(w.TrayMenu())
 		if m == 0 {
-			t.Fatal("no menu built")
+			t.Error("no menu built")
+			return
 		}
 		defer procDestroyMenu.Call(m)
 		if n, _, _ := procGetMenuItemCount.Call(m); n != 3 {
@@ -81,6 +83,7 @@ func TestTrayIconKinds(t *testing.T) {
 	appIcon, _, _ := procLoadIconW.Call(0, idiApplication)
 	infoIcon, _, _ := procLoadIconW.Call(0, idiInformation)
 	w := testWindow(t, Options{Title: "test", Width: 300, Height: 200}, nil)
+	var skip string
 	onUI(t, w, func() {
 		if got := w.trayData(nifIcon, "").Icon; got != infoIcon {
 			t.Errorf("default tray icon %#x, want the information icon %#x", got, infoIcon)
@@ -90,7 +93,8 @@ func TestTrayIconKinds(t *testing.T) {
 			t.Errorf("idle tray icon %#x, want the application icon %#x", got, appIcon)
 		}
 		if err := w.AddTray("RemoteHelp test"); err != nil {
-			t.Skipf("no notification area: %v", err)
+			skip = "no notification area: " + err.Error()
+			return
 		}
 		w.SetTrayIcon(TrayConnected)
 		if got := w.trayData(nifIcon, "").Icon; got != infoIcon {
@@ -101,6 +105,9 @@ func TestTrayIconKinds(t *testing.T) {
 		}
 		w.RemoveTray()
 	})
+	if skip != "" {
+		t.Skip(skip)
+	}
 }
 
 // TestStart: Start makes the window on its own locked thread, runs setup

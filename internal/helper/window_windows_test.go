@@ -360,7 +360,8 @@ func TestWindowUIActivityGerman(t *testing.T) {
 			"Systeminformationen gelesen: Treiber prüfen",
 		}
 		if len(lines) != len(want) {
-			t.Fatalf("activity %q, want %d lines", lines, len(want))
+			t.Errorf("activity %q, want %d lines", lines, len(want))
+			return
 		}
 		for i, l := range lines {
 			if !activityLine.MatchString(l) || l[7:] != want[i] {

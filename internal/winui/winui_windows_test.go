@@ -155,7 +155,8 @@ func TestControlsText(t *testing.T) {
 		}
 		lines := list.Lines()
 		if len(lines) != 500 {
-			t.Fatalf("list has %d lines, want the last 500", len(lines))
+			t.Errorf("list has %d lines, want the last 500", len(lines))
+			return
 		}
 		if lines[0] != "line 5" || lines[499] != "line 504" {
 			t.Errorf("list keeps %q..%q, want line 5..line 504", lines[0], lines[499])
@@ -342,9 +343,11 @@ func expect[T comparable](t *testing.T, ch <-chan T, want T) {
 
 func TestTray(t *testing.T) {
 	w := testWindow(t, Options{Title: "test", Width: 300, Height: 200}, nil)
+	var skip string
 	onUI(t, w, func() {
 		if err := w.AddTray("RemoteHelp test"); err != nil {
-			t.Skipf("no notification area: %v", err)
+			skip = "no notification area: " + err.Error()
+			return
 		}
 		w.SetTrayTip(strings.Repeat("long tooltip ", 20)) // cut, not overflowing
 		if !w.trayOn {
@@ -355,6 +358,9 @@ func TestTray(t *testing.T) {
 			t.Error("tray icon on after RemoveTray")
 		}
 	})
+	if skip != "" {
+		t.Skip(skip)
+	}
 }
 
 // TestStructSizes checks the Win32 structures against their sizes in C on
@@ -437,10 +443,12 @@ func TestFullSizeWhenItFits(t *testing.T) {
 
 func TestTrayClickRestores(t *testing.T) {
 	w := testWindow(t, Options{Title: "test", Width: 300, Height: 200}, nil)
+	var skip string
 	onUI(t, w, func() {
 		procShowWindow.Call(w.hwnd, 7) // SW_SHOWMINNOACTIVE
 		if ic, _, _ := procIsIconic.Call(w.hwnd); ic == 0 {
-			t.Skip("window could not be minimised")
+			skip = "window could not be minimised"
+			return
 		}
 		procSendMessageW.Call(w.hwnd, wmTray, trayID, wmLButtonUp)
 		if ic, _, _ := procIsIconic.Call(w.hwnd); ic != 0 {
@@ -448,6 +456,9 @@ func TestTrayClickRestores(t *testing.T) {
 		}
 		procShowWindow.Call(w.hwnd, swHide)
 	})
+	if skip != "" {
+		t.Skip(skip)
+	}
 }
 
 func TestTextHeightAndRect(t *testing.T) {

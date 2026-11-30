@@ -166,7 +166,8 @@ func TestFocusRingFromKeyboard(t *testing.T) {
 		b.Focus()
 		paintNow(w)
 		if b.paints == 0 {
-			t.Fatal("button never painted")
+			t.Error("button never painted")
+			return
 		}
 		if !b.drawFocus {
 			t.Error("no focus ring after keyboard cues were turned on")
@@ -185,7 +186,8 @@ func TestFocusRingFromKeyboard(t *testing.T) {
 		m.paints = 0
 		procRedrawWindow.Call(w2.hwnd, 0, 0, rdwInvalidate|rdwUpdateNow|rdwAllChildren)
 		if m.paints == 0 {
-			t.Fatal("button never painted")
+			t.Error("button never painted")
+			return
 		}
 		if f, _, _ := procGetFocus.Call(); f != m.hwnd {
 			t.Error("button has no focus after the click")
@@ -229,12 +231,14 @@ func TestTabShowsFocusRing(t *testing.T) {
 		tab(from)
 		onUI(t, w, func() {
 			if f, _, _ := procGetFocus.Call(); f != want.hwnd {
-				t.Fatalf("Tab did not move focus to %q", want.Text())
+				t.Errorf("Tab did not move focus to %q", want.Text())
+				return
 			}
 			want.paints = 0
 			procRedrawWindow.Call(w.hwnd, 0, 0, rdwInvalidate|rdwUpdateNow|rdwAllChildren)
 			if want.paints == 0 {
-				t.Fatalf("%q never painted", want.Text())
+				t.Errorf("%q never painted", want.Text())
+				return
 			}
 			if !want.drawFocus {
 				t.Errorf("no focus ring on %q after Tab", want.Text())
@@ -278,7 +282,8 @@ func TestEnterClicksFocusedButton(t *testing.T) {
 	key(a, 0x09) // Tab to b
 	onUI(t, w, func() {
 		if f, _, _ := procGetFocus.Call(); f != b.hwnd {
-			t.Fatal("Tab did not focus b")
+			t.Error("Tab did not focus b")
+			return
 		}
 	})
 	key(b, vkReturn)
