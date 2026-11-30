@@ -5,6 +5,8 @@ import (
 	"sync/atomic"
 	"unsafe"
 
+	"golang.org/x/sys/windows"
+
 	"github.com/tomtomat0/newhelp/internal/i18n"
 )
 
@@ -217,6 +219,14 @@ func dialog(owner *Window, s DialogSpec) (result int, ok bool) {
 	}
 	w.Loop()
 	d.release()
+	// A dialog opened from its owner's own callback runs nested on the
+	// owner's thread. If the owner was destroyed meanwhile, the WM_QUIT its
+	// WM_NCDESTROY posted ended this loop instead of the owner's: post it
+	// again, so the owner's Loop returns too. (Not on another thread: its
+	// quit flag would outlive the dialog on a pooled thread.)
+	if owner != nil && owner.isDestroyed() && owner.thread == windows.GetCurrentThreadId() {
+		procPostQuitMessage.Call(0)
+	}
 	return d.result, true
 }
 

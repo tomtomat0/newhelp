@@ -2,6 +2,7 @@ package winui
 
 import (
 	"reflect"
+	"runtime"
 	"strings"
 	"sync"
 	"testing"
@@ -257,6 +258,7 @@ func abs32(v int32) int32 {
 }
 
 func TestDialogLongText(t *testing.T) {
+	defer SetDPIForTest(0) // also when runDialog fails the test
 	for _, dpi := range []uint32{96, 192} {
 		SetDPIForTest(dpi)
 		s := twoButtons()
@@ -402,5 +404,55 @@ func TestDialogShotHook(t *testing.T) {
 		}
 	case <-time.After(5 * time.Second):
 		t.Error("hook did not fire")
+	}
+}
+
+// TestDialogFromOwnCallbackQuitsOwner: a dialog opened from its owner's own
+// UI callback runs nested on the owner's thread; destroying the owner while
+// it is open must still end the owner's Loop.
+func TestDialogFromOwnCallbackQuitsOwner(t *testing.T) {
+	oldHidden, oldOpened := dialogHidden, dialogOpened
+	dialogHidden = true
+	opened := make(chan struct{}, 1)
+	dialogOpened = func(*dialogWin) {
+		select {
+		case opened <- struct{}{}:
+		default:
+		}
+	}
+	defer func() { dialogHidden, dialogOpened = oldHidden, oldOpened }()
+
+	type made struct {
+		w   *Window
+		err error
+	}
+	ready := make(chan made, 1)
+	loopDone := make(chan struct{})
+	go func() {
+		defer close(loopDone)
+		runtime.LockOSThread()
+		defer runtime.UnlockOSThread()
+		w, err := NewWindow(Options{Title: "owner", Width: 300, Height: 200, Hidden: true})
+		ready <- made{w, err}
+		if err == nil {
+			w.Loop()
+		}
+	}()
+	m := <-ready
+	if m.err != nil {
+		t.Skipf("no window: %v", m.err)
+	}
+	owner := m.w
+	owner.Post(func() { MessageBox(owner, "t", "text", MBIconInformation) })
+	select {
+	case <-opened:
+	case <-time.After(5 * time.Second):
+		t.Fatal("the dialog did not open")
+	}
+	owner.Destroy()
+	select {
+	case <-loopDone:
+	case <-time.After(2 * time.Second):
+		t.Fatal("the owner's Loop did not return after Destroy with a dialog open")
 	}
 }
