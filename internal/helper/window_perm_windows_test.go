@@ -273,8 +273,8 @@ func TestWindowUIAskPermanentGerman(t *testing.T) {
 				t.Errorf("%q shown under the setup panel", c.Text())
 			}
 		}
-		if u.permScreen.ID() > u.deny.ID() || u.deny.ID() > u.allow.ID() {
-			t.Error("Tab order is not check box, Deny, Allow")
+		if u.permScreen.ID() > u.allow.ID() || u.allow.ID() > u.deny.ID() {
+			t.Error("Tab order is not check box, Allow, Deny")
 		}
 	})
 

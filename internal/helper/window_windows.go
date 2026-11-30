@@ -3,6 +3,7 @@ package helper
 import (
 	"context"
 	"errors"
+	"strings"
 	"sync"
 	"sync/atomic"
 	"time"
@@ -15,23 +16,24 @@ import (
 
 // Window layout, in DIPs (pixels at 100 % scaling).
 const (
-	winWidth  = 460
-	winHeight = 546
-	margin    = 16
+	winWidth  = 440
+	winHeight = 600
+	margin    = 28
 	inner     = winWidth - 2*margin
-	bannerH   = 44
-	endW      = 170
-	endH      = 34
-	// minActivity is the least height the activity list gets on a screen
-	// too small for the whole window.
-	minActivity = 40
-)
-
-// Banner colours, as 0x00BBGGRR.
-const (
-	idleFG = 0x00202020
-	idleBG = 0x00E6E6E6 // light grey
-	// Connected: winui.ConnectedFG on winui.ConnectedBG.
+	pad       = 16 // between a card's border and its content
+	ring      = 3  // a button's control is this much bigger than its shape, for the focus ring
+	btnH      = 40
+	btnMin    = 100
+	btnGap    = 8
+	pillH     = 26
+	topGap    = 24
+	gapY      = 8  // between the parts of a card
+	secGap    = 14 // between the sections of the window
+	below     = 24 - ring
+	// minActivity is the least height the activity list gets; the window
+	// grows when the rest needs more room (as far as the screen allows).
+	minActivity = 56
+	checkH      = 24
 )
 
 // maxStatus is the most characters the status line shows.
@@ -49,8 +51,8 @@ const PermanentAllowDelay = 2 * time.Second
 // errWindowClosed is returned by WaitRetry when the window is gone.
 var errWindowClosed = errors.New("the window was closed")
 
-// WindowUI is the helpee's window: a banner saying whether someone is
-// connected, the code to read out, the Allow/Deny questions, the screen view
+// WindowUI is the helpee's window: a pill saying who is connected, the code
+// to read out, the Allow/Deny questions, the screen view
 // check box, the activity list and the End session button, in German or
 // English, plus a tray icon while connected. It implements UI.
 //
@@ -66,9 +68,12 @@ type WindowUI struct {
 	doneOnce sync.Once
 
 	// The rest is used on the UI thread only.
-	bannerText            *winui.Control
-	bannerEdges           [2]*winui.Control // coloured strips left and right of bannerText
+	pill, modeText        *winui.Control // while connected: "Connected: Tom" and the mode, muted
 	codeTitle, code, hint *winui.Control
+	codeCard, askCard     *winui.Card
+	need                  int  // the client height the last layout wanted (tests read it)
+	laying                bool // layout is running (it can resize the window, which calls it again)
+	active                bool // someone has connected: the activity parts are shown
 	newCode               *winui.Control
 	prompt, allow, deny   *winui.Control
 	status, screen        *winui.Control
@@ -127,47 +132,66 @@ func newWindowUI(lang string, noAdmin, hidden bool) (*WindowUI, error) {
 	}
 	u.w = w
 
-	// The banner: text with coloured strips beside it (no overlapping
-	// controls).
-	u.bannerEdges[0] = w.Label(0, 0, margin, bannerH, "")
-	u.bannerText = w.Label(margin, 0, inner, bannerH, "")
-	u.bannerEdges[1] = w.Label(winWidth-margin, 0, margin, bannerH, "")
-	u.bannerText.SetSingleLine(true)
-	u.bannerText.SetFont(11, true)
-	u.setBanner(false)
+	u.pill = w.Pill(margin, topGap, inner, pillH, "")
+	u.modeText = w.Label(margin, topGap, inner, 16, "")
+	u.modeText.SetStyle(winui.StyleSmall)
+	u.modeText.SetMuted(true)
+	u.pill.Show(false)
+	u.modeText.Show(false)
+
+	// The cards sit behind the controls on them.
+	u.codeCard = w.Card(margin, 0, inner, 100, winui.CardSurface)
+	u.askCard = w.Card(margin, 0, inner, 100, winui.CardAccent)
+	u.codeCard.Show(false)
+	u.askCard.Show(false)
 
 	// The code, or the question in its place; layout places them.
-	u.codeTitle = w.Label(margin, 0, inner, 20, u.text("code_title"))
-	u.code = w.Label(margin, 0, inner, 52, "")
-	u.code.SetFont(28, true)
-	u.hint = w.Label(margin, 0, inner, 36, u.text("code_hint"))
-	u.newCode = w.Button(margin, 0, 150, 30, u.text("btn_new_code"), u.newCodeClicked)
-	u.prompt = w.Label(margin, 0, inner, 68, "")
-	u.prompt.SetFont(11, false)
-	// The setup panel; its check box comes before Deny and Allow in the Tab
-	// order and only says what to set up (it answers nothing).
-	u.permQ = w.Label(margin, 0, inner, 40, "")
-	u.permQ.SetFont(11, true)
-	u.permNote = w.Label(margin, 0, inner, 20, "")
-	u.permBody = w.Label(margin, 0, inner, 80, "")
-	u.permHonest = w.Label(margin, 0, inner, 48, "")
-	u.permReplaces = w.Label(margin, 0, inner, 20, "")
-	u.permScreen = w.CheckBox(margin, 0, inner, 24, u.text("perm_screen"), nil)
-	// Neither button is the default: Enter answers nothing. Deny is made
-	// first so it is the first Tab stop.
-	u.deny = w.Button(margin+142, 0, 130, 34, u.text("btn_deny"), nil)
-	u.allow = w.Button(margin, 0, 130, 34, u.text("btn_allow"), nil)
-	u.status = w.Label(margin, 0, inner, 36, "")
+	u.codeTitle = w.Label(margin, 0, inner, 30, u.text("code_title"))
+	u.codeTitle.SetStyle(winui.StyleTitle)
+	u.hint = w.Label(margin, 0, inner, 20, u.text("code_hint"))
+	u.hint.SetStyle(winui.StyleBody)
+	u.hint.SetMuted(true)
+	u.code = w.Label(margin+pad, 0, inner-2*pad, 54, "")
+	u.code.SetStyle(winui.StyleCode)
+	u.newCode = w.Button(margin-ring, 0, btnMin, btnH, u.text("btn_new_code"), u.newCodeClicked)
+	u.newCode.SetKind(winui.Primary)
+	u.prompt = w.Label(margin+pad, 0, inner-2*pad, 22, "")
+	u.prompt.SetStyle(winui.StyleHeading)
+	// The setup panel; its check box only says what to set up (it answers
+	// nothing).
+	u.permQ = w.Label(margin+pad, 0, inner-2*pad, 22, "")
+	u.permQ.SetStyle(winui.StyleHeading)
+	u.permNote = w.Label(margin+pad, 0, inner-2*pad, 16, "")
+	u.permNote.SetStyle(winui.StyleSmall)
+	u.permNote.SetMuted(true)
+	u.permBody = w.Label(margin+pad, 0, inner-2*pad, 16, "")
+	u.permBody.SetStyle(winui.StyleSmall)
+	u.permHonest = w.Label(margin+pad, 0, inner-2*pad, 16, "")
+	u.permHonest.SetStyle(winui.StyleSmall)
+	u.permReplaces = w.Label(margin+pad, 0, inner-2*pad, 16, "")
+	u.permReplaces.SetStyle(winui.StyleSmall)
+	u.permReplaces.SetMuted(true)
+	u.permScreen = w.CheckBox(margin+pad, 0, inner-2*pad, checkH, u.text("perm_screen"), nil)
+	// Both buttons are Secondary and neither is the default: Enter answers
+	// nothing. The setup check box comes first in the Tab order, then Allow.
+	u.allow = w.Button(margin+pad-ring, 0, btnMin, btnH, u.text("btn_allow"), nil)
+	u.deny = w.Button(margin+pad-ring+btnMin+btnGap, 0, btnMin, btnH, u.text("btn_deny"), nil)
+	u.status = w.Label(margin, 0, inner, 16, "")
+	u.status.SetStyle(winui.StyleSmall)
+	u.status.SetMuted(true)
 	for _, c := range append([]*winui.Control{u.codeTitle, u.code, u.hint, u.newCode, u.status}, u.questionControls()...) {
 		c.Show(false)
 	}
 
-	u.screen = w.CheckBox(margin, 0, inner, 24, u.text("screen_toggle"), u.screenToggled)
-	u.screen.Enable(false)
 	u.actTitle = w.Label(margin, 0, inner, 20, u.text("activity"))
-	u.actTitle.SetFont(9, true)
+	u.actTitle.SetFont(10, true)
 	u.activity = w.ListBox(margin, 0, inner, 100)
-	u.end = w.Button(winWidth-margin-endW, winHeight-12-endH, endW, endH, u.text("btn_end"), u.close)
+	u.screen = w.CheckBox(margin, 0, inner, checkH, u.text("screen_toggle"), u.screenToggled)
+	u.screen.Enable(false)
+	u.end = w.Button(winWidth-margin+ring-btnMin, winHeight-below-btnH, btnMin, btnH, u.text("btn_end"), u.close)
+	for _, c := range []*winui.Control{u.actTitle, u.activity, u.screen} {
+		c.Show(false)
+	}
 	u.asker = winui.NewAsker(w, winui.AskerOptions[*question]{
 		Allow: u.allow, Deny: u.deny,
 		Focus: u.activity, // a key pressed meanwhile can't answer
@@ -196,53 +220,134 @@ func (u *WindowUI) Destroy() { u.w.Destroy() }
 // calls Destroy.
 func (u *WindowUI) Done() <-chan struct{} { return u.done }
 
-// layout stacks the shown parts of the window below the banner: the code
-// (or New code), the question and the status line (as high as their text
-// needs), the screen view check box and the activity list, which takes the
-// rest of the room above End session. The permanent access setup panel
-// needs that room too, so while it is open the status line, the check box
-// and the activity list are hidden (nothing runs meanwhile: the session
-// serves one request at a time). It works from the actual client height,
-// which is less than winHeight on a screen too small for it (UI thread).
+// fit gives a label the height its wrapped text needs at x, y with width cx
+// and returns it (at least one line).
+func fit(c *winui.Control, x, y, cx int) int {
+	c.Move(x, y, cx, 20)
+	h := max(c.TextHeight(), 16)
+	c.Move(x, y, cx, h)
+	return h
+}
+
+// fitCheck gives a check box the height its wrapped label needs at x, y with
+// width cx and returns it (at least checkH). The label starts 26 DIPs from
+// the left of the control.
+func fitCheck(c *winui.Control, x, y, cx int) int {
+	c.Move(x, y, cx-26, checkH)
+	h := max(checkH, c.TextHeight()+6)
+	c.Move(x, y, cx, h)
+	return h
+}
+
+// layout stacks the shown parts of the window: the pill, the code (or New
+// code) or the question card, the status line, and the activity parts: the
+// list takes the room left above the check box and End session. The permanent
+// access setup panel needs that room too, so while it is open the status
+// line and the activity parts are hidden (nothing runs meanwhile: the
+// session serves one request at a time). The window grows when the parts
+// need more than winHeight, as far as the screen allows; the activity list
+// takes what is left (UI thread).
 func (u *WindowUI) layout() {
-	if u.end == nil || u.asker == nil {
-		return // still being made
+	if u.end == nil || u.asker == nil || u.laying {
+		return // still being made, or called by its own resize
 	}
+	u.laying = true
+	defer func() { u.laying = false }()
+
 	q, open := u.asker.Current()
 	panel := open && q.permanent
 	u.status.Show(!panel && u.status.Text() != "")
+	group := u.active && !panel
 	for _, c := range []*winui.Control{u.screen, u.actTitle, u.activity} {
-		c.Show(!panel)
+		c.Show(group)
+	}
+
+	y := topGap
+	if u.pill.Visible() {
+		pw := min(u.pill.TextWidth(u.pill.Text())+60, inner)
+		u.pill.Move(margin, y, pw, pillH)
+		mode := u.modeText.Text()
+		if mw := u.modeText.TextWidth(mode) + 4; pw+btnGap+mw <= inner {
+			u.modeText.Move(margin+pw+btnGap, y+(pillH-16)/2, mw, 16)
+			y += pillH
+		} else {
+			y += pillH + 4
+			y += fit(u.modeText, margin, y, inner)
+		}
+		y += secGap + 2
+	}
+	if u.codeTitle.Visible() {
+		y += fit(u.codeTitle, margin, y, inner) + 6
+	}
+	if u.hint.Visible() {
+		y += fit(u.hint, margin, y, inner) + secGap
+	}
+	if u.newCode.Visible() {
+		u.newCode.Move(margin-ring, y, max(btnMin, u.newCode.TextWidth(u.newCode.Text())+2*20+2*ring), btnH)
+		y += btnH + secGap
+	}
+	u.codeCard.Show(u.code.Visible())
+	if u.code.Visible() {
+		cw := min(u.code.TextWidth(u.code.Text())+16, inner-2*pad)
+		u.code.Move(margin+(inner-cw)/2, y+pad+2, cw, 54)
+		ch := max(u.code.TextHeight(), 40)
+		u.code.Move(margin+(inner-cw)/2, y+pad+2, cw, ch)
+		u.codeCard.Move(margin, y, inner, ch+2*pad+4)
+		y += ch + 2*pad + 4 + secGap
+	}
+
+	u.askCard.Show(open)
+	if open {
+		cx, cw := margin+pad, inner-2*pad
+		cy := y + pad
+		if panel {
+			for _, c := range []*winui.Control{u.permQ, u.permNote, u.permBody, u.permHonest, u.permReplaces} {
+				if c.Visible() {
+					cy += fit(c, cx, cy, cw) + gapY
+				}
+			}
+			cy += fitCheck(u.permScreen, cx, cy, cw) + gapY
+		} else {
+			cy += fit(u.prompt, cx, cy, cw) + gapY + 4
+		}
+		aw := max(btnMin, u.allow.TextWidth(u.allow.Text())+2*20+2*ring)
+		dw := max(btnMin, u.deny.TextWidth(u.deny.Text())+2*20+2*ring)
+		u.allow.Move(cx-ring, cy-ring, aw, btnH)
+		u.deny.Move(cx-ring+aw+btnGap, cy-ring, dw, btnH)
+		cy += btnH - 2*ring + pad
+		u.askCard.Move(margin, y, inner, cy-y)
+		y = cy + secGap
+	}
+	if u.status.Visible() {
+		y += fit(u.status, margin, y, inner) + 10
+	}
+	if group {
+		u.actTitle.Move(margin, y, inner, 20)
+		y += 24
+	}
+
+	// The window is as high as the parts above and the bottom row need, but
+	// never less than winHeight.
+	need := y + 12 + btnH + below
+	sh := checkH
+	if group {
+		sh = fitCheck(u.screen, margin, y, inner)
+		need = y + minActivity + 10 + sh + 12 + btnH + below
+	}
+	u.need = max(winHeight, need)
+	if _, cur := u.w.ClientSize(); cur != u.need {
+		u.w.SetClientSize(winWidth, u.need)
 	}
 	_, height := u.w.ClientSize()
-	endY := height - 12 - endH
-	u.end.Move(winWidth-margin-endW, endY, endW, endH)
-	activityBottom := endY - 12
 
-	y := bannerH + 12
-	place := func(c *winui.Control, x, cx, cy, gap int) {
-		if c.Visible() {
-			c.Move(x, y, cx, cy)
-			y += cy + gap
-		}
+	endY := height - below - btnH
+	ew := max(btnMin, u.end.TextWidth(u.end.Text())+2*20+2*ring)
+	u.end.Move(winWidth-margin+ring-ew, endY, ew, btnH)
+	if group {
+		scrY := endY - 10 - sh
+		u.screen.Move(margin, scrY, inner, sh)
+		u.activity.Move(margin, y, inner, max(scrY-10-y, minActivity))
 	}
-	place(u.codeTitle, margin, inner, 20, 0)
-	place(u.code, margin, inner, 52, 2)
-	place(u.hint, margin, inner, 36, 2)
-	place(u.newCode, margin, 150, 30, 12)
-	place(u.prompt, margin, inner, max(u.prompt.TextHeight(), 20), 6)
-	for _, c := range []*winui.Control{u.permQ, u.permNote, u.permBody, u.permHonest, u.permReplaces} {
-		place(c, margin, inner, max(c.TextHeight(), 20), 6)
-	}
-	place(u.permScreen, margin, inner, 24, 6)
-	if u.deny.Visible() {
-		u.deny.Move(margin+142, y, 130, 34)
-	}
-	place(u.allow, margin, 130, 34, 12)
-	place(u.status, margin, inner, max(u.status.TextHeight(), 20), 6)
-	place(u.screen, margin, inner, 24, 10)
-	place(u.actTitle, margin, inner, 20, 2)
-	u.activity.Move(margin, y, inner, max(activityBottom-y, minActivity))
 }
 
 // post runs f on the UI thread, then lays the window out again.
@@ -277,18 +382,24 @@ func (u *WindowUI) close() {
 	u.doneOnce.Do(func() { close(u.done) })
 }
 
-// setBanner shows whether someone is connected (UI thread).
+// setBanner shows whether someone is connected: the pill with who and the
+// muted mode next to it, and End session as a Danger button; nobody is
+// connected: no pill, End session Secondary (UI thread).
 func (u *WindowUI) setBanner(connected bool) {
-	fg, bg, text := uint32(idleFG), uint32(idleBG), u.text("banner_idle")
+	u.pill.Show(connected)
+	u.modeText.Show(connected)
 	if connected {
-		fg, bg = winui.ConnectedFG, winui.ConnectedBG
-		text = "● " + u.text("banner_connected", u.supporter, BannerMode(u.lang, u.mode))
+		mode := BannerMode(u.lang, u.mode)
+		// The existing text says "Connected: Tom – <mode>"; the pill gets
+		// the first part and the mode goes beside it.
+		u.pill.SetText(strings.TrimSuffix(u.text("banner_connected", u.supporter, mode), " – "+mode))
+		u.modeText.SetText(mode)
+		u.end.SetKind(winui.Danger)
+	} else {
+		u.pill.SetText("")
+		u.modeText.SetText("")
+		u.end.SetKind(winui.Secondary)
 	}
-	for _, c := range u.bannerEdges {
-		c.SetColors(fg, bg)
-	}
-	u.bannerText.SetColors(fg, bg)
-	u.bannerText.SetText(text)
 }
 
 // setStatus shows text, made printable and cut, in the status line (UI thread).
@@ -325,11 +436,20 @@ func (u *WindowUI) ShowCode(code string) {
 		}
 		u.codes++
 		u.codeTitle.SetText(u.text(title))
-		u.code.SetText(code)
+		u.code.SetText(displayCode(code))
 		u.hint.SetText(u.text("code_hint"))
 		u.showCodePanel(true)
 		u.setStatus("")
 	})
+}
+
+// displayCode is code as the window shows it: eight digits as "1234 5678"
+// (a space after the fourth; display only), anything else as it is.
+func displayCode(code string) string {
+	if len(code) == 8 && strings.Trim(code, "0123456789") == "" {
+		return code[:4] + " " + code[4:]
+	}
+	return code
 }
 
 // Status shows the text for key, formatted with args, in the status line.
@@ -486,6 +606,7 @@ func (u *WindowUI) ModeChanged(mode proto.Mode) {
 
 // connected shows the session as connected (UI thread).
 func (u *WindowUI) connected() {
+	u.active = true
 	u.setBanner(true)
 	u.screen.Enable(true)
 	u.setStatus(u.text("connected", u.supporter))

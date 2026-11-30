@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"reflect"
 	"regexp"
 	"runtime"
 	"strings"
@@ -11,7 +12,9 @@ import (
 	"time"
 	"unsafe"
 
+	"github.com/tomtomat0/newhelp/internal/install"
 	"github.com/tomtomat0/newhelp/internal/proto"
+	"github.com/tomtomat0/newhelp/internal/winui"
 )
 
 // newTestWindowUI creates a hidden WindowUI on its own locked thread running
@@ -317,8 +320,8 @@ func TestWindowUIActivityGerman(t *testing.T) {
 		if u.allow.Text() != "Erlauben" || u.deny.Text() != "Ablehnen" {
 			t.Errorf("buttons %q / %q", u.allow.Text(), u.deny.Text())
 		}
-		if got := u.bannerText.Text(); got != "Nicht verbunden" {
-			t.Errorf("banner %q before connecting", got)
+		if u.pill.Visible() {
+			t.Errorf("pill %q shown before connecting", u.pill.Text())
 		}
 		u.allow.Click()
 	})
@@ -330,8 +333,11 @@ func TestWindowUIActivityGerman(t *testing.T) {
 	u.Activity(ActScreenshot, "")
 	u.Activity(ActSystemInfo, "Treiber prüfen")
 	onUI(t, u, func() {
-		if got, want := u.bannerText.Text(), "● Verbunden: Tom – Änderungen ohne Rückfrage"; got != want {
-			t.Errorf("banner %q, want %q", got, want)
+		if got, want := u.pill.Text(), "Verbunden: Tom"; got != want || !u.pill.Visible() {
+			t.Errorf("pill %q, want %q", got, want)
+		}
+		if got, want := u.modeText.Text(), "Änderungen ohne Rückfrage"; got != want {
+			t.Errorf("mode %q, want %q", got, want)
 		}
 		if got := u.end.Text(); got != "Sitzung beenden" {
 			t.Errorf("End button %q", got)
@@ -366,8 +372,8 @@ func TestWindowUIActivityGerman(t *testing.T) {
 	u.Activity(ActEnded, "done")
 	u.Ended("done")
 	onUI(t, u, func() {
-		if got := u.bannerText.Text(); got != "Nicht verbunden" {
-			t.Errorf("banner %q after the end", got)
+		if u.pill.Visible() {
+			t.Errorf("pill %q shown after the end", u.pill.Text())
 		}
 		if got := u.status.Text(); got != "Sitzung beendet." {
 			t.Errorf("status %q after the end", got)
@@ -390,7 +396,7 @@ func TestWindowUISupporterTextSanitised(t *testing.T) {
 	u.Activity(ActConnected, name)
 	u.Activity(ActRanReadOnly, "a\x1b[31mb\u202ec")
 	onUI(t, u, func() {
-		texts := append([]string{u.prompt.Text(), u.bannerText.Text(), u.status.Text()}, u.activity.Lines()...)
+		texts := append([]string{u.prompt.Text(), u.pill.Text(), u.modeText.Text(), u.status.Text()}, u.activity.Lines()...)
 		for _, s := range texts {
 			if strings.ContainsAny(s, "\x1b\u202e\r\n") {
 				t.Errorf("control or bidi characters in %q", s)
@@ -497,8 +503,8 @@ func TestWindowUIFinished(t *testing.T) {
 				if u.code.Visible() {
 					t.Error("code still shown after Finished")
 				}
-				if got := u.bannerText.Text(); got != "Not connected" {
-					t.Errorf("banner %q", got)
+				if u.pill.Visible() {
+					t.Errorf("pill %q shown", u.pill.Text())
 				}
 			})
 			select {
@@ -580,7 +586,7 @@ func TestWindowUIAskAfterCtxDone(t *testing.T) {
 }
 
 // TestWindowUILongPromptFits: a long supporter name with the German text
-// fits the question label (nothing is cut), Deny comes before Allow in the
+// fits the question label (nothing is cut), Allow comes before Deny in the
 // Tab order, and End stays inside the client area.
 func TestWindowUILongPromptFits(t *testing.T) {
 	u := newTestWindowUI(t, "de")
@@ -598,8 +604,8 @@ func TestWindowUILongPromptFits(t *testing.T) {
 		if ay < py+h {
 			t.Errorf("Allow at y=%d overlaps the prompt ending at %d", ay, py+h)
 		}
-		if u.deny.ID() > u.allow.ID() {
-			t.Error("Allow is created before Deny, so it is the first Tab stop")
+		if u.allow.ID() > u.deny.ID() {
+			t.Error("Deny is created before Allow, so it is the first Tab stop")
 		}
 		_, ey, _, eh := u.end.Rect()
 		if _, ch := u.w.ClientSize(); ey+eh > ch {
@@ -625,8 +631,11 @@ func TestWindowUIModeChanged(t *testing.T) {
 	u.Activity(ActModeSupervised, "")
 	u.ModeChanged(proto.ModeSupervised)
 	onUI(t, u, func() {
-		if got, want := u.bannerText.Text(), "● Verbunden: Tom – Änderungen nur mit Freigabe"; got != want {
-			t.Errorf("banner %q, want %q", got, want)
+		if got, want := u.pill.Text(), "Verbunden: Tom"; got != want {
+			t.Errorf("pill %q, want %q", got, want)
+		}
+		if got, want := u.modeText.Text(), "Änderungen nur mit Freigabe"; got != want {
+			t.Errorf("mode %q, want %q", got, want)
 		}
 		lines := u.activity.Lines()
 		want := []string{"Vom Helfer gestoppt", "Änderungen brauchen jetzt die Freigabe des Helfers"}
@@ -638,8 +647,8 @@ func TestWindowUIModeChanged(t *testing.T) {
 	u.Ended("done")
 	u.ModeChanged(proto.ModeSupervised)
 	onUI(t, u, func() {
-		if got := u.bannerText.Text(); got != "Nicht verbunden" {
-			t.Errorf("banner %q after the end", got)
+		if u.pill.Visible() {
+			t.Errorf("pill %q shown after the end", u.pill.Text())
 		}
 	})
 }
@@ -654,6 +663,152 @@ func TestWindowUIMoveTo(t *testing.T) {
 		getWinRect.Call(u.w.Handle(), uintptr(unsafe.Pointer(&r)))
 		if r.Left != 120 || r.Top != 80 {
 			t.Errorf("window at %d,%d, want 120,80", r.Left, r.Top)
+		}
+	})
+}
+
+// layoutProblems returns winui.Overlaps for u, on its UI thread, after moving
+// the window to the primary monitor's corner and laying it out again. A screen
+// can be too small for the window at 200 %: the test is skipped then.
+func layoutProblems(t *testing.T, u *WindowUI) []string {
+	t.Helper()
+	var p []string
+	var have, need int
+	onUI(t, u, func() {
+		u.MoveTo(0, 0)
+		u.layout()
+		p = winui.Overlaps(u.w)
+		_, have = u.w.ClientSize()
+		need = u.need
+	})
+	if len(p) > 0 && have < need {
+		t.Skipf("the screen allows %d DIPs, the window needs %d", have, need)
+	}
+	return p
+}
+
+// TestWindowLayoutNoOverlap: in every state, in German, at 100 % and 200 %,
+// with the longest supporter name and note, no control overlaps another or
+// leaves the window.
+func TestWindowLayoutNoOverlap(t *testing.T) {
+	long := strings.Repeat("Wolfgang ", 14)[:120]
+	note := strings.Repeat("Drucker einrichten ", 22)[:400]
+	for _, dpi := range []uint32{96, 192} {
+		t.Run(fmt.Sprintf("dpi%d", dpi), func(t *testing.T) {
+			winui.SetDPIForTest(dpi)
+			t.Cleanup(func() { winui.SetDPIForTest(0) })
+
+			t.Run("code", func(t *testing.T) {
+				u := newTestWindowUI(t, "de")
+				u.ShowCode("48210937")
+				u.Status("ready")
+				if p := layoutProblems(t, u); len(p) > 0 {
+					t.Errorf("overlaps: %q", p)
+				}
+			})
+			t.Run("connected", func(t *testing.T) {
+				u := newTestWindowUI(t, "de")
+				u.Activity(ActConnected, long)
+				for i := 0; i < 8; i++ {
+					u.Activity(ActReadFile, `C:\Users\Wolfgang\Documents\a-long-file-name.txt`)
+				}
+				if p := layoutProblems(t, u); len(p) > 0 {
+					t.Errorf("overlaps: %q", p)
+				}
+			})
+			t.Run("question", func(t *testing.T) {
+				u := newTestWindowUI(t, "de")
+				u.Activity(ActConnected, long)
+				ans := make(chan bool, 1)
+				go func() { ans <- u.AskScreenView(context.Background(), long, note) }()
+				waitUI(t, u, "the question", func() bool { return promptOpen(u) })
+				if p := layoutProblems(t, u); len(p) > 0 {
+					t.Errorf("overlaps: %q", p)
+				}
+				onUI(t, u, func() { u.deny.Click() })
+				waitBool(t, ans)
+			})
+			t.Run("permanent", func(t *testing.T) {
+				u := newTestWindowUI(t, "de")
+				u.Activity(ActConnected, long)
+				ans := askPermanent(context.Background(), u, install.Question{Supporter: long, Note: note, Replaces: long})
+				waitUI(t, u, "the setup panel", func() bool { return permOpen(u) })
+				if p := layoutProblems(t, u); len(p) > 0 {
+					t.Errorf("overlaps: %q", p)
+				}
+				onUI(t, u, func() { u.deny.Click() })
+				waitPerm(t, ans)
+			})
+		})
+	}
+}
+
+// TestWindowKinds: End session is a Danger button while connected, Allow
+// and Deny are Secondary, and no button is the default (Enter answers
+// nothing).
+func TestWindowKinds(t *testing.T) {
+	u := newTestWindowUI(t, "en")
+	onUI(t, u, func() {
+		if k := u.end.Kind(); k != winui.Secondary {
+			t.Errorf("End button is %v before anyone connects, want Secondary", k)
+		}
+	})
+	u.Activity(ActConnected, "Tom")
+	ans := make(chan bool, 1)
+	go func() { ans <- u.AskScreenView(context.Background(), "Tom", "") }()
+	waitUI(t, u, "the question", func() bool { return promptOpen(u) })
+	onUI(t, u, func() {
+		if k := u.end.Kind(); k != winui.Danger {
+			t.Errorf("End session is %v, want Danger", k)
+		}
+		for name, c := range map[string]*winui.Control{"Allow": u.allow, "Deny": u.deny} {
+			if k := c.Kind(); k != winui.Secondary {
+				t.Errorf("%s is %v, want Secondary", name, k)
+			}
+		}
+		for name, c := range map[string]*winui.Control{"Allow": u.allow, "Deny": u.deny, "End": u.end, "New code": u.newCode} {
+			if c.IsDefault() {
+				t.Errorf("%s is the default button", name)
+			}
+		}
+		u.deny.Click()
+	})
+	waitBool(t, ans)
+}
+
+// TestWindowTabOrderConnected: with a question open the Tab order is Allow,
+// Deny, the screen view check box, End session (the list has no text).
+func TestWindowTabOrderConnected(t *testing.T) {
+	for _, lang := range []string{"en", "de"} {
+		u := newTestWindowUI(t, lang)
+		u.Activity(ActConnected, "Tom")
+		ans := make(chan bool, 1)
+		go func() { ans <- u.AskScreenView(context.Background(), "Tom", "") }()
+		waitUI(t, u, "the question", func() bool { return promptOpen(u) && u.allow.Enabled() })
+		onUI(t, u, func() {
+			var got []string
+			for _, s := range u.w.TabOrder() {
+				if s != "" {
+					got = append(got, s)
+				}
+			}
+			want := []string{u.text("btn_allow"), u.text("btn_deny"), u.text("screen_toggle"), u.text("btn_end")}
+			if !reflect.DeepEqual(got, want) {
+				t.Errorf("%s: Tab order %q, want %q", lang, got, want)
+			}
+			u.deny.Click()
+		})
+		waitBool(t, ans)
+	}
+}
+
+// TestCodeDisplay: the code is shown in groups of four.
+func TestCodeDisplay(t *testing.T) {
+	u := newTestWindowUI(t, "en")
+	u.ShowCode("48210937")
+	onUI(t, u, func() {
+		if got := u.code.Text(); got != "4821 0937" {
+			t.Errorf("code control shows %q, want %q", got, "4821 0937")
 		}
 	})
 }
