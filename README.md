@@ -251,7 +251,9 @@ RemoteHelp works without installing: the client receives `RemoteHelp.exe`
 what to do: **Get help now** (German: **Jetzt Hilfe bekommen**) shows the
 code window, **Install on this PC** (**Auf diesem PC installieren**) opens
 the install wizard. Windows asks for administrator rights (UAC) only after
-a click, not when the file opens. To keep RemoteHelp on the PC like a
+a click, not when the file opens (a PC that already runs it with
+administrator rights, for example with UAC set to never notify, shows no prompt
+and the same screens open in the same process). To keep RemoteHelp on the PC like a
 normal program:
 
 - On the start screen, click **Install on this PC**. The wizard says what
