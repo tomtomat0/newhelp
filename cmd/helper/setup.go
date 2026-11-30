@@ -113,7 +113,7 @@ func runInstall(args []string) int {
 // entries, then hands over to a copy of itself in the data folder that
 // removes the program folder once this process has exited (a running
 // program can't delete its own file). Elevated without --wizard (an old
-// script) it removes everything with a dialog at the end.
+// script, UAC off) it removes everything and the last step ends with a dialog.
 func runUninstall(args []string) int {
 	var wizard bool
 	var pos at
@@ -133,7 +133,7 @@ func runUninstall(args []string) int {
 	sys := install.Windows()
 	err := install.Uninstall(sys, device.NewFileStore(), forgetDevice, nil)
 	if err == nil {
-		err = startFinish(sys, lang)
+		err = startFinish(sys, lang, false)
 	}
 	if err != nil {
 		winui.MessageBox(nil, title, fmt.Sprintf(i18n.T(lang, "error"), err), winui.MBIconError)
@@ -148,7 +148,9 @@ func runUninstall(args []string) int {
 // swap (not %TEMP%, which the user's environment names): install.DataCopy
 // writes it in the held, protected data folder and holds it, checked, until
 // it has started. finish-uninstall has it deleted at the next restart.
-func startFinish(sys install.System, lang string) error {
+// quiet adds --quiet: finish-uninstall then shows no "uninstalled" dialog (the
+// removal wizard has said so already).
+func startFinish(sys install.System, lang string, quiet bool) error {
 	self, err := os.Executable()
 	if err != nil {
 		return err
@@ -161,8 +163,7 @@ func startFinish(sys install.System, lang string) error {
 	if err != nil {
 		return err
 	}
-	cmd := exec.Command(path, "finish-uninstall", "--dir", sys.ProgramDir(),
-		"--wait", strconv.Itoa(os.Getpid()), "--lang", lang)
+	cmd := exec.Command(path, finishArgs(sys.ProgramDir(), os.Getpid(), lang, quiet)...)
 	cmd.Dir = filepath.Dir(path) // not the program folder, which it deletes
 	err = cmd.Start()
 	release()
@@ -174,16 +175,31 @@ func startFinish(sys install.System, lang string) error {
 	return nil
 }
 
-// runFinishUninstall is the hidden last step of uninstall.
+// finishArgs are the arguments of the finish-uninstall step. Only the removal
+// wizard passes --quiet (it has said "uninstalled" itself); a plain `helper.exe
+// uninstall` does not, so finish-uninstall ends with the dialog.
+func finishArgs(dir string, pid int, lang string, quiet bool) []string {
+	args := []string{"finish-uninstall", "--dir", dir, "--wait", strconv.Itoa(pid), "--lang", lang}
+	if quiet {
+		args = append(args, "--quiet")
+	}
+	return args
+}
+
+// runFinishUninstall is the hidden last step of uninstall. Without --quiet (an
+// elevated `helper.exe uninstall` with no wizard) it ends with the "uninstalled"
+// dialog; the wizard passes --quiet because its done page says it.
 func runFinishUninstall(args []string) int {
 	var dir string
 	var pid uint64
+	var quiet bool
 	lang, ok := subFlags("finish-uninstall", args, func(fs *flag.FlagSet) {
 		fs.StringVar(&dir, "dir", "", "the program folder to remove")
 		fs.Func("wait", "the uninstaller's process ID", func(s string) (err error) {
 			pid, err = strconv.ParseUint(s, 10, 32)
 			return err
 		})
+		fs.BoolVar(&quiet, "quiet", false, "no dialog at the end: the removal wizard says it (internal)")
 	})
 	if !ok {
 		return 2
@@ -192,5 +208,8 @@ func runFinishUninstall(args []string) int {
 		winui.MessageBox(nil, title, fmt.Sprintf(i18n.T(lang, "error"), err), winui.MBIconError)
 		return 1
 	}
-	return 0 // the removal wizard has already said it is done
+	if !quiet {
+		winui.MessageBox(nil, title, fmt.Sprintf(i18n.T(lang, "uninstalled"), device.DataDir()), winui.MBIconInformation)
+	}
+	return 0
 }

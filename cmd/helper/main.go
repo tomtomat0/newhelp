@@ -6,7 +6,8 @@
 // is closed. Only one session runs on a PC at a time: one that finds another
 // connected (a permanent session) is refused, and the run ends. The window
 // is preceded by a start screen (get help now, or install the program) that
-// asks for administrator rights only once the helpee has chosen; when the
+// asks for administrator rights only once the helpee has chosen (not at all
+// if the program already runs with them); when the
 // supporter asks, the window sets up permanent access (not with --no-admin;
 // the console flow only keeps to one session per PC).
 //
@@ -186,13 +187,13 @@ func runWindow(relayURL, lang string, noAdmin bool, opts windowOpts) int {
 		winui.MessageBox(nil, title, noRelay, winui.MBIconError)
 		return 2
 	}
+	if !noAdmin && !opts.started {
+		// The start screen comes first. Without administrator rights "Get help
+		// now" asks for them and starts the elevated copy with --started; with
+		// them (UAC off, or Run as administrator) it opens the code window here.
+		return runStart(relayURL, lang, opts)
+	}
 	if !noAdmin && !helper.IsElevated() {
-		if !opts.started {
-			// The start screen comes first; "Get help now" asks for
-			// administrator rights and starts the elevated copy with
-			// --started.
-			return runStart(relayURL, lang, opts)
-		}
 		return elevate(lang, os.Args[1:]) // --started without rights: ask as before
 	}
 

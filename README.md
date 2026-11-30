@@ -269,8 +269,9 @@ with a working uninstall. Installing alone gives nobody access. Setting up
 permanent access installs automatically.
 
 To remove it: uninstall **RemoteHelp** in Apps & features (Settings > Apps >
-Installed apps), or run `helper.exe uninstall` (administrator rights). Both
-open the removal wizard; **Remove** stops and deletes the
+Installed apps), or run `helper.exe uninstall`. Both open the removal
+wizard (run from a prompt that already has administrator rights, `helper.exe
+uninstall` skips the wizard and ends with a dialog); **Remove** stops and deletes the
 service, asks the relay to forget the PC, deletes the PC's key and pairing,
 the Start menu entries, the Apps & features entry and the program folder.
 `C:\ProgramData\RemoteHelp\activity.log` stays: it is the client's record.

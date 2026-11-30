@@ -9,6 +9,7 @@ import (
 	"runtime"
 	"strconv"
 	"strings"
+	"sync"
 	"sync/atomic"
 
 	"golang.org/x/sys/windows"
@@ -128,21 +129,44 @@ type startFlow struct {
 	builtin       string // the built-in relay
 	programDir    string
 	installedCopy func() bool // this is the installed copy: no install choice
+
+	// elevated: this process already has administrator rights (UAC "never
+	// notify", or Run as administrator), so nothing is relaunched. Help closes
+	// the window and leaves the code window to the caller (helped, helpAt);
+	// Install runs installHere, the wizard pages in this same window.
+	elevated    bool
+	installHere func()
+	helpAt      at
+	helped      atomic.Bool
 }
 
 // run shows the start screen.
 func (f *startFlow) run() { f.showStart() }
 
 func (f *startFlow) showStart() {
-	f.sw.ShowStart(!f.installedCopy(),
-		func() { f.do(func(x, y int) []string { return startedArgs(f.args, x, y) }) },
-		func() {
-			f.sw.ShowInstallConfirm(f.programDir,
-				func() {
-					f.do(func(x, y int) []string { return installWizardArgs(f.relay, f.builtin, f.lang, x, y) })
-				},
-				f.showStart)
-		})
+	f.sw.ShowStart(!f.installedCopy(), f.onHelp,
+		func() { f.sw.ShowInstallConfirm(f.programDir, f.onInstall, f.showStart) })
+}
+
+// onHelp is "Get help now" (UI thread).
+func (f *startFlow) onHelp() {
+	if f.elevated {
+		x, y := f.sw.Position()
+		f.helpAt = at{x: x, y: y, set: true}
+		f.helped.Store(true)
+		f.sw.Destroy()
+		return
+	}
+	f.do(func(x, y int) []string { return startedArgs(f.args, x, y) })
+}
+
+// onInstall is the install confirm page's Install button (UI thread).
+func (f *startFlow) onInstall() {
+	if f.elevated {
+		f.installHere()
+		return
+	}
+	f.do(func(x, y int) []string { return installWizardArgs(f.relay, f.builtin, f.lang, x, y) })
 }
 
 // installedCopy reports whether this program is the one in Program Files.
@@ -210,6 +234,7 @@ func (wz *wizard) start() {
 // program at exe as the signed-in user (helper.StartAsShellUser).
 func installWizard(sw *helper.SetupWindow, lang string, run func(progress func(install.Step)) error,
 	startApp func(exe string, args []string) error, exe string, appArgs []string) *wizard {
+	var once sync.Once // a double click on Open starts the program once
 	return &wizard{
 		sw:       sw,
 		runTitle: i18n.T(lang, "inst_running"),
@@ -221,12 +246,15 @@ func installWizard(sw *helper.SetupWindow, lang string, run func(progress func(i
 		doneText:  i18n.T(lang, "installed"),
 		primary:   i18n.T(lang, "open_app"),
 		// Starting the program takes a moment: not on the UI thread. If it
-		// fails the window just closes (the done page says where to find it).
+		// fails the window just closes (the done page says where to find it);
+		// the helper has no log for this elevated, one-time process.
 		onPrimary: func() {
-			go func() {
-				startApp(exe, appArgs)
-				sw.Destroy()
-			}()
+			once.Do(func() {
+				go func() {
+					_ = startApp(exe, appArgs)
+					sw.Destroy()
+				}()
+			})
 		},
 		failTitle: i18n.T(lang, "inst_failed_title"),
 		failText:  func(err error) string { return fmt.Sprintf(i18n.T(lang, "install_failed"), err) },
@@ -234,7 +262,7 @@ func installWizard(sw *helper.SetupWindow, lang string, run func(progress func(i
 }
 
 // uninstallWizard is the elevated uninstall's pages. run does the whole
-// removal, ending with the hand-over to finish-uninstall.
+// removal; the hand-over to finish-uninstall follows once the window has closed.
 func uninstallWizard(sw *helper.SetupWindow, lang string, run func(progress func(install.Step)) error, dataDir string) *wizard {
 	return &wizard{
 		sw:       sw,
@@ -289,12 +317,17 @@ func setupWindow(lang, caption string, p at) *helper.SetupWindow {
 	return sw
 }
 
-// runStart is the start screen of the unelevated one-time helper.
+// runStart is the start screen of the one-time helper. Not elevated, "Get help
+// now" and "Install" ask for administrator rights and hand over to an
+// elevated copy. Already elevated, nothing is relaunched: Help opens the code
+// window here at the same position, Install runs the install pages in this
+// window.
 func runStart(relayURL, lang string, o windowOpts) int {
 	sw := setupWindow(lang, "", o.at)
 	if sw == nil {
 		return 1
 	}
+	var wz *wizard // the in-process install, if chosen (UI thread, then after Loop)
 	f := &startFlow{
 		elevator:      elevator{sw: sw, lang: lang, relaunch: helper.RelaunchElevated},
 		args:          os.Args[1:],
@@ -302,24 +335,32 @@ func runStart(relayURL, lang string, o windowOpts) int {
 		builtin:       defaultRelay,
 		programDir:    install.Windows().ProgramDir(),
 		installedCopy: installedCopy,
+		elevated:      helper.IsElevated(),
+	}
+	f.installHere = func() {
+		wz = newInstallWizard(sw, relayURL, lang)
+		wz.start()
 	}
 	f.run()
 	sw.Loop()
+	if f.helped.Load() {
+		return runWindow(relayURL, lang, false, windowOpts{started: true, at: f.helpAt})
+	}
+	if wz != nil && !wz.ok.Load() {
+		return 1
+	}
 	return 0
 }
 
-// runInstallWizard is the elevated `install --wizard`.
-func runInstallWizard(relay, lang string, p at) int {
-	sw := setupWindow(lang, i18n.T(lang, "inst_title"), p)
-	if sw == nil {
-		return 1
-	}
+// newInstallWizard is the install wizard of this (elevated) process in sw,
+// not yet started.
+func newInstallWizard(sw *helper.SetupWindow, relay, lang string) *wizard {
 	sys := install.Windows()
 	var appArgs []string // the Start menu entry's
 	if r := install.ShortcutRelay(relay, defaultRelay); r != "" {
 		appArgs = []string{"--relay", r}
 	}
-	wz := installWizard(sw, lang, func(progress func(install.Step)) error {
+	return installWizard(sw, lang, func(progress func(install.Step)) error {
 		self, err := os.Executable()
 		if err != nil {
 			return err
@@ -328,6 +369,15 @@ func runInstallWizard(relay, lang string, p at) int {
 		defer installing.Unlock()
 		return install.Install(sys, self, version.Version, lang, install.ShortcutRelay(relay, defaultRelay), progress)
 	}, helper.StartAsShellUser, install.ExePath(sys), appArgs)
+}
+
+// runInstallWizard is the elevated `install --wizard`.
+func runInstallWizard(relay, lang string, p at) int {
+	sw := setupWindow(lang, i18n.T(lang, "inst_title"), p)
+	if sw == nil {
+		return 1
+	}
+	wz := newInstallWizard(sw, relay, lang)
 	wz.start()
 	sw.Loop()
 	if wz.ok.Load() {
@@ -348,6 +398,24 @@ func runUninstallConfirm(lang string, p at) int {
 	return 0
 }
 
+// finishAfterClose runs loop, the wizard window's message loop. Only once it
+// has returned (the window is closed), and only if the removal succeeded, it
+// calls finish, which hands the program folder's removal to the copy in the
+// data folder: that waits for this process to exit, so it must not start
+// while the done page is still open. A failing finish is reported with fail.
+// The result is the exit code.
+func finishAfterClose(wz *wizard, loop func(), finish func() error, fail func(error)) int {
+	loop()
+	if !wz.ok.Load() {
+		return 1
+	}
+	if err := finish(); err != nil {
+		fail(err)
+		return 1
+	}
+	return 0
+}
+
 // runUninstallWizard is the elevated `uninstall --wizard`.
 func runUninstallWizard(lang string, p at) int {
 	sw := setupWindow(lang, i18n.T(lang, "uninst_title"), p)
@@ -356,15 +424,12 @@ func runUninstallWizard(lang string, p at) int {
 	}
 	sys := install.Windows()
 	wz := uninstallWizard(sw, lang, func(progress func(install.Step)) error {
-		if err := install.Uninstall(sys, device.NewFileStore(), forgetDevice, progress); err != nil {
-			return err
-		}
-		return startFinish(sys, lang)
+		return install.Uninstall(sys, device.NewFileStore(), forgetDevice, progress)
 	}, device.DataDir())
 	wz.start()
-	sw.Loop()
-	if wz.ok.Load() {
-		return 0
-	}
-	return 1
+	return finishAfterClose(wz, sw.Loop,
+		func() error { return startFinish(sys, lang, true) },
+		func(err error) {
+			winui.MessageBox(nil, title, fmt.Sprintf(i18n.T(lang, "error"), err), winui.MBIconError)
+		})
 }
