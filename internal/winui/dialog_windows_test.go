@@ -339,3 +339,68 @@ func TestSetDialogTestHook(t *testing.T) {
 		t.Fatal("press did not close the dialog")
 	}
 }
+
+// TestDialogCloseChannel: closing DialogSpec.Close closes the dialog with the
+// cancel result (the thing the dialog asks about is gone).
+func TestDialogCloseChannel(t *testing.T) {
+	closeCh := make(chan struct{})
+	s := twoButtons()
+	s.Close = closeCh
+	opened := make(chan struct{})
+	res := make(chan int, 1)
+	go func() {
+		res <- runDialog(t, nil, s, func(*dialogWin) { close(opened) })
+	}()
+	<-opened
+	close(closeCh)
+	select {
+	case r := <-res:
+		if r != s.CancelResult {
+			t.Errorf("result %d, want the cancel result %d", r, s.CancelResult)
+		}
+	case <-time.After(10 * time.Second):
+		t.Fatal("closing Close did not close the dialog")
+	}
+}
+
+// TestDialogWidensForButtons: buttons that don't fit in the usual width make
+// the dialog wider instead of leaving the window.
+func TestDialogWidensForButtons(t *testing.T) {
+	s := DialogSpec{Title: "t", Heading: "Heading", Icon: DialogQuestion, CancelResult: 99,
+		Buttons: []DialogButton{
+			{Text: "Abbrechen", Kind: Secondary, Result: 1},
+			{Text: "Beenden und dauerhaften Zugang ausschalten", Kind: Danger, Result: 2},
+			{Text: "Sitzung beenden", Kind: Primary, Result: 3},
+		}}
+	var problems []string
+	var width int
+	runDialog(t, nil, s, func(d *dialogWin) {
+		problems = Overlaps(d.w)
+		width, _ = d.w.ClientSize()
+		go d.press(1)
+	})
+	if len(problems) > 0 {
+		t.Errorf("overlaps: %q", problems)
+	}
+	if width <= dialogWidth {
+		t.Errorf("dialog %d DIPs wide, want more than %d", width, dialogWidth)
+	}
+}
+
+// TestDialogShotHook: the hook gets the dialog's window.
+func TestDialogShotHook(t *testing.T) {
+	got := make(chan *Window, 1)
+	SetDialogShotHook(func(w *Window, press func(int)) { got <- w; press(5) })
+	defer SetDialogShotHook(nil)
+	if r := runDialog(t, nil, twoButtons(), nil); r != 5 {
+		t.Errorf("result %d, want 5", r)
+	}
+	select {
+	case w := <-got:
+		if w == nil {
+			t.Error("nil window")
+		}
+	case <-time.After(5 * time.Second):
+		t.Error("hook did not fire")
+	}
+}

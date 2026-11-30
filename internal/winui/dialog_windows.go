@@ -36,6 +36,9 @@ type DialogSpec struct {
 	Buttons              []DialogButton
 	CancelResult         int
 	TopMost              bool
+	// Close, if not nil, closes the dialog with CancelResult once it is
+	// closed (what the dialog asks about is gone).
+	Close <-chan struct{}
 }
 
 // Layout of a dialog, in DIPs.
@@ -86,7 +89,20 @@ var (
 	dialogHidden bool
 
 	dialogHook atomic.Pointer[func(s DialogSpec, press func(result int))]
+	shotHook   atomic.Pointer[func(w *Window, press func(result int))]
 )
+
+// SetDialogShotHook makes every dialog that opens call h, on a new
+// goroutine, with its window (to Capture it once it is shown) and a press
+// function that closes it with the given result. nil clears it. For the
+// pictures of the uishots tests.
+func SetDialogShotHook(h func(w *Window, press func(result int))) {
+	if h == nil {
+		shotHook.Store(nil)
+		return
+	}
+	shotHook.Store(&h)
+}
 
 // SetDialogTestHook makes every dialog that opens call h, on a new
 // goroutine, with its spec and a press function that closes that dialog
@@ -184,8 +200,20 @@ func dialog(owner *Window, s DialogSpec) (result int, ok bool) {
 	if dialogOpened != nil {
 		dialogOpened(d)
 	}
+	if s.Close != nil {
+		go func() {
+			select {
+			case <-s.Close:
+				d.press(s.CancelResult)
+			case <-w.Destroyed():
+			}
+		}()
+	}
 	if h := dialogHook.Load(); h != nil {
 		go (*h)(s, d.press)
+	}
+	if h := shotHook.Load(); h != nil {
+		go (*h)(w, d.press)
 	}
 	w.Loop()
 	d.release()
@@ -225,11 +253,28 @@ func (d *dialogWin) maxClient() int {
 // build adds the controls and sizes the window to fit them.
 func (d *dialogWin) build() {
 	w, s := d.w, d.spec
+	// The buttons first, to know how wide the dialog must be: it grows past
+	// dialogWidth (as far as the screen allows) rather than let them leave it.
+	widths := make([]int, len(s.Buttons))
+	need := 2*dialogPad - 2*dialogRing - dialogBtnGap
+	for i, b := range s.Buttons {
+		result := b.Result
+		c := w.Button(0, 0, dialogMinBtn, dialogBtnH, b.Text, func() { d.finish(result) })
+		c.SetKind(b.Kind)
+		widths[i] = max(dialogMinBtn, c.TextWidth(b.Text)+2*20+2*dialogRing)
+		need += widths[i] + dialogBtnGap
+		d.buttons = append(d.buttons, c)
+	}
+	width := max(dialogWidth, need)
+	if work, ok := workAreaOf(w.hwnd); ok {
+		width = max(dialogWidth, min(width, (int(work.Right-work.Left)-40)*96/int(w.dpi)))
+	}
+
 	x := dialogPad
 	if s.Icon != DialogNone {
 		x += dialogBar + dialogBarGap
 	}
-	cw := dialogWidth - dialogPad - x
+	cw := width - dialogPad - x
 	y := dialogPad
 
 	barH := 0
@@ -273,21 +318,13 @@ func (d *dialogWin) build() {
 	}
 
 	y += dialogAbove
-	right := dialogWidth - dialogPad + dialogRing
-	widths := make([]int, len(s.Buttons))
-	for i, b := range s.Buttons {
-		result := b.Result
-		c := w.Button(0, y, dialogMinBtn, dialogBtnH, b.Text, func() { d.finish(result) })
-		c.SetKind(b.Kind)
-		widths[i] = max(dialogMinBtn, c.TextWidth(b.Text)+2*20+2*dialogRing)
-		d.buttons = append(d.buttons, c)
-	}
+	right := width - dialogPad + dialogRing
 	for i := len(d.buttons) - 1; i >= 0; i-- {
 		right -= widths[i]
 		d.buttons[i].Move(right, y, widths[i], dialogBtnH)
 		right -= dialogBtnGap
 	}
-	w.SetClientSize(dialogWidth, y+dialogBtnH+dialogBelow)
+	w.SetClientSize(width, y+dialogBtnH+dialogBelow)
 }
 
 // centre moves the dialog to the centre of its owner, or of the screen's

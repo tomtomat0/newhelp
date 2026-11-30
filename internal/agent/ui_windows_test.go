@@ -3,12 +3,15 @@ package agent
 import (
 	"context"
 	"errors"
+	"fmt"
+	"reflect"
 	"runtime"
 	"strings"
 	"sync"
 	"testing"
 	"time"
 
+	"github.com/tomtomat0/newhelp/internal/helper"
 	"github.com/tomtomat0/newhelp/internal/link"
 	"github.com/tomtomat0/newhelp/internal/proto"
 	"github.com/tomtomat0/newhelp/internal/winui"
@@ -212,8 +215,11 @@ func TestPartBannerShownWhileConnected(t *testing.T) {
 	u.SetStatus(link.Status{Supporter: "Tom", Connected: true, Mode: proto.ModeSupervised, ScreenOn: true})
 	waitOn(t, u.ban.w, "the banner", func() bool { return u.ban.shown })
 	on(t, u.ban.w, func() {
-		if got, want := u.ban.text.Text(), "● Tom is connected – changes need approval"; got != want {
+		if got, want := u.ban.pill.Text(), "Tom is connected"; got != want {
 			t.Errorf("banner %q, want %q", got, want)
+		}
+		if got, want := u.ban.mode.Text(), "changes need approval"; got != want {
+			t.Errorf("banner mode %q, want %q", got, want)
 		}
 		if !u.ban.screen.Checked() || u.ban.screen.Text() != "Allow screen view" {
 			t.Errorf("screen box %q checked %v", u.ban.screen.Text(), u.ban.screen.Checked())
@@ -242,76 +248,204 @@ func TestPartBannerShownWhileConnected(t *testing.T) {
 	// Auto mode shows in the banner.
 	u.SetStatus(link.Status{Supporter: "Tom", Connected: true, Mode: proto.ModeAuto})
 	waitOn(t, u.ban.w, "the Auto banner", func() bool {
-		return u.ban.text.Text() == "● Tom is connected – changes without asking" && !u.ban.screen.Checked()
+		return u.ban.mode.Text() == "changes without asking" && !u.ban.screen.Checked()
 	})
 
 	u.SetStatus(link.Status{Supporter: "Tom"})
 	waitOn(t, u.ban.w, "the banner to go", func() bool { return !u.ban.shown })
 }
 
+// endDialog opens the End confirmation (banner button or tray menu) with the
+// dialog hook in place and returns what the dialog shows and a function that
+// closes it with a result. Closing it with spec.CancelResult is Esc.
+func endDialog(t *testing.T, tp *testPart, viaMenu bool) (winui.DialogSpec, func(int)) {
+	t.Helper()
+	type opened struct {
+		spec  winui.DialogSpec
+		press func(int)
+	}
+	ch := make(chan opened, 1)
+	winui.SetDialogTestHook(func(s winui.DialogSpec, press func(int)) { ch <- opened{s, press} })
+	t.Cleanup(func() { winui.SetDialogTestHook(nil) })
+	if viaMenu {
+		menuItem(t, tp, "End session")
+	} else {
+		on(t, tp.u.ban.w, func() { tp.u.ban.end.Click() })
+	}
+	select {
+	case o := <-ch:
+		return o.spec, o.press
+	case <-time.After(10 * time.Second):
+		t.Fatal("no End confirmation")
+		return winui.DialogSpec{}, nil
+	}
+}
+
+// waitEndClosed waits until the End confirmation is no longer open.
+func waitEndClosed(t *testing.T, u *PartUI) {
+	t.Helper()
+	deadline := time.Now().Add(10 * time.Second)
+	for u.endOpen() {
+		if time.Now().After(deadline) {
+			t.Fatal("End confirmation still open")
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
+}
+
+// TestEndConfirmButtons: the confirmation is a winui dialog with the question
+// and three buttons, Cancel (Secondary), the turn-off one (Danger) and End
+// session (Primary); Esc is Cancel.
+func TestEndConfirmButtons(t *testing.T) {
+	tp := newTestPartUI(t, "en")
+	u := tp.u
+	u.SetStatus(link.Status{Supporter: "Tom", Connected: true})
+	waitOn(t, u.ban.w, "the banner", func() bool { return u.ban.shown })
+
+	spec, press := endDialog(t, tp, false)
+	if spec.Heading != "End the session with Tom?" {
+		t.Errorf("question %q", spec.Heading)
+	}
+	var kinds []winui.ButtonKind
+	var texts []string
+	for _, b := range spec.Buttons {
+		kinds = append(kinds, b.Kind)
+		texts = append(texts, b.Text)
+	}
+	if want := []winui.ButtonKind{winui.Secondary, winui.Danger, winui.Primary}; !reflect.DeepEqual(kinds, want) {
+		t.Errorf("button kinds %v, want %v", kinds, want)
+	}
+	if want := []string{"Cancel", "End and turn off permanent access", "End session"}; !reflect.DeepEqual(texts, want) {
+		t.Errorf("button texts %q, want %q", texts, want)
+	}
+	if len(spec.Buttons) == 3 && spec.CancelResult != spec.Buttons[0].Result {
+		t.Errorf("Esc result %d is not Cancel's %d", spec.CancelResult, spec.Buttons[0].Result)
+	}
+	// Esc: the session continues.
+	press(spec.CancelResult)
+	waitEndClosed(t, u)
+	expectNoCall(t, tp.a)
+}
+
+// TestPartEndConfirm: each result of the End confirmation is handled, one
+// confirmation at a time, and the session ending closes an open one.
 func TestPartEndConfirm(t *testing.T) {
 	tp := newTestPartUI(t, "en")
 	u := tp.u
 	u.SetStatus(link.Status{Supporter: "Tom", Connected: true})
 	waitOn(t, u.ban.w, "the banner", func() bool { return u.ban.shown })
 
-	open := func(viaMenu bool) *endWin {
+	result := func(spec winui.DialogSpec, text string) int {
 		t.Helper()
-		if viaMenu {
-			menuItem(t, tp, "End session")
-		} else {
-			on(t, u.ban.w, func() { u.ban.end.Click() })
+		for _, b := range spec.Buttons {
+			if b.Text == text {
+				return b.Result
+			}
 		}
-		deadline := time.Now().Add(10 * time.Second)
-		for u.currentEnd() == nil {
-			if time.Now().After(deadline) {
-				t.Fatal("no End confirmation")
-			}
-			time.Sleep(10 * time.Millisecond)
-		}
-		e := u.currentEnd()
-		on(t, e.w, func() {
-			if got := e.label.Text(); got != "End the session with Tom?" {
-				t.Errorf("question %q", got)
-			}
-			if e.end.Text() != "End session" || e.endOff.Text() != "End and turn off permanent access" || e.cancel.Text() != "Cancel" {
-				t.Errorf("buttons %q %q %q", e.end.Text(), e.endOff.Text(), e.cancel.Text())
-			}
-			if !e.cancel.IsDefault() || e.end.IsDefault() || e.endOff.IsDefault() {
-				t.Error("Cancel is not the only default button")
-			}
-		})
-		return e
-	}
-	closed := func(e *endWin) {
-		t.Helper()
-		select {
-		case <-e.w.Destroyed():
-		case <-time.After(10 * time.Second):
-			t.Fatal("End confirmation still open")
-		}
+		t.Errorf("no button %q", text)
+		return spec.CancelResult
 	}
 
-	e := open(false)
-	on(t, e.w, func() { e.cancel.Click() })
-	closed(e)
+	spec, press := endDialog(t, tp, false)
+	// A second request while it is open opens nothing.
+	on(t, u.ban.w, func() { u.ban.end.Click() })
+	press(result(spec, "Cancel"))
+	waitEndClosed(t, u)
 	expectNoCall(t, tp.a)
 
-	e = open(true)
-	on(t, e.w, func() { e.end.Click() })
-	closed(e)
+	spec, press = endDialog(t, tp, true)
+	press(result(spec, "End session"))
 	expectCall(t, tp.a, "end")
 
-	e = open(false)
-	on(t, e.w, func() { e.endOff.Click() })
-	closed(e)
+	spec, press = endDialog(t, tp, false)
+	press(result(spec, "End and turn off permanent access"))
 	expectCall(t, tp.a, "end+turnoff")
 
-	// The session ending closes an open confirmation.
-	e = open(false)
+	// The session ending closes an open confirmation without acting.
+	endDialog(t, tp, false)
 	u.SetStatus(link.Status{Supporter: "Tom"})
-	closed(e)
+	waitEndClosed(t, u)
 	expectNoCall(t, tp.a)
+}
+
+// bannerProblems returns winui.Overlaps for the banner, on its thread.
+func bannerProblems(t *testing.T, u *PartUI) []string {
+	t.Helper()
+	var p []string
+	on(t, u.ban.w, func() {
+		u.layoutBanner(u.ban)
+		p = winui.Overlaps(u.ban.w)
+	})
+	return p
+}
+
+// TestBannerNoOverlap: in German, at 100 % and 200 %, with a 120-character
+// name, no banner control overlaps another or leaves the banner.
+func TestBannerNoOverlap(t *testing.T) {
+	long := strings.Repeat("Wolfgang ", 14)[:120]
+	for _, dpi := range []uint32{96, 192} {
+		t.Run(fmt.Sprintf("dpi%d", dpi), func(t *testing.T) {
+			winui.SetDPIForTest(dpi)
+			t.Cleanup(func() { winui.SetDPIForTest(0) })
+			tp := newTestPartUI(t, "de")
+			u := tp.u
+			for _, name := range []string{"Tom", long} {
+				for _, mode := range []proto.Mode{proto.ModeSupervised, proto.ModeAuto} {
+					u.SetStatus(link.Status{Supporter: name, Connected: true, Mode: mode, ScreenOn: true})
+					waitOn(t, u.ban.w, "the banner", func() bool {
+						return u.ban.shown && u.ban.pill.Text() == u.name(name)+" ist verbunden" &&
+							u.ban.mode.Text() == helper.BannerMode("de", mode)
+					})
+					if p := bannerProblems(t, u); len(p) > 0 {
+						t.Errorf("%.10q mode %v: overlaps %q", name, mode, p)
+					}
+				}
+			}
+		})
+	}
+}
+
+// TestSummaryLayout: 30 activity lines, in German at 100 % and 200 %: no
+// control overlaps another or leaves the window, and OK is the Primary button.
+func TestSummaryLayout(t *testing.T) {
+	for _, dpi := range []uint32{96, 192} {
+		t.Run(fmt.Sprintf("dpi%d", dpi), func(t *testing.T) {
+			winui.SetDPIForTest(dpi)
+			t.Cleanup(func() { winui.SetDPIForTest(0) })
+			tp := newTestPartUI(t, "de")
+			u := tp.u
+			start := time.Date(2026, 11, 26, 9, 5, 0, 0, time.Local)
+			sum := link.Summary{ID: "1", Supporter: strings.Repeat("Wolfgang ", 14)[:120], Start: start, End: start.Add(40 * time.Minute)}
+			for i := 0; i < 30; i++ {
+				sum.Lines = append(sum.Lines, fmt.Sprintf("09:%02d  Geprüft: Datenträger %d prüfen", i, i))
+			}
+			ctx, cancel := context.WithCancel(context.Background())
+			defer cancel()
+			go u.ShowSummary(ctx, sum)
+			var s *sumWin
+			deadline := time.Now().Add(10 * time.Second)
+			for s == nil {
+				if l := u.currentSummaries(); len(l) == 1 {
+					s = l[0]
+				} else if time.Now().After(deadline) {
+					t.Fatal("no summary window")
+				}
+				time.Sleep(10 * time.Millisecond)
+			}
+			on(t, s.w, func() {
+				s.layout()
+				if p := winui.Overlaps(s.w); len(p) > 0 {
+					t.Errorf("overlaps: %q", p)
+				}
+				if s.ok.Kind() != winui.Primary {
+					t.Errorf("OK is %v, want Primary", s.ok.Kind())
+				}
+				if got := len(s.lines.Lines()); got != 30 {
+					t.Errorf("%d lines in the list", got)
+				}
+			})
+		})
+	}
 }
 
 func TestPartAskAllow(t *testing.T) {
@@ -404,7 +538,7 @@ func TestPartSummaryOK(t *testing.T) {
 		if got, want := s.head.Text(), "Tom was connected to this PC from 26 Nov 2026, 09:05 to 09:45. This was done:"; got != want {
 			t.Errorf("head %q, want %q", got, want)
 		}
-		if got, want := s.lines.Text(), "09:05  Session started with Tom (changes need approval).\n09:10  Checked: disk"; got != want {
+		if got, want := strings.Join(s.lines.Lines(), "\n"), "09:05  Session started with Tom (changes need approval).\n09:10  Checked: disk"; got != want {
 			t.Errorf("lines %q, want %q", got, want)
 		}
 		if !s.ok.IsDefault() || s.ok.Text() != "OK" || s.turnOff.Text() != "Turn off permanent access" {
@@ -492,16 +626,20 @@ func TestPartGerman(t *testing.T) {
 	u.SetStatus(link.Status{Supporter: "Tom", Connected: true, Mode: proto.ModeSupervised})
 	waitOn(t, u.tray, "the German tooltip", func() bool { return u.tray.TrayTip() == "RemoteHelp: Tom ist verbunden" })
 	waitOn(t, u.ban.w, "the German banner", func() bool {
-		return u.ban.shown && u.ban.text.Text() == "● Tom ist verbunden – Änderungen nur mit Freigabe"
+		return u.ban.shown && u.ban.pill.Text() == "Tom ist verbunden" && u.ban.mode.Text() == "Änderungen nur mit Freigabe"
 	})
 	on(t, u.ban.w, func() {
 		if u.ban.end.Text() != "Sitzung beenden" {
 			t.Errorf("End button %q", u.ban.end.Text())
 		}
 		// The banner grows (from 600 DIPs) so the German text is not cut.
-		_, _, cx, _ := u.ban.text.Rect()
-		if need := u.ban.text.TextWidth(u.ban.text.Text()); need > cx {
+		_, _, cx, _ := u.ban.pill.Rect()
+		if need := u.ban.pill.TextWidth(u.ban.pill.Text()); need > cx {
 			t.Errorf("banner text needs %d DIPs, has %d", need, cx)
+		}
+		_, _, mx, _ := u.ban.mode.Rect()
+		if need := u.ban.mode.TextWidth(u.ban.mode.Text()); need > mx || !u.ban.mode.Visible() {
+			t.Errorf("banner mode needs %d DIPs, has %d (visible %v)", need, mx, u.ban.mode.Visible())
 		}
 		if w, _ := u.ban.w.ClientSize(); w < bannerW {
 			t.Errorf("banner %d DIPs wide, less than %d", w, bannerW)

@@ -18,24 +18,30 @@ import (
 
 // Layout, in DIPs.
 const (
-	margin = 16
+	margin = 24
+	pad    = 16 // between a card's border and its content
+	// ring is how much a button's control is bigger than its shape on each
+	// side, for the focus ring.
+	ring   = 3
+	btnH   = 40 // a button's control
+	btnMin = 100
+	btnGap = 8
+	below  = 24 - ring // under the bottom row of buttons
 
-	bannerW    = 600
-	bannerH    = 44
-	bannerEdge = 12
+	bannerW = 600
+	bannerH = 44
 	// bannerMaxW is the widest the banner grows for a long text.
 	bannerMaxW = 900
+	pillH      = 26
+	checkH     = 24
 
 	actW = 460
 	actH = 420
+	// minList is the least height the activity list gets.
+	minList = 56
 
 	sumW = 460
 	sumH = 400
-
-	endW = 460
-	endH = 116
-
-	btnH = 34
 	// maxLine is the most characters of an activity or summary line shown.
 	maxLine = 300
 )
@@ -71,12 +77,11 @@ type PartUI struct {
 	ban  *bannerWin
 	act  *actWin
 
-	mu         sync.Mutex
-	status     link.Status
-	off        bool
-	endWin     *endWin
-	endOpening bool
-	sums       map[*sumWin]bool
+	mu       sync.Mutex
+	status   link.Status
+	off      bool
+	endClose chan struct{} // closed to close the open End confirmation; nil if none is open
+	sums     map[*sumWin]bool
 
 	notices sync.WaitGroup
 	offOnce sync.Once
@@ -89,7 +94,7 @@ type PartUI struct {
 // bannerWin is the connected banner (its fields: banner thread).
 type bannerWin struct {
 	w                       *winui.Window
-	edge, text, screen, end *winui.Control
+	pill, mode, screen, end *winui.Control // "Tom is connected", the mode (muted), the check box, End session
 	shown                   bool
 	width                   int // the client width set last, in DIPs
 }
@@ -98,9 +103,10 @@ type bannerWin struct {
 type actWin struct {
 	u                                *PartUI
 	w                                *winui.Window
+	card                             *winui.Card // behind an open question
 	prompt, allow, deny, title, list *winui.Control
 	asker                            *winui.Asker[*question]
-	shown, placed                    bool
+	shown, placed, laying            bool
 }
 
 // question is an Allow/Deny question in the activity window.
@@ -109,19 +115,15 @@ type question struct {
 	screen bool // a screen view question
 }
 
-// endWin is the End session confirmation.
-type endWin struct {
-	w                          *winui.Window
-	label, end, endOff, cancel *winui.Control
-}
-
 // sumWin is a summary window.
 type sumWin struct {
 	w                *winui.Window
-	head, lines      *winui.Control
+	title, head      *winui.Control // the heading, and the time and name line
+	lines            *winui.Control
 	turnOff, ok      *winui.Control
 	result           chan bool // buffered
 	asking, answered bool      // its thread
+	laying           bool      // layout is running (it can resize the window, which calls it again)
 }
 
 // NewPartUI makes the session part's windows in lang ("de" or "en"); a
@@ -176,15 +178,12 @@ func (u *PartUI) SetStatus(st link.Status) {
 	}
 	was := u.status.Connected
 	u.status = st
-	end := u.endWin
 	u.mu.Unlock()
 	name := u.name(st.Supporter)
 	u.tray.Post(func() { u.updateTray(st, name) })
 	u.ban.w.Post(func() { u.updateBanner(st, name) })
 	if !st.Connected {
-		if end != nil {
-			end.w.Destroy()
-		}
+		u.closeEnd()
 		if was {
 			u.act.w.Post(func() { u.act.closeScreenQuestion() })
 		}
@@ -316,15 +315,12 @@ func (u *PartUI) Off() {
 	u.offOnce.Do(func() {
 		u.mu.Lock()
 		u.off = true
-		end := u.endWin
 		var sums []*sumWin
 		for s := range u.sums {
 			sums = append(sums, s)
 		}
 		u.mu.Unlock()
-		if end != nil {
-			end.w.Destroy()
-		}
+		u.closeEnd()
 		for _, s := range sums {
 			s.w.Destroy()
 		}
@@ -340,6 +336,9 @@ func (u *PartUI) Off() {
 
 // --- the banner ---
 
+// bannerPad is the space left of the banner's first control, in DIPs.
+const bannerPad = 16
+
 func (u *PartUI) newBanner() (*bannerWin, error) {
 	b := &bannerWin{}
 	w, err := winui.Start(winui.Options{Title: title, Width: bannerW, Height: bannerH, TopMost: true, Popup: true,
@@ -348,15 +347,14 @@ func (u *PartUI) newBanner() (*bannerWin, error) {
 		OnResize: func(int, int) { u.layoutBanner(b) },
 	}, func(w *winui.Window) {
 		b.w = w
-		b.edge = w.Label(0, 0, bannerEdge, bannerH, "")
-		b.text = w.Label(bannerEdge, 0, 300, bannerH, "")
-		b.text.SetSingleLine(true)
-		b.text.SetFont(10, true)
-		for _, c := range []*winui.Control{b.edge, b.text} {
-			c.SetColors(winui.ConnectedFG, winui.ConnectedBG)
-		}
-		b.screen = w.CheckBox(0, 10, 160, 24, u.text("screen_toggle"), u.screenClicked)
-		b.end = w.Button(0, 5, 120, btnH, u.text("btn_end"), u.openEnd)
+		b.pill = w.Pill(bannerPad, (bannerH-pillH)/2, 200, pillH, "")
+		b.mode = w.Label(0, 0, 100, bannerH, "")
+		b.mode.SetStyle(winui.StyleBody)
+		b.mode.SetMuted(true)
+		b.mode.SetSingleLine(true)
+		b.screen = w.CheckBox(0, (bannerH-checkH)/2, 160, checkH, u.text("screen_toggle"), u.screenClicked)
+		b.end = w.Button(0, (bannerH-btnH)/2, btnMin, btnH, u.text("btn_end"), u.openEnd)
+		b.end.SetKind(winui.Danger)
 	})
 	if err != nil {
 		return nil, err
@@ -366,28 +364,46 @@ func (u *PartUI) newBanner() (*bannerWin, error) {
 }
 
 // layoutBanner places the banner's controls: End session at the right, the
-// screen view box beside it, the green text in the rest (banner thread).
+// screen view box beside it, the pill and the muted mode in the rest (banner
+// thread). The mode is left out when no room is left for it.
 func (u *PartUI) layoutBanner(b *bannerWin) {
 	if b.end == nil {
 		return
 	}
-	endW := max(b.end.TextWidth(b.end.Text())+28, 110)
+	endW := max(btnMin, b.end.TextWidth(b.end.Text())+2*20+2*ring)
 	boxW := b.screen.TextWidth(b.screen.Text()) + 28
+	pillW := b.pill.TextWidth(b.pill.Text()) + 60
+	modeW := b.mode.TextWidth(b.mode.Text()) + 4
 	// 600 DIPs, wider (up to bannerMaxW) if the text needs it.
-	need := bannerEdge + b.text.TextWidth(b.text.Text()) + 8 + 12 + boxW + 12 + endW + 6
+	need := bannerPad + pillW + btnGap + modeW + 16 + boxW + 12 + endW - 2*ring + 8
 	if want := min(max(need, bannerW), bannerMaxW); want != b.width {
 		b.width = want
 		b.w.SetClientSize(want, bannerH)
 	}
 	cx, _ := b.w.ClientSize()
-	endX := cx - 6 - endW
+	endX := cx - 8 + ring - endW // the shape ends 8 DIPs from the edge
 	b.end.Move(endX, (bannerH-btnH)/2, endW, btnH)
-	boxX := endX - 12 - boxW
-	b.screen.Move(boxX, (bannerH-24)/2, boxW, 24)
-	b.text.Move(bannerEdge, 0, max(boxX-12-bannerEdge, 40), bannerH)
+	boxX := endX + ring - 12 - boxW
+	b.screen.Move(boxX, (bannerH-checkH)/2, boxW, checkH)
+	room := boxX - 16 - bannerPad
+	pw := min(pillW, max(room, 40))
+	b.pill.Move(bannerPad, (bannerH-pillH)/2, pw, pillH)
+	mw := min(modeW, room-pw-btnGap)
+	b.mode.Show(mw >= 48)
+	if mw >= 48 {
+		b.mode.Move(bannerPad+pw+btnGap, 0, mw, bannerH)
+	}
 	if b.shown && !u.hidden {
 		b.w.MoveTopCentre()
 	}
+}
+
+// bannerPill is the connected text for the pill: the existing banner text
+// without its leading dot (the pill draws its own) and without the mode
+// (shown beside it, muted).
+func (u *PartUI) bannerPill(name, mode string) string {
+	text := strings.TrimPrefix(u.text("banner_permanent", name, mode), "● ")
+	return strings.TrimSuffix(text, " – "+mode)
 }
 
 // updateBanner shows the banner with st while connected, else hides it
@@ -401,7 +417,9 @@ func (u *PartUI) updateBanner(st link.Status, name string) {
 		}
 		return
 	}
-	b.text.SetText(u.text("banner_permanent", name, helper.BannerMode(u.lang, st.Mode)))
+	mode := helper.BannerMode(u.lang, st.Mode)
+	b.pill.SetText(u.bannerPill(name, mode))
+	b.mode.SetText(mode)
 	b.screen.SetChecked(st.ScreenOn)
 	u.layoutBanner(b) // for the new text
 	if !b.shown {
@@ -413,7 +431,19 @@ func (u *PartUI) updateBanner(st link.Status, name string) {
 	}
 }
 
+// fit gives a label the height its wrapped text needs at x, y with width cx
+// and returns it (at least one line).
+func fit(c *winui.Control, x, y, cx int) int {
+	c.Move(x, y, cx, 20)
+	h := max(c.TextHeight(), 16)
+	c.Move(x, y, cx, h)
+	return h
+}
+
 // --- the activity window and its questions ---
+
+// topGap is the space above an activity or summary window's first control.
+const topGap = 20
 
 func (u *PartUI) newActivity() (*actWin, error) {
 	a := &actWin{u: u}
@@ -424,14 +454,18 @@ func (u *PartUI) newActivity() (*actWin, error) {
 	}, func(w *winui.Window) {
 		a.w = w
 		inner := actW - 2*margin
-		a.prompt = w.Label(margin, 12, inner, 60, "")
-		a.prompt.SetFont(11, false)
+		// The question sits on an accent card above the list.
+		a.card = w.Card(margin, topGap, inner, 100, winui.CardAccent)
+		a.card.Show(false)
+		a.prompt = w.Label(margin+pad, topGap+pad, inner-2*pad, 22, "")
+		a.prompt.SetStyle(winui.StyleHeading)
 		a.prompt.Show(false)
-		// Neither is the default; Deny comes first in the Tab order.
-		a.deny = w.Button(margin+142, 0, 130, btnH, u.text("btn_deny"), nil)
-		a.allow = w.Button(margin, 0, 130, btnH, u.text("btn_allow"), nil)
+		// Both Secondary and neither the default; Deny comes first in the Tab
+		// order.
+		a.deny = w.Button(margin, 0, btnMin, btnH, u.text("btn_deny"), nil)
+		a.allow = w.Button(margin, 0, btnMin, btnH, u.text("btn_allow"), nil)
 		a.title = w.Label(margin, 0, inner, 20, u.text("activity"))
-		a.title.SetFont(9, true)
+		a.title.SetFont(10, true)
 		a.list = w.ListBox(margin, 0, inner, 100)
 		// The M2 question panel: the question above the list.
 		a.asker = winui.NewAsker(w, winui.AskerOptions[*question]{
@@ -440,9 +474,13 @@ func (u *PartUI) newActivity() (*actWin, error) {
 			Show: func(q *question) {
 				a.prompt.SetText(q.text)
 				a.prompt.Show(true)
+				a.card.Show(true)
 				a.show()
 			},
-			Hide:    func(*question) { a.prompt.Show(false) },
+			Hide: func(*question) {
+				a.prompt.Show(false)
+				a.card.Show(false)
+			},
 			Changed: a.layout,
 		})
 		a.layout()
@@ -453,26 +491,40 @@ func (u *PartUI) newActivity() (*actWin, error) {
 	return a, nil
 }
 
-// layout stacks the open question (if any) above the activity list (its
-// thread).
+// layout stacks the open question (if any, on its card) above the activity
+// list; the window grows if they need more room than it has (its thread).
 func (a *actWin) layout() {
-	if a.asker == nil {
+	if a.asker == nil || a.laying {
 		return
 	}
+	a.laying = true
+	defer func() { a.laying = false }()
 	inner := actW - 2*margin
-	_, height := a.w.ClientSize()
-	y := 12
+	y := topGap
 	if a.prompt.Visible() {
-		h := max(a.prompt.TextHeight(), 20)
-		a.prompt.Move(margin, y, inner, h)
-		y += h + 8
-		a.allow.Move(margin, y, 130, btnH)
-		a.deny.Move(margin+142, y, 130, btnH)
-		y += btnH + 14
+		cx, cw := margin+pad, inner-2*pad
+		cy := y + pad
+		cy += fit(a.prompt, cx, cy, cw) + 12
+		aw := max(btnMin, a.allow.TextWidth(a.allow.Text())+2*20+2*ring)
+		dw := max(btnMin, a.deny.TextWidth(a.deny.Text())+2*20+2*ring)
+		a.allow.Move(cx-ring, cy-ring, aw, btnH)
+		a.deny.Move(cx-ring+aw+btnGap, cy-ring, dw, btnH)
+		cy += btnH - 2*ring + pad
+		a.card.Move(margin, y, inner, cy-y)
+		y = cy + 14
 	}
 	a.title.Move(margin, y, inner, 20)
-	y += 22
-	a.list.Move(margin, y, inner, max(height-12-y, 40))
+	y += 24
+	if need := y + minList + topGap; need > clientHeight(a.w) {
+		a.w.SetClientSize(actW, need)
+	}
+	a.list.Move(margin, y, inner, max(clientHeight(a.w)-topGap-y, minList))
+}
+
+// clientHeight is w's client height in DIPs.
+func clientHeight(w *winui.Window) int {
+	_, h := w.ClientSize()
+	return h
 }
 
 // show opens the window, centred the first time (its thread).
@@ -539,90 +591,77 @@ func cutLine(s string) string {
 
 // --- End session ---
 
-// currentEnd is the open End confirmation, nil if none.
-func (u *PartUI) currentEnd() *endWin {
+// What the End confirmation's buttons return.
+const (
+	endCancel = iota + 1
+	endOnly
+	endOff
+)
+
+// endOpen reports whether the End confirmation is open.
+func (u *PartUI) endOpen() bool {
 	u.mu.Lock()
 	defer u.mu.Unlock()
-	return u.endWin
+	return u.endClose != nil
+}
+
+// closeEnd closes the End confirmation if it is open (any thread).
+func (u *PartUI) closeEnd() {
+	u.mu.Lock()
+	c := u.endClose
+	u.endClose = nil
+	u.mu.Unlock()
+	if c != nil {
+		close(c)
+	}
 }
 
 // openEnd asks whether to end the session (any thread): End session, End and
-// turn off permanent access, or Cancel (the default, and Esc). One at a
-// time; while connected only.
+// turn off permanent access, or Cancel (Esc too). The question is a dialog on
+// a thread of its own. One at a time; while connected only; it closes, doing
+// nothing, if the session ends or the client turns off meanwhile.
 func (u *PartUI) openEnd() {
 	u.mu.Lock()
-	if u.off || !u.status.Connected || u.endOpening {
+	if u.off || !u.status.Connected || u.endClose != nil {
 		u.mu.Unlock()
 		return
 	}
-	if e := u.endWin; e != nil {
-		u.mu.Unlock()
-		e.w.Post(e.w.Flash)
-		return
-	}
-	u.endOpening = true
+	done := make(chan struct{})
+	u.endClose = done
 	name := u.name(u.status.Supporter)
 	u.mu.Unlock()
 
-	e := &endWin{}
-	done := func() { e.w.Destroy() }
-	w, err := winui.Start(winui.Options{Title: title, Width: endW, Height: endH, Hidden: u.hidden,
-		EscCloses: true, OnClose: done,
-	}, func(w *winui.Window) {
-		e.w = w
-		e.label = w.Label(margin, 14, endW-2*margin, 40, u.text("end_confirm", name))
-		e.label.SetFont(11, false)
-		e.end = w.Button(0, 0, 120, btnH, u.text("btn_end"), func() { u.a.EndSession(false); done() })
-		e.endOff = w.Button(0, 0, 200, btnH, u.text("btn_end_turn_off"), func() { u.a.EndSession(true); done() })
-		e.cancel = w.Button(0, 0, 100, btnH, u.text("btn_cancel"), done)
-		e.cancel.SetDefault()
-		e.layout()
-		w.MoveCentre()
-		e.cancel.Focus()
-	})
-	u.mu.Lock()
-	u.endOpening = false
-	if err == nil {
-		u.endWin = e
-		if u.off || !u.status.Connected {
-			w.Destroy() // ended or turned off meanwhile
-		}
-	}
-	u.mu.Unlock()
-	if err != nil {
-		return
-	}
 	go func() {
-		<-w.Destroyed()
+		r := winui.Dialog(nil, winui.DialogSpec{
+			Title:   title,
+			Heading: u.text("end_confirm", name),
+			Icon:    winui.DialogQuestion,
+			Buttons: []winui.DialogButton{
+				{Text: u.text("btn_cancel"), Kind: winui.Secondary, Result: endCancel},
+				{Text: u.text("btn_end_turn_off"), Kind: winui.Danger, Result: endOff},
+				{Text: u.text("btn_end"), Kind: winui.Primary, Result: endOnly},
+			},
+			CancelResult: endCancel,
+			TopMost:      true, // the banner is topmost
+			Close:        done,
+		})
 		u.mu.Lock()
-		if u.endWin == e {
-			u.endWin = nil
+		if u.endClose == done {
+			u.endClose = nil
 		}
 		u.mu.Unlock()
+		select {
+		case <-done:
+			return // the session ended meanwhile
+		default:
+		}
+		switch r {
+		case endOnly:
+			u.a.EndSession(false)
+		case endOff:
+			u.a.EndSession(true)
+		}
 	}()
-}
-
-// layout sizes the confirmation for its buttons, right-aligned in one row
-// under the question (its thread).
-func (e *endWin) layout() {
-	widths := make([]int, 3)
-	btns := []*winui.Control{e.end, e.endOff, e.cancel}
-	total := 0
-	for i, b := range btns {
-		widths[i] = max(b.TextWidth(b.Text())+28, 100)
-		total += widths[i]
-	}
-	total += 2 * 8
-	cx := max(endW, total+2*margin)
-	h := max(e.label.TextHeight(), 20)
-	e.label.Move(margin, 14, cx-2*margin, h)
-	cy := 14 + h + 16 + btnH + 14
-	e.w.SetClientSize(cx, cy)
-	x := cx - margin - total
-	for i, b := range btns {
-		b.Move(x, 14+h+16, widths[i], btnH)
-		x += widths[i] + 8
-	}
 }
 
 // --- the summary ---
@@ -684,11 +723,16 @@ func (u *PartUI) ShowSummary(ctx context.Context, s link.Summary) bool {
 	}, func(w *winui.Window) {
 		sw.w = w
 		inner := sumW - 2*margin
-		sw.head = w.Label(margin, 14, inner, 40, head)
-		sw.head.SetFont(10, true)
-		sw.lines = w.WrapTextBox(margin, 0, inner, 100, true)
-		sw.lines.SetText(strings.Join(lines, "\n"))
-		sw.turnOff = w.Button(margin, 0, 200, btnH, u.text("menu_turn_off"), func() {
+		sw.title = w.Label(margin, topGap, inner, 24, u.text("summary_title"))
+		sw.title.SetStyle(winui.StyleHeading)
+		sw.head = w.Label(margin, topGap+28, inner, 40, head)
+		sw.head.SetStyle(winui.StyleBody)
+		sw.head.SetMuted(true)
+		sw.lines = w.ListBox(margin, 0, inner, 100)
+		for _, l := range lines {
+			sw.lines.AddLine(l)
+		}
+		sw.turnOff = w.Button(margin, 0, btnMin, btnH, u.text("menu_turn_off"), func() {
 			if sw.asking {
 				return
 			}
@@ -700,7 +744,8 @@ func (u *PartUI) ShowSummary(ctx context.Context, s link.Summary) bool {
 				finish(true)
 			}
 		})
-		sw.ok = w.Button(0, 0, 100, btnH, u.text("btn_ok"), func() { finish(false) })
+		sw.ok = w.Button(0, 0, btnMin, btnH, u.text("btn_ok"), func() { finish(false) })
+		sw.ok.SetKind(winui.Primary)
 		sw.ok.SetDefault()
 		sw.layout()
 		w.MoveCentre()
@@ -737,19 +782,28 @@ func (u *PartUI) ShowSummary(ctx context.Context, s link.Summary) bool {
 	}
 }
 
-// layout places the head, the lines and the buttons (its thread).
+// layout places the heading, the time and name line, the list and the
+// buttons; the window grows if they need more room than it has (its thread).
 func (sw *sumWin) layout() {
-	if sw.ok == nil {
+	if sw.ok == nil || sw.laying {
 		return
 	}
+	sw.laying = true
+	defer func() { sw.laying = false }()
 	cx, cy := sw.w.ClientSize()
 	inner := cx - 2*margin
-	h := max(sw.head.TextHeight(), 20)
-	sw.head.Move(margin, 14, inner, h)
-	y := 14 + h + 10
-	btnY := cy - 12 - btnH
-	sw.lines.Move(margin, y, inner, max(btnY-12-y, 40))
-	tw := max(sw.turnOff.TextWidth(sw.turnOff.Text())+28, 160)
-	sw.turnOff.Move(margin, btnY, tw, btnH)
-	sw.ok.Move(cx-margin-100, btnY, 100, btnH)
+	y := topGap
+	y += fit(sw.title, margin, y, inner) + 4
+	y += fit(sw.head, margin, y, inner) + 12
+	// The buttons' shapes are ring inside their controls.
+	if need := y + minList + 12 - ring + btnH + below; need > cy {
+		sw.w.SetClientSize(cx, need)
+		_, cy = sw.w.ClientSize()
+	}
+	btnY := cy - below - btnH
+	sw.lines.Move(margin, y, inner, max(btnY+ring-12-y, minList))
+	tw := max(btnMin, sw.turnOff.TextWidth(sw.turnOff.Text())+2*20+2*ring)
+	sw.turnOff.Move(margin-ring, btnY, tw, btnH)
+	okW := max(btnMin, sw.ok.TextWidth(sw.ok.Text())+2*20+2*ring)
+	sw.ok.Move(cx-margin+ring-okW, btnY, okW, btnH)
 }

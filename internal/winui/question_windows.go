@@ -10,13 +10,6 @@ import (
 // button appears) cannot consent.
 const AllowDelay = time.Second
 
-// The connected banner's colours, as 0x00BBGGRR: white on green,
-// RGB(46,125,50).
-const (
-	ConnectedFG = 0x00FFFFFF
-	ConnectedBG = 0x00327D2E
-)
-
 // Call runs f on the UI thread and waits for it; false means the window is
 // gone and f did not run. Don't call it on the UI thread.
 func (w *Window) Call(f func()) bool {
