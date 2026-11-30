@@ -70,7 +70,6 @@ type WindowUI struct {
 	bannerEdges           [2]*winui.Control // coloured strips left and right of bannerText
 	codeTitle, code, hint *winui.Control
 	newCode               *winui.Control
-	install               *winui.Control // "Install RemoteHelp on this PC", under the code
 	prompt, allow, deny   *winui.Control
 	status, screen        *winui.Control
 	actTitle, activity    *winui.Control
@@ -84,8 +83,6 @@ type WindowUI struct {
 	finished              bool                    // Finished has been called
 	allowDelay            time.Duration           // allowDelay; tests set it
 	permDelay             time.Duration           // PermanentAllowDelay; tests set it
-	installFunc           func() error            // SetInstall's f; nil: no link
-	installing, installed bool                    // installFunc is running / has succeeded
 
 	// The permanent access setup panel, shown in place of prompt, with
 	// permScreen: also allow screen view when the helpee is away.
@@ -145,7 +142,6 @@ func newWindowUI(lang string, noAdmin, hidden bool) (*WindowUI, error) {
 	u.code.SetFont(28, true)
 	u.hint = w.Label(margin, 0, inner, 36, u.text("code_hint"))
 	u.newCode = w.Button(margin, 0, 150, 30, u.text("btn_new_code"), u.newCodeClicked)
-	u.install = w.Button(margin, 0, 150, 30, u.text("install_link"), u.installClicked)
 	u.prompt = w.Label(margin, 0, inner, 68, "")
 	u.prompt.SetFont(11, false)
 	// The setup panel; its check box comes before Deny and Allow in the Tab
@@ -162,7 +158,7 @@ func newWindowUI(lang string, noAdmin, hidden bool) (*WindowUI, error) {
 	u.deny = w.Button(margin+142, 0, 130, 34, u.text("btn_deny"), nil)
 	u.allow = w.Button(margin, 0, 130, 34, u.text("btn_allow"), nil)
 	u.status = w.Label(margin, 0, inner, 36, "")
-	for _, c := range append([]*winui.Control{u.codeTitle, u.code, u.hint, u.newCode, u.install, u.status}, u.questionControls()...) {
+	for _, c := range append([]*winui.Control{u.codeTitle, u.code, u.hint, u.newCode, u.status}, u.questionControls()...) {
 		c.Show(false)
 	}
 
@@ -234,7 +230,6 @@ func (u *WindowUI) layout() {
 	place(u.code, margin, inner, 52, 2)
 	place(u.hint, margin, inner, 36, 2)
 	place(u.newCode, margin, 150, 30, 12)
-	place(u.install, margin, max(u.install.TextWidth(u.install.Text())+24, 150), 30, 12)
 	place(u.prompt, margin, inner, max(u.prompt.TextHeight(), 20), 6)
 	for _, c := range []*winui.Control{u.permQ, u.permNote, u.permBody, u.permHonest, u.permReplaces} {
 		place(c, margin, inner, max(c.TextHeight(), 20), 6)
@@ -313,49 +308,12 @@ func (u *WindowUI) showCodePanel(on bool) {
 	if !on {
 		u.newCode.Show(false)
 	}
-	u.showInstall()
 }
 
-// showInstall shows the install link under the code while there is one to
-// offer (UI thread).
-func (u *WindowUI) showInstall() {
-	u.install.Show(u.installFunc != nil && !u.installed && u.code.Visible())
-}
-
-// SetInstall shows an "Install RemoteHelp on this PC" button under the code,
-// which runs f (off the UI thread) and then says whether it worked; after a
-// failure it can be clicked again, after success it goes. nil hides it.
-func (u *WindowUI) SetInstall(f func() error) {
-	u.post(func() {
-		u.installFunc = f
-		u.install.Enable(!u.installing)
-		u.showInstall()
-	})
-}
-
-// installClicked handles the install link (UI thread).
-func (u *WindowUI) installClicked() {
-	f := u.installFunc
-	if f == nil || u.installing || u.installed {
-		return
-	}
-	u.installing = true
-	u.install.Enable(false)
-	go func() {
-		err := f()
-		u.post(func() {
-			u.installing = false
-			if err == nil {
-				u.installed = true
-				u.setStatus(u.text("installed"))
-			} else {
-				u.setStatus(u.text("install_failed", err))
-			}
-			u.install.Enable(true)
-			u.showInstall()
-		})
-	}()
-}
+// MoveTo moves the window's top-left corner to x, y pixels (a one-time
+// helper started with --at opens where the start screen was). Call it on the
+// goroutine that created the window, before Loop.
+func (u *WindowUI) MoveTo(x, y int) { u.w.MoveTo(x, y) }
 
 // ShowCode shows the code to read out. Every code after the first follows a
 // failed attempt, so it is introduced as a new code.

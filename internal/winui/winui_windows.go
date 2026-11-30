@@ -536,6 +536,13 @@ func (w *Window) MoveTopCentre() {
 	procSetWindowPos.Call(w.hwnd, 0, uintptr(x), uintptr(work.Top), 0, 0, swpNoSize|swpNoZOrder|swpNoActivate)
 }
 
+// MoveTo moves the window's top-left corner to x, y pixels (screen
+// coordinates, negative on a monitor left of or above the primary one),
+// keeping its size.
+func (w *Window) MoveTo(x, y int) {
+	procSetWindowPos.Call(w.hwnd, 0, uintptr(x), uintptr(y), 0, 0, swpNoSize|swpNoZOrder|swpNoActivate)
+}
+
 // MoveCentre moves the window to the centre of the primary monitor's work
 // area, keeping its size.
 func (w *Window) MoveCentre() {

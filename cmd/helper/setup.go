@@ -75,17 +75,25 @@ func elevate(lang string, args []string) int {
 
 // runInstall is `helper.exe install [--relay URL]`: Program Files, Start
 // menu, Apps & features. A --relay that is not the built-in relay goes into
-// the Start menu entry.
+// the Start menu entry. --wizard (the start screen's hand-over, elevated)
+// shows the progress pages at --at; without it the result is a dialog.
 func runInstall(args []string) int {
 	relay := defaultRelay
+	var wizard bool
+	var pos at
 	lang, ok := subFlags("install", args, func(fs *flag.FlagSet) {
 		fs.StringVar(&relay, "relay", defaultRelay, "relay URL for the Start menu entry")
+		fs.BoolVar(&wizard, "wizard", false, "show the install pages (internal)")
+		fs.Var(&pos, "at", "window position X,Y in pixels (internal)")
 	})
 	if !ok {
 		return 2
 	}
 	if !helper.IsElevated() {
 		return elevate(lang, append([]string{"install"}, args...))
+	}
+	if wizard {
+		return runInstallWizard(relay, lang, pos)
 	}
 	self, err := os.Executable()
 	if err == nil {
@@ -99,18 +107,28 @@ func runInstall(args []string) int {
 	return 0
 }
 
-// runUninstall is `helper.exe uninstall` (also from Apps & features): it
-// removes the service, permanent access and the entries, then hands over
-// to a copy of itself in the data folder that removes the program folder
-// once this process has exited (a running program can't delete its own
-// file).
+// runUninstall is `helper.exe uninstall` (also from Apps & features). Not
+// elevated, it asks the helpee to confirm and then starts the elevated
+// `uninstall --wizard`, which removes the service, permanent access and the
+// entries, then hands over to a copy of itself in the data folder that
+// removes the program folder once this process has exited (a running
+// program can't delete its own file). Elevated without --wizard (an old
+// script) it removes everything with a dialog at the end.
 func runUninstall(args []string) int {
-	lang, ok := subFlags("uninstall", args, nil)
+	var wizard bool
+	var pos at
+	lang, ok := subFlags("uninstall", args, func(fs *flag.FlagSet) {
+		fs.BoolVar(&wizard, "wizard", false, "show the removal pages (internal)")
+		fs.Var(&pos, "at", "window position X,Y in pixels (internal)")
+	})
 	if !ok {
 		return 2
 	}
 	if !helper.IsElevated() {
-		return elevate(lang, append([]string{"uninstall"}, args...))
+		return runUninstallConfirm(lang, pos)
+	}
+	if wizard {
+		return runUninstallWizard(lang, pos)
 	}
 	sys := install.Windows()
 	err := install.Uninstall(sys, device.NewFileStore(), forgetDevice, nil)
@@ -174,6 +192,5 @@ func runFinishUninstall(args []string) int {
 		winui.MessageBox(nil, title, fmt.Sprintf(i18n.T(lang, "error"), err), winui.MBIconError)
 		return 1
 	}
-	winui.MessageBox(nil, title, fmt.Sprintf(i18n.T(lang, "uninstalled"), device.DataDir()), winui.MBIconInformation)
-	return 0
+	return 0 // the removal wizard has already said it is done
 }

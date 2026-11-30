@@ -5,9 +5,10 @@
 // asks whether to allow them, and then serves the session until the window
 // is closed. Only one session runs on a PC at a time: one that finds another
 // connected (a permanent session) is refused, and the run ends. The window
-// also offers to install the program and, when the supporter asks, to set
-// up permanent access (neither with --no-admin; the console flow only keeps
-// to one session per PC).
+// is preceded by a start screen (get help now, or install the program) that
+// asks for administrator rights only once the helpee has chosen; when the
+// supporter asks, the window sets up permanent access (not with --no-admin;
+// the console flow only keeps to one session per PC).
 //
 //	helper.exe [--relay wss://relay.example] [--lang de|en] [--console] [--no-admin]
 //	helper.exe install [--lang de|en]
@@ -15,8 +16,11 @@
 //	helper.exe service
 //	helper.exe agent [--turn-off] [--lang de|en]
 //
-// --console uses the console instead of the window (no screen view);
-// --no-admin skips asking for administrator rights, for testing.
+// --console uses the console instead of the window (no screen view) and
+// --no-admin skips asking for administrator rights, for testing; neither
+// shows the start screen. The hidden flags --started (skip the start screen)
+// and --at X,Y (window position in pixels) carry the start screen's choice to
+// the elevated copy; install and uninstall take --at and --wizard too.
 //
 // install puts the program in Program Files with a Start menu entry and an
 // Apps & features entry; uninstall removes it and permanent access (the
@@ -120,6 +124,9 @@ func run() int {
 	lang := fs.String("lang", "", "language: de or en (default: the Windows display language)")
 	console := fs.Bool("console", false, "use the console instead of the window (no screen view)")
 	noAdmin := fs.Bool("no-admin", false, "do not ask for administrator rights (for testing)")
+	var opts windowOpts // hidden: the start screen's hand-over to the elevated copy
+	fs.BoolVar(&opts.started, "started", false, "the start screen is done (internal)")
+	fs.Var(&opts.at, "at", "window position X,Y in pixels (internal)")
 	if err := fs.Parse(os.Args[1:]); err != nil {
 		winui.MessageBox(nil, title, usage.String(), winui.MBIconError)
 		return 2
@@ -136,7 +143,7 @@ func run() int {
 	if *console {
 		return runConsole(*relayURL, *lang, *noAdmin)
 	}
-	return runWindow(*relayURL, *lang, *noAdmin)
+	return runWindow(*relayURL, *lang, *noAdmin, opts)
 }
 
 // activityLog is the helpee's own record of what was done, in
@@ -174,22 +181,19 @@ func deps(ui helper.UI, lang string, waitRetry func(context.Context) error, alog
 }
 
 // runWindow is the normal flow: the helpee's window.
-func runWindow(relayURL, lang string, noAdmin bool) int {
+func runWindow(relayURL, lang string, noAdmin bool, opts windowOpts) int {
 	if relayURL == "" {
 		winui.MessageBox(nil, title, noRelay, winui.MBIconError)
 		return 2
 	}
 	if !noAdmin && !helper.IsElevated() {
-		err := helper.RelaunchElevated(os.Args[1:])
-		switch {
-		case err == nil:
-			return 0 // the elevated copy takes over with its own window
-		case errors.Is(err, windows.ERROR_CANCELLED):
-			winui.MessageBox(nil, title, i18n.T(lang, "admin_needed")+"\n\n"+i18n.T(lang, "admin_retry"), winui.MBIconWarning)
-		default:
-			winui.MessageBox(nil, title, i18n.T(lang, "error_generic"), winui.MBIconError)
+		if !opts.started {
+			// The start screen comes first; "Get help now" asks for
+			// administrator rights and starts the elevated copy with
+			// --started.
+			return runStart(relayURL, lang, opts)
 		}
-		return 1
+		return elevate(lang, os.Args[1:]) // --started without rights: ask as before
 	}
 
 	// The window belongs to this thread; Loop must run on it.
@@ -199,6 +203,9 @@ func runWindow(relayURL, lang string, noAdmin bool) int {
 		winui.MessageBox(nil, title, i18n.T(lang, "error_generic"), winui.MBIconError)
 		return 1
 	}
+	if opts.at.set {
+		ui.MoveTo(opts.at.x, opts.at.y) // where the start screen was
+	}
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
 	alog := activityLog(lang)
@@ -206,11 +213,10 @@ func runWindow(relayURL, lang string, noAdmin bool) int {
 
 	d := deps(ui, lang, ui.WaitRetry, alog)
 	if !noAdmin {
-		// One session per PC; permanent access can be set up, and the
-		// program installed, only with administrator rights.
+		// One session per PC; permanent access can be set up only with
+		// administrator rights.
 		d.Lock = sessionLock(device.NewFileLock(device.DataDir(), ""), device.NewFileStore().Load)
 		d.Pair = pairer(relayURL, lang, ui.AskPermanent)
-		ui.SetInstall(installer(relayURL, lang))
 	}
 	clientDone := make(chan struct{})
 	go func() {

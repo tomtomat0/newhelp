@@ -9,6 +9,7 @@ import (
 	"strings"
 	"testing"
 	"time"
+	"unsafe"
 
 	"github.com/tomtomat0/newhelp/internal/proto"
 )
@@ -639,6 +640,20 @@ func TestWindowUIModeChanged(t *testing.T) {
 	onUI(t, u, func() {
 		if got := u.bannerText.Text(); got != "Nicht verbunden" {
 			t.Errorf("banner %q after the end", got)
+		}
+	})
+}
+
+// TestWindowUIMoveTo: a one-time helper started with --at opens its window at
+// that position, where the start screen was.
+func TestWindowUIMoveTo(t *testing.T) {
+	u := newTestWindowUI(t, "en")
+	onUI(t, u, func() {
+		u.MoveTo(120, 80)
+		var r struct{ Left, Top, Right, Bottom int32 }
+		getWinRect.Call(u.w.Handle(), uintptr(unsafe.Pointer(&r)))
+		if r.Left != 120 || r.Top != 80 {
+			t.Errorf("window at %d,%d, want 120,80", r.Left, r.Top)
 		}
 	})
 }

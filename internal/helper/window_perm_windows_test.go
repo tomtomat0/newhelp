@@ -2,7 +2,6 @@ package helper
 
 import (
 	"context"
-	"errors"
 	"fmt"
 	"strings"
 	"testing"
@@ -298,85 +297,6 @@ func TestWindowUIAskPermanentGerman(t *testing.T) {
 		u.deny.Click()
 	})
 	waitBool(t, allow)
-}
-
-// TestWindowUIInstallLink: SetInstall shows "Install RemoteHelp on this PC"
-// under the code; a click runs f once and says it is installed; nil hides it.
-func TestWindowUIInstallLink(t *testing.T) {
-	u := newTestWindowUI(t, "en")
-	u.ShowCode("1234 5678")
-	onUI(t, u, func() {
-		if u.install.Visible() {
-			t.Error("install link shown before SetInstall")
-		}
-	})
-	calls := make(chan struct{}, 10)
-	release := make(chan struct{})
-	u.SetInstall(func() error {
-		calls <- struct{}{}
-		<-release
-		return nil
-	})
-	waitUI(t, u, "the install link", func() bool { return u.install.Visible() })
-	onUI(t, u, func() {
-		if got := u.install.Text(); got != "Install RemoteHelp on this PC" {
-			t.Errorf("link %q", got)
-		}
-		_, cy, _, ch := u.code.Rect()
-		if _, ly, _, _ := u.install.Rect(); ly < cy+ch {
-			t.Errorf("link at y=%d is not under the code (ends at %d)", ly, cy+ch)
-		}
-		u.install.Click()
-		u.install.Click() // a second click while installing does nothing
-	})
-	select {
-	case <-calls:
-	case <-time.After(10 * time.Second):
-		t.Fatal("install not called")
-	}
-	onUI(t, u, func() { u.install.Click() })
-	close(release)
-	waitUI(t, u, "the installed message", func() bool {
-		return u.status.Text() == "RemoteHelp is installed. You find it in the Start menu."
-	})
-	onUI(t, u, func() {
-		if u.install.Visible() {
-			t.Error("install link still shown after installing")
-		}
-	})
-	if n := len(calls); n != 0 {
-		t.Fatalf("install called %d more times", n)
-	}
-	u.ShowCode("2345 6789")
-	onUI(t, u, func() {
-		if u.install.Visible() {
-			t.Error("install link back with the next code after installing")
-		}
-	})
-
-	// A failure says so and lets the helpee try again.
-	u2 := newTestWindowUI(t, "de")
-	u2.ShowCode("1234 5678")
-	u2.SetInstall(func() error { return errors.New("Zugriff verweigert") })
-	waitUI(t, u2, "the install link", func() bool { return u2.install.Visible() })
-	onUI(t, u2, func() {
-		if got := u2.install.Text(); got != "RemoteHelp auf diesem PC installieren" {
-			t.Errorf("link %q", got)
-		}
-		u2.install.Click()
-	})
-	waitUI(t, u2, "the failure", func() bool {
-		return u2.status.Text() == "RemoteHelp konnte nicht installiert werden: Zugriff verweigert"
-	})
-	waitUI(t, u2, "the link to come back", func() bool { return u2.install.Visible() && u2.install.Enabled() })
-
-	// nil hides it; the code panel going hides it too.
-	u2.SetInstall(nil)
-	waitUI(t, u2, "the link to go", func() bool { return !u2.install.Visible() })
-	u2.SetInstall(func() error { return nil })
-	waitUI(t, u2, "the install link", func() bool { return u2.install.Visible() })
-	u2.Finished(nil)
-	waitUI(t, u2, "the link to go after Finished", func() bool { return !u2.install.Visible() })
 }
 
 // TestWindowUIBusyStatus: a session refused because the PC is busy ends

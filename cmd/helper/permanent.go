@@ -14,7 +14,7 @@ import (
 	"github.com/tomtomat0/newhelp/internal/version"
 )
 
-// installing is held while the install link or permanent access setup
+// installing is held while the install wizard or permanent access setup
 // installs the program, so the two never copy it at once.
 var installing sync.Mutex
 
@@ -43,25 +43,5 @@ func pairer(relayURL, lang string, ask func(context.Context, install.Question) (
 			Ask:           ask,
 			Forget:        forgetDevice,
 		}, supporter, r)
-	}
-}
-
-// installer is the window's install link: it installs this program as
-// `helper.exe install` does. It is nil (no link) when this program is
-// already installed (Program Files has the same file). relayURL is the
-// relay this helper uses, for the Start menu entry.
-func installer(relayURL, lang string) func() error {
-	sys := install.Windows()
-	self, err := os.Executable()
-	if err != nil {
-		return nil
-	}
-	if same, err := sys.SameFile(self, install.ExePath(sys)); err == nil && same {
-		return nil
-	}
-	return func() error {
-		installing.Lock()
-		defer installing.Unlock()
-		return install.Install(sys, self, version.Version, lang, install.ShortcutRelay(relayURL, defaultRelay), nil)
 	}
 }
