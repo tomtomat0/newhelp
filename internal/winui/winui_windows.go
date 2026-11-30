@@ -944,6 +944,9 @@ func (w *Window) ctlColor(hdc, child uintptr) (uintptr, bool) {
 		if c.muted {
 			fg = p.Muted
 		}
+		if c.danger {
+			fg = p.Danger
+		}
 		if fill, ok := w.cardColorAt(c.x, c.y, c.cx, c.cy, p); ok {
 			back, bg = fill, w.cardBrush(fill)
 		}

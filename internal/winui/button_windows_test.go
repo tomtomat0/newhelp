@@ -1,6 +1,9 @@
 package winui
 
 import (
+	"bytes"
+	"os"
+	"path/filepath"
 	"reflect"
 	"testing"
 	"time"
@@ -333,4 +336,49 @@ func TestTabOrder(t *testing.T) {
 			t.Errorf("TabOrder %q, want %q", got, want)
 		}
 	})
+}
+
+func TestChoiceGlyph(t *testing.T) {
+	var c, l *Control
+	w := testWindow(t, Options{Title: "glyph", Width: 360, Height: 120}, func(w *Window) {
+		c = w.Button(10, 10, 320, 64, "Get help now", nil)
+		l = w.Label(10, 90, 100, 20, "label")
+	})
+	onUI(t, w, func() {
+		c.SetKind(Choice)
+		if c.Glyph() != "" {
+			t.Errorf("new choice glyph %q, want the chevron (empty)", c.Glyph())
+		}
+		c.SetGlyph("?")
+		if c.Glyph() != "?" {
+			t.Errorf("glyph %q after SetGlyph", c.Glyph())
+		}
+		l.SetGlyph("x") // not a button: ignored
+		if l.Glyph() != "" {
+			t.Errorf("label glyph %q", l.Glyph())
+		}
+		paintNow(w)
+	})
+	dir := t.TempDir()
+	shot := func(name string) []byte {
+		p := filepath.Join(dir, name)
+		if err := Capture(w, p); err != nil {
+			t.Fatal(err)
+		}
+		b, err := os.ReadFile(p)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return b
+	}
+	question := shot("q.png")
+	onUI(t, w, func() { c.SetGlyph("") })
+	chevron := shot("c.png")
+	if bytes.Equal(question, chevron) {
+		t.Error("a glyph text and the chevron look the same")
+	}
+	onUI(t, w, func() { c.SetGlyph("\u2193") })
+	if bytes.Equal(shot("d.png"), question) {
+		t.Error("two different glyphs look the same")
+	}
 }

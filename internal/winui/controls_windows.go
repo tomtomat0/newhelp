@@ -88,6 +88,7 @@ type Control struct {
 	style  TextStyle
 	styled bool // the font comes from SetStyle
 	muted  bool // text is drawn in the palette's muted colour
+	danger bool // text is drawn in the palette's danger colour
 
 	fg, bg uint32  // own colours, if brush != 0
 	brush  uintptr // background brush for own colours
@@ -97,6 +98,7 @@ type Control struct {
 	bkind     ButtonKind // how a button is drawn
 	shield    bool       // a button shows the shield before its text
 	desc      string     // a Choice button's second line
+	glyph     string     // a Choice button's glyph text; "" draws the chevron
 	hover     bool       // the mouse is over the button
 	drawFocus bool       // the last paint drew the keyboard focus ring
 	paints    int        // how often the control was painted (for tests)
@@ -479,6 +481,16 @@ func (c *Control) SetMuted(on bool) {
 	c.muted = on
 	procInvalidateRect.Call(c.hwnd, 0, 1)
 }
+
+// SetDanger draws a label's text in the palette's danger colour (on) or the
+// normal text colour (off). SetColors takes precedence; SetMuted is overridden.
+func (c *Control) SetDanger(on bool) {
+	c.danger = on
+	procInvalidateRect.Call(c.hwnd, 0, 1)
+}
+
+// Danger reports whether SetDanger is on.
+func (c *Control) Danger() bool { return c.danger }
 
 // SetColors gives a label (or check box, or read-only text box) its own
 // text and background colours, as 0x00BBGGRR. Buttons ignore it: they are

@@ -153,12 +153,29 @@ func (c *Control) SetShield(on bool) {
 	c.redraw()
 }
 
+// Shield reports whether the button shows the administrator shield.
+func (c *Control) Shield() bool { return c.shield }
+
 // SetDescription sets a Choice button's muted second line. The window text
 // (and so the name screen readers announce) stays the title.
 func (c *Control) SetDescription(s string) {
 	c.desc = s
 	c.redraw()
 }
+
+// SetGlyph sets the text a Choice button draws, centred in its glyph square, in
+// place of the default chevron ("" brings the chevron back). It does nothing
+// for other controls.
+func (c *Control) SetGlyph(text string) {
+	if c.kind != kindButton {
+		return
+	}
+	c.glyph = text
+	c.redraw()
+}
+
+// Glyph returns the text set with SetGlyph.
+func (c *Control) Glyph() string { return c.glyph }
 
 func (c *Control) redraw() {
 	procInvalidateRect.Call(c.hwnd, 0, 0)
@@ -413,10 +430,15 @@ func (c *Control) paintChoice(dc uintptr, r rect, p Palette, st buttonState, col
 	if p.HighContrast {
 		strokeRoundRect(dc, glyph, w.px(choiceRadius), w.border(), gmark)
 	}
-	// A chevron pointing right.
-	k := float32(w.dpi) / 96
-	cx, cy := float32(gx)+float32(gs)/2, float32(gy)+float32(gs)/2
-	strokeLines(dc, []pointF{{cx - 2.5*k, cy - 5.5*k}, {cx + 3*k, cy}, {cx - 2.5*k, cy + 5.5*k}}, 2*k, gmark)
+	if c.glyph != "" {
+		// Text in the square (a bold mark such as ? or an arrow).
+		drawText(dc, c.glyph, c.currentFont(), gmark, glyph, dtCenter|dtVCenter|dtSingleLine|dtNoPrefix)
+	} else {
+		// A chevron pointing right.
+		k := float32(w.dpi) / 96
+		cx, cy := float32(gx)+float32(gs)/2, float32(gy)+float32(gs)/2
+		strokeLines(dc, []pointF{{cx - 2.5*k, cy - 5.5*k}, {cx + 3*k, cy}, {cx - 2.5*k, cy + 5.5*k}}, 2*k, gmark)
+	}
 
 	tr := rect{gx + gs + int32(w.px(choiceGap)), r.Top, r.Right - pad, r.Bottom}
 	title, small := c.currentFont(), styleFont(StyleSmall, w.dpi)
