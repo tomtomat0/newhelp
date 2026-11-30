@@ -3,11 +3,14 @@ package supporter
 import (
 	"context"
 	"errors"
+	"fmt"
 	"strings"
 	"testing"
 	"time"
 
 	"golang.org/x/sys/windows"
+
+	"github.com/tomtomat0/newhelp/internal/winui"
 )
 
 var (
@@ -193,24 +196,30 @@ func TestApprovalDialogCloseDeclines(t *testing.T) {
 	waitGone(t, d)
 }
 
-// TestApprovalDialogEnterDeclines: Decline is the default button, so Enter
-// declines, even once Approve is enabled.
-func TestApprovalDialogEnterDeclines(t *testing.T) {
+// TestApprovalDialogEnterDoesNothing: no button is the default (consent
+// rule), so Enter neither declines nor approves, even once Approve is
+// enabled; Esc still declines.
+func TestApprovalDialogEnterDoesNothing(t *testing.T) {
 	d, done := testDialog(t, context.Background(), runApproval("Restart-Service Spooler", "r"), 0)
 	onDialog(t, d, func() {
 		if !d.approve.Enabled() {
 			t.Error("Approve disabled with no delay")
 		}
 		r, _, _ := testSendMessageW.Call(d.w.Handle(), testDMGetDefID, 0, 0)
-		if r>>16 != testDCHasDefID || int(uint16(r)) != d.decline.ID() {
-			t.Errorf("DM_GETDEFID = %#x, want Decline (ID %d) as the default button", r, d.decline.ID())
+		if r>>16 == testDCHasDefID {
+			t.Errorf("DM_GETDEFID = %#x, want no default button", r)
 		}
-		// The loop passes the keys through IsDialogMessage.
 		testPostMessageW.Call(d.w.Handle(), testWMKeyDown, testVKReturn, 0)
 		testPostMessageW.Call(d.w.Handle(), testWMKeyUp, testVKReturn, 0xC0000000)
 	})
+	select {
+	case r := <-done:
+		t.Fatalf("Enter answered %v, %v", r.ok, r.err)
+	case <-time.After(300 * time.Millisecond):
+	}
+	testPostMessageW.Call(d.w.Handle(), testWMClose, 0, 0)
 	if r := waitResult(t, done); r.ok || r.err != nil {
-		t.Fatalf("showApproval = %v, %v after Enter; want false, nil", r.ok, r.err)
+		t.Fatalf("showApproval = %v, %v after close; want false, nil", r.ok, r.err)
 	}
 	waitGone(t, d)
 }
@@ -291,6 +300,41 @@ func TestApprovalDialogLongBlanks(t *testing.T) {
 	onDialog(t, d, func() {
 		if got, want := d.body.Text(), `Write-Output "ok"[3000 spaces]; Remove-Item C:\ -Recurse -Force`; got != want {
 			t.Errorf("body %q, want %q", got, want)
+		}
+	})
+}
+
+// TestApprovalNoOverlap: a long script and a long note leave no control
+// overlapping another or outside the window, at 100 % and 200 %.
+func TestApprovalNoOverlap(t *testing.T) {
+	a := Approval{SessionID: "s1", Computer: "OMA-PC", Action: ActionRun, Body: strings.Join(numberedLines(70), "\n"),
+		Reason: "it restarts a service", Note: strings.Repeat("Notiz ", 50)}
+	for _, dpi := range []uint32{96, 192} {
+		t.Run(fmt.Sprint(dpi), func(t *testing.T) {
+			winui.SetDPIForTest(dpi)
+			defer winui.SetDPIForTest(0)
+			d, _ := testDialog(t, context.Background(), a, 0)
+			var overlaps []string
+			onDialog(t, d, func() { overlaps = winui.Overlaps(d.w) })
+			if len(overlaps) != 0 {
+				t.Errorf("overlapping controls: %q", overlaps)
+			}
+		})
+	}
+}
+
+// TestApprovalKinds: both buttons are secondary and none is the default
+// (consent rule).
+func TestApprovalKinds(t *testing.T) {
+	d, _ := testDialog(t, context.Background(), runApproval("Restart-Service Spooler", "r"), 0)
+	onDialog(t, d, func() {
+		for _, c := range []*winui.Control{d.decline, d.approve} {
+			if c.Kind() != winui.Secondary {
+				t.Errorf("%q has kind %v, want Secondary", c.Text(), c.Kind())
+			}
+			if c.IsDefault() {
+				t.Errorf("%q is the default button", c.Text())
+			}
 		}
 	})
 }

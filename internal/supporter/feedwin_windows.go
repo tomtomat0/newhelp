@@ -10,14 +10,17 @@ import (
 
 // Feed window layout, in DIPs (pixels at 100 % scaling).
 const (
-	feedWidth   = 720
-	feedHeight  = 420
-	feedMargin  = 12
-	feedHintH   = 20
-	feedButtonH = 30
-	feedStopW   = 170
-	feedSuperW  = 220
-	feedEndW    = 120
+	feedWidth  = 720
+	feedHeight = 440
+	feedMargin = 20
+	feedHintH  = 34
+	// feedRing is room around a button for its focus ring: a button's
+	// control is feedRing larger than the button on each side.
+	feedRing    = 3
+	feedButtonH = 36
+	feedStopW   = 190
+	feedSuperW  = 250
+	feedEndW    = 130
 	feedMinList = 60
 )
 
@@ -169,9 +172,11 @@ func newFeedWindow(ctl feedControls, o feedWindowOpts) (*feedWindow, error) {
 		fw.notice = func(text string) { winui.MessageBox(w, feedTitle, text, winui.MBOK|winui.MBIconInformation) }
 	}
 	fw.hint = w.Label(0, 0, 0, 0, "What the AI agent does, as it happens. The buttons act on the session of the selected line, or the only open one.")
-	fw.hint.SetSingleLine(true)
+	// The hint is small and wraps: it is two lines in a narrow window.
+	fw.hint.SetStyle(winui.StyleSmall)
+	fw.hint.SetMuted(true)
 	fw.list = w.ListBox(0, 0, 0, 0)
-	fw.list.SetFontFace("Consolas", 9, false)
+	fw.list.SetStyle(winui.StyleMono)
 	fw.stop = w.Button(0, 0, 0, 0, "Stop current command", func() { fw.act("Stop current command", fw.ctl.StopCurrent) })
 	fw.supervise = w.Button(0, 0, 0, 0, "Require approval (Supervised)", func() { fw.act("Require approval", fw.ctl.SetSupervised) })
 	fw.end = w.Button(0, 0, 0, 0, "End session", func() { fw.act("End session", fw.ctl.End) })
@@ -189,11 +194,14 @@ func (fw *feedWindow) layout() {
 	inner := cx - 2*feedMargin
 	buttonsY := cy - feedMargin - feedButtonH
 	fw.hint.Move(feedMargin, feedMargin, inner, feedHintH)
-	listY := feedMargin + feedHintH + 4
-	fw.list.Move(feedMargin, listY, inner, max(buttonsY-10-listY, feedMinList))
-	fw.stop.Move(feedMargin, buttonsY, feedStopW, feedButtonH)
-	fw.supervise.Move(feedMargin+feedStopW+8, buttonsY, feedSuperW, feedButtonH)
-	fw.end.Move(cx-feedMargin-feedEndW, buttonsY, feedEndW, feedButtonH)
+	listY := feedMargin + feedHintH + 8
+	fw.list.Move(feedMargin, listY, inner, max(buttonsY-16-listY, feedMinList))
+	// The buttons' controls are feedRing larger on each side than the
+	// buttons, for the focus ring.
+	by, bh := buttonsY-feedRing, feedButtonH+2*feedRing
+	fw.stop.Move(feedMargin-feedRing, by, feedStopW+2*feedRing, bh)
+	fw.supervise.Move(feedMargin+feedStopW+8-feedRing, by, feedSuperW+2*feedRing, bh)
+	fw.end.Move(cx-feedMargin-feedEndW-feedRing, by, feedEndW+2*feedRing, bh)
 }
 
 // minimize handles the close box (UI thread).

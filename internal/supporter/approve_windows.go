@@ -30,7 +30,7 @@ func (DialogApprover) ChooseMode(ctx context.Context) (proto.Mode, error) {
 }
 
 // Approve shows the computer, the action, the reason, the agent's note and
-// the whole script or file in the approval dialog, with Decline as the
+// the whole script or file in the approval dialog, with neither button the
 // default button and Approve disabled for approveDelay. The dialog closes,
 // declining, when ctx ends.
 func (DialogApprover) Approve(ctx context.Context, a Approval) (bool, error) {

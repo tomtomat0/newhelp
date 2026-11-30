@@ -10,6 +10,7 @@ import (
 	"time"
 
 	"github.com/tomtomat0/newhelp/internal/proto"
+	"github.com/tomtomat0/newhelp/internal/winui"
 )
 
 // fakeControls stands in for the Manager behind the feed window.
@@ -385,4 +386,24 @@ func TestFeedWindowCloseMinimises(t *testing.T) {
 			t.Errorf("visible %v, minimised %v after the next connect", fw.w.Visible(), fw.w.Minimized())
 		}
 	})
+}
+
+// TestFeedNoOverlap: no control overlaps another or leaves the window, at
+// 100 % and 200 %.
+func TestFeedNoOverlap(t *testing.T) {
+	for _, dpi := range []uint32{96, 192} {
+		t.Run(fmt.Sprint(dpi), func(t *testing.T) {
+			winui.SetDPIForTest(dpi)
+			defer winui.SetDPIForTest(0)
+			ft := startFeedWindow(t, newFakeControls("s1"))
+			ft.feed.publish(connectEvent("s1", proto.ModeAuto))
+			fw := ft.window()
+			waitLines(t, fw, 1)
+			var overlaps []string
+			onFeed(t, fw, func() { overlaps = winui.Overlaps(fw.w) })
+			if len(overlaps) != 0 {
+				t.Errorf("overlapping controls: %q", overlaps)
+			}
+		})
+	}
 }
