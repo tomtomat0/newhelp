@@ -311,7 +311,8 @@ func registerClass() error {
 	classOnce.Do(func() {
 		enableVisualStyles()
 		inst, _, _ := procGetModuleHandleW.Call(0)
-		icon, _, _ := procLoadIconW.Call(0, idiInformation)
+		icon := appIcon(1, 32)
+		smallIcon := appIcon(1, smallIconSize(96))
 		cursor, _, _ := procLoadCursorW.Call(0, idcArrow)
 		bg, _, _ := procGetSysColorBrush.Call(colorWindow)
 		wc := wndClassEx{
@@ -321,7 +322,7 @@ func registerClass() error {
 			Cursor:     cursor,
 			Background: bg,
 			ClassName:  utf16Ptr(className),
-			IconSm:     icon,
+			IconSm:     smallIcon,
 		}
 		wc.Size = uint32(unsafe.Sizeof(wc))
 		if r, _, err := procRegisterClassExW.Call(uintptr(unsafe.Pointer(&wc))); r == 0 {

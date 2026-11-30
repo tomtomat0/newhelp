@@ -88,11 +88,11 @@ func (w *Window) trayData(flags uint32, tip string) *notifyIconData {
 	d := &notifyIconData{Hwnd: w.hwnd, ID: trayID, Flags: flags, CallbackMessage: wmTray}
 	d.Size = uint32(unsafe.Sizeof(*d))
 	if flags&nifIcon != 0 {
-		id := uintptr(idiInformation)
+		group := uint16(2)
 		if w.trayIcon == TrayIdle {
-			id = idiApplication
+			group = 1
 		}
-		d.Icon, _, _ = procLoadIconW.Call(0, id)
+		d.Icon = appIcon(group, smallIconSize(w.dpi))
 	}
 	u := windows.StringToUTF16(tip)
 	if len(u) > len(d.Tip) {
