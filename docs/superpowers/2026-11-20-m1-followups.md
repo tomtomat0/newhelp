@@ -202,6 +202,43 @@ Built in milestone 3b (signed automatic updates) and reviewed; each item is deli
 - Task 2: `build.ps1 -Release` checks "not 0.0.0" by string (`00.0.0` passes); a failed `-Release` leaves signed files in `bin\release`; the `ParsePrivateKey` doc says it trims nothing, but base64 decoding skips `\r\n`; `TestKeyFileDACL` doesn't check the ACE mask, some test writes ignore errors, and the `CREATE_NEW` exists path is untested; `Verify` accepts duplicate or case-variant keys in the signed payload (defence in depth only: the bytes are signed).
 - Task 3: the size error always says "more than" (`client.go`); the redirect limit allows 4, not 5; the early `Content-Length` refusal is untested, `TestUpdateOtherNames404` only checks "not 200", and test writes ignore errors; no per-IP limit or `WriteTimeout` on the relay's update routes (M4 hosting); on a Windows relay, a download in progress keeps `helper.exe` from being replaced (operator docs).
 
+## Modern UI follow-ups
+
+The modern look (palette, owner-drawn buttons, start screen, install and
+uninstall wizard, new icon, restyled windows) is finished; screenshots are in
+`docs/superpowers/ui-screenshots/` (`scripts\shots.ps1` makes them again).
+
+### New texts awaiting sign-off
+Both languages are in `internal/i18n/i18n.go`. The owner should read them once.
+
+- Dialog buttons (English / German): `ok` OK / OK, `yes` Yes / Ja, `no` No / Nein.
+- Start screen: `start_sub` "What would you like to do?" / "Was möchten Sie tun?"; `start_help` "Get help now" / "Jetzt Hilfe bekommen"; `start_help_desc` "Your supporter connects to this PC once." / "Ihr Helfer verbindet sich einmalig mit diesem PC."; `start_install` "Install on this PC" / "Auf diesem PC installieren"; `start_install_desc` "For ongoing support." / "Für dauerhafte Betreuung."; `version` "Version %s".
+- Shared buttons: `cancel` Cancel / Abbrechen; `close` Close / Schließen; `try_again` Try again / Erneut versuchen; `open_app` "Open RemoteHelp" / "RemoteHelp öffnen".
+- Install wizard: `inst_title` "Install RemoteHelp" / "RemoteHelp installieren"; `inst_text` (what is installed, and that installing alone gives nobody access); `inst_location` "Location: %s" / "Ort: %s"; `inst_button` Install / Installieren; `inst_running` "Installing…" / "Wird installiert …"; steps `inst_step_copy`, `inst_step_shortcut`, `inst_step_entry`; `inst_done_title` "RemoteHelp is installed" / "RemoteHelp ist installiert"; `inst_failed_title` "Installation failed" / "Installation fehlgeschlagen".
+- Uninstall wizard: `uninst_title` "Remove RemoteHelp" / "RemoteHelp entfernen"; `uninst_text` (permanent access is removed, the activity log stays); `uninst_button` Remove / Entfernen; `uninst_running` "Removing…" / "Wird entfernt …"; steps `uninst_step_service`, `uninst_step_access`, `uninst_step_shortcuts`, `uninst_step_entry`; `uninst_done_title` "RemoteHelp was removed" / "RemoteHelp wurde entfernt"; `uninst_failed_title` "Removal incomplete" / "Entfernen unvollständig".
+- The old texts and keys are unchanged.
+
+### Code signing (M4)
+UAC and Windows show "Unknown publisher" until the code-signing certificate
+of milestone 4 is in place; the program name already reads "RemoteHelp". Until
+then the owner should expect the SmartScreen warning described in the helpee
+instructions.
+
+### Parked by the reviews (nothing blocks the release)
+Left open on purpose; each is small.
+
+- Screenshots: the helper captures can fail now and then with "PrintWindow gave no complete, stable picture" when the PC is busy; run `scripts\shots.ps1` again. High-contrast edit boxes keep light scroll bars.
+- Buttons and controls (`internal/winui`): no pixel-level paint tests and no handle-leak test; the check box does not repaint when the keyboard-focus state changes; a hover can stick when a button is disabled or hidden; a few stale comments and an unused ellipse helper; shield and description setters do not check that the control is a button; one test calls `t.Fatal` on the UI goroutine, which can stall a run for 5 s (a likely source of the rare flake); the Enter-key tests use sleeps.
+- Surfaces and lists: a spinner in a step list can stop a screenshot from settling; step lists keep their timer running when hidden; a window region leaks if setting it fails; edit boxes have no disabled-text colour; the list measures rows again only when the width changes, not for a font change at the same width.
+- Dialogs: the icon bar colour is fixed when a dialog opens (no repaint if the theme changes while it is open); the foreground flag of the native message box is not mapped; very long texts or three or more buttons are not checked against the 400 DIP width; the dialog test does not reset DPI with `defer`; a second End request shows nothing (no flash).
+- Icons: the window's small icon stays at the 96 DPI size when the DPI changes, and the tray icon is not refreshed on a DPI change.
+- Install and uninstall wizards: shipped code contains test drivers (`PressChoice`, `PressButton`, `Notice`, `Choices`) that could sit behind a build tag; "Open RemoteHelp" double-clicked can start two copies; a start position of (0,0) means "centre"; a retried progress page leaves hidden step controls behind; the shell-user launch has no desktop set; `TestStartElevationCancelled` has a small race on its second round. Version parts above 65535 pass `build.ps1` but fail in `mkwinres` (loudly).
+- Install and uninstall code: a duplicated report closure and the doc comment order of `Uninstall`.
+- Code window and banner: the `banner_idle` text is not used; the status line repeats the first activity line (older behaviour); in the narrow layout the End button sits on the Allow/Deny row, which could be mis-clicked; the narrow layout is only tested by forcing it; the summary heading is 16 DIP, not the 18 in the spec (there is no 18 style); the banner has a full border, not only a bottom one.
+- Supporter windows: the agent's note is inside the header box, not muted below it; there is no test that Esc declines; the header box shows a disabled scroll bar when the text fits.
+- Tests: the row-width test is weak (it would also pass on the old code); the fix for the install caption was checked at package level only.
+- Known load flakes (they pass when run alone): `TestExecutorCancelKillsTree`, `TestFocusRingFromKeyboard`, `TestTabShowsFocusRing`, supporter `TestFeedWindowLines`.
+
 ## M4 (hosting & release)
 - Relay: per-IP cap on unauthenticated `/v1/helper` + bounded channel allocation; small read limit before pairing; `accounts.json` unique temp + fsync + lock; HTTP IdleTimeout, graceful shutdown, warn on zero accounts; reload accounts without restart; tests for 1008/1003/1013 close paths; X-Forwarded-For behind a proxy; TLS/autocert.
 - Crypto polish: bind PAKE to the channel number (`InitCurveWithIdentities`); derive the confirmation key via HKDF; `fail()` returns raw transport error on local Close; Recv doc; reflection test; stricter ParseCode.

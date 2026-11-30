@@ -54,8 +54,10 @@ $env:REMOTEHELP_RELAY = "wss://relay.example.com"   # baked into helper.exe
 ```
 
 Output: `bin\relay.exe`, `bin\relay-linux-amd64`, `bin\helper.exe`,
-`bin\supporter.exe`. Without `REMOTEHELP_RELAY` the script warns and
-`helper.exe` must be started with `--relay URL`. If `REMOTEHELP_SIGN_CERT`
+`bin\RemoteHelp.exe` (a copy of `helper.exe`: the file the client receives),
+`bin\supporter.exe`. Without `REMOTEHELP_RELAY` the script warns and the
+program must be started with `--relay URL`: that is how you run a test
+build, but clients should get a build with the relay built in. If `REMOTEHELP_SIGN_CERT`
 (and `REMOTEHELP_SIGN_PASS`) are set, `helper.exe` and `supporter.exe` are
 signed with `signtool`. Only a certificate from a trusted code-signing
 authority reduces SmartScreen warnings (planned for milestone 4); a
@@ -135,7 +137,7 @@ auto-updated one keeps the newer program.
 
 **PCs set up before updates existed** (M3a builds, version 0.0.0, no release
 key) never update: reinstall them once by hand with a current `helper.exe`
-(**Install RemoteHelp on this PC** in its window, or `helper.exe install` as
+(**Install on this PC** on its start screen, or `helper.exe install` as
 administrator). Permanent access and the pairing stay.
 
 ## Supporter
@@ -244,14 +246,21 @@ attributes of an existing file are not kept, and a read-only target fails (use
 
 ## Install RemoteHelp
 
-RemoteHelp works without installing: the helpee downloads `helper.exe` and
-starts it each time. To keep it on the PC like a normal program:
+RemoteHelp works without installing: the client receives `RemoteHelp.exe`
+(built with `REMOTEHELP_RELAY`) and double-clicks it. The start screen asks
+what to do: **Get help now** (German: **Jetzt Hilfe bekommen**) shows the
+code window, **Install on this PC** (**Auf diesem PC installieren**) opens
+the install wizard. Windows asks for administrator rights (UAC) only after
+a click, not when the file opens. To keep RemoteHelp on the PC like a
+normal program:
 
-- In the helper window, click **Install RemoteHelp on this PC** (German:
-  **RemoteHelp auf diesem PC installieren**). The link is there only with
-  administrator rights and when this copy is not the installed one.
+- On the start screen, click **Install on this PC**. The wizard says what
+  will happen and where; **Install** then runs three steps (copy the
+  program, add it to the Start menu, register it in Apps & features) and
+  ends with **Open RemoteHelp**. The choice is on the start screen only
+  when this copy is not the installed one.
 - Or, from a prompt with administrator rights: `helper.exe install
-  [--lang de|en]`.
+  [--lang de|en]` (the same wizard).
 
 Installing copies `helper.exe` to `C:\Program Files\RemoteHelp\`, adds the
 Start menu entry **RemoteHelp** (it starts the one-time helper, as before)
@@ -259,8 +268,9 @@ and an entry under **Settings > Apps > Installed apps** ("Apps & features")
 with a working uninstall. Installing alone gives nobody access. Setting up
 permanent access installs automatically.
 
-To remove it: uninstall **RemoteHelp** in Apps & features, or run
-`helper.exe uninstall` (administrator rights). That stops and deletes the
+To remove it: uninstall **RemoteHelp** in Apps & features (Settings > Apps >
+Installed apps), or run `helper.exe uninstall` (administrator rights). Both
+open the removal wizard; **Remove** stops and deletes the
 service, asks the relay to forget the PC, deletes the PC's key and pairing,
 the Start menu entries, the Apps & features entry and the program folder.
 `C:\ProgramData\RemoteHelp\activity.log` stays: it is the client's record.
@@ -368,12 +378,13 @@ Afterwards:
 
 ### Deutsch
 
-1. Laden Sie `helper.exe` herunter, die Ihnen zugeschickt wurde.
-2. Öffnen Sie die Datei. Erscheint die blaue Windows-Meldung („Der Computer
+1. Laden Sie `RemoteHelp.exe` herunter, die Ihnen zugeschickt wurde.
+2. Öffnen Sie die Datei mit einem Doppelklick. Erscheint die blaue Windows-Meldung („Der Computer
    wurde durch Windows geschützt"), klicken Sie auf **Weitere Informationen**
    und dann auf **Trotzdem ausführen**.
-3. Bei der Frage „Möchten Sie zulassen, dass durch diese App Änderungen an
-   Ihrem Gerät vorgenommen werden?" klicken Sie auf **Ja**.
+3. Klicken Sie im Startfenster auf **Jetzt Hilfe bekommen**. Bei der Frage
+   „Möchten Sie zulassen, dass durch diese App Änderungen an Ihrem Gerät
+   vorgenommen werden?“ klicken Sie auf **Ja**.
 4. Im RemoteHelp-Fenster erscheint ein 8-stelliger Code. Lesen Sie ihn der
    Person vor, die Ihnen hilft.
 5. Im Fenster erscheint die Frage, ob Sie den Zugriff erlauben. Wenn Sie die
@@ -400,7 +411,8 @@ Was während einer Sitzung getan wurde, steht auch später noch in der Datei
 `C:\ProgramData\RemoteHelp\activity.log` (mit Datum und Uhrzeit).
 
 Um RemoteHelp fest auf dem PC zu behalten, klicken Sie im Fenster auf
-**RemoteHelp auf diesem PC installieren**. Es steht dann im Startmenü.
+**Auf diesem PC installieren** und folgen Sie den Schritten. Es steht dann im
+Startmenü.
 
 #### Dauerhafter Zugang
 
@@ -447,11 +459,11 @@ Sie den dauerhaften Zugang nur jemandem, dem Sie vertrauen.
 
 ### English
 
-1. Download the `helper.exe` you were sent.
-2. Open it. If a blue Windows message ("Windows protected your PC") appears,
+1. Download the `RemoteHelp.exe` you were sent.
+2. Double-click it. If a blue Windows message ("Windows protected your PC") appears,
    click **More info** and then **Run anyway**.
-3. When asked "Do you want to allow this app to make changes to your device?"
-   click **Yes**.
+3. On the start screen, click **Get help now**. When asked "Do you want to
+   allow this app to make changes to your device?" click **Yes**.
 4. An 8-digit code appears in the RemoteHelp window. Read it to the person
    who is helping you.
 5. The window asks whether to allow access. If you know the person, click
@@ -473,8 +485,8 @@ If the window says that several connection attempts failed, click
 What was done during a session stays in the file
 `C:\ProgramData\RemoteHelp\activity.log` (with date and time).
 
-To keep RemoteHelp on the PC, click **Install RemoteHelp on this PC** in the
-window. It is then in the Start menu.
+To keep RemoteHelp on the PC, click **Install on this PC** on the start
+screen and follow the steps. It is then in the Start menu.
 
 #### Permanent access
 
@@ -525,8 +537,9 @@ German Windows). On A, Claude Code has the `remotehelp` MCP server.
 2. On A: `supporter init --relay ws://<A-ip>:8080 --token <token>` and
    `claude mcp add remotehelp -- supporter mcp`.
 3. Copy `helper.exe` to B and run `helper.exe --relay ws://<A-ip>:8080`.
-   Confirm the UAC prompt with Yes. The helper window shows an 8-digit code,
-   in German on a German Windows.
+   The start screen appears (German on a German Windows): click **Jetzt
+   Hilfe bekommen** and confirm the UAC prompt with Yes. The helper window
+   shows an 8-digit code.
 4. In Claude Code on A: connect with that code. Choose Supervised in the mode
    dialog. On B, the window asks to allow access (German: **Erlauben** /
    **Ablehnen**); neither button is the default, so Enter alone does
@@ -591,6 +604,38 @@ elevated windows). The M1 console interface is still available as
 
 Record the results in the PR description.
 
+## Manual smoke test: start screen, wizard and look (modern UI)
+
+Screenshots of every window state (light, dark, high contrast, at 100 % and
+200 % scaling) are in `docs/superpowers/ui-screenshots/`; `scripts\shots.ps1`
+makes them again. They don't replace this check on real hardware. Use a build
+with the relay built in (`REMOTEHELP_RELAY`), or add `--relay ws://<A-ip>:8080`
+for a test build. PC B is the client, ideally with a standard user.
+
+1. Double-click `RemoteHelp.exe` on B: the start screen appears with
+   **Jetzt Hilfe bekommen** and **Auf diesem PC installieren**, and no UAC
+   prompt. Click **Auf diesem PC installieren**, then **Installieren**: UAC
+   appears only now. Cancel it once: the window stays, says administrator
+   rights are needed, and a second click asks again. Confirm this time; the
+   three steps run and **RemoteHelp ist installiert** appears. **RemoteHelp
+   öffnen** starts the installed program.
+2. UAC shows **RemoteHelp** as the program name, with "Unknown publisher"
+   until the code-signing certificate of milestone 4.
+3. Uninstall RemoteHelp in Apps & features: the removal wizard asks, then
+   shows its steps and **RemoteHelp wurde entfernt**.
+4. On the start screen click **Jetzt Hilfe bekommen**: the code window shows
+   the code. Connect from A; the question, the activity list, the banner and
+   the end confirmation all use the same look, and neither consent button is
+   the default.
+5. Repeat step 4 once in each of Windows light, dark and high contrast
+   (Settings > Personalization > Colors, Contrast themes). Switch the theme
+   while a window is open: it repaints at once. In high contrast every
+   control keeps a visible border.
+6. Narrator (Win+Ctrl+Enter): on the start screen and the code window, Tab
+   through the window; every button and check box is announced by its name.
+7. The RemoteHelp icon (not a generic one) shows in Explorer, the taskbar,
+   the tray (idle and while connected), the Start menu and Apps & features.
+
 ## Manual smoke test: permanent access (M3a)
 
 The end-to-end tests (`internal/e2e/permanent_test.go`) run the relay, the
@@ -612,15 +657,17 @@ ideally a German Windows, with two local accounts: an administrator and a
 **standard user** for the client. Log in to B as the standard user unless
 a step says otherwise.
 
-1. On B, run `helper.exe --relay ws://<A-ip>:8080`; UAC asks for the
-   administrator's password. The window shows **RemoteHelp auf diesem PC
-   installieren**: click it. "RemoteHelp ist installiert" appears;
+1. On B, run `helper.exe --relay ws://<A-ip>:8080`: the start screen
+   appears and UAC does not (it asks only after a click). Click **Auf diesem
+   PC installieren**, then **Installieren** on the wizard page; UAC asks for
+   the administrator's password. "RemoteHelp ist installiert" appears;
    `C:\Program Files\RemoteHelp\helper.exe` exists, the Start menu has
    **RemoteHelp** (its target ends in `--relay "ws://<A-ip>:8080"`, since
    this build has no relay built in), and Apps & features lists RemoteHelp
    with its version.
-   Start RemoteHelp from the Start menu: it is the one-time helper (UAC
-   again), without the install link.
+   Start RemoteHelp from the Start menu: it shows the start screen without
+   the install choice; **Jetzt Hilfe bekommen** is the one-time helper (UAC
+   again).
 2. Connect from Claude with the code. Ask Claude to set up permanent access
    as "Test B". On A, decline the confirmation once: Claude gets "The
    supporter did not confirm permanent access." and B is asked nothing.
@@ -738,8 +785,8 @@ folder `C:\relay\updates` and run the relay with
    minutes: B does not update while connected. End the session: within
    about 15 minutes (the 10-minute retry and the swap) `connect` shows
    1.0.3 and `activity.log` has "RemoteHelp auf 1.0.3 aktualisiert".
-6. Run the one-time `helper.exe` 1.0.0 from step 1 on B and click **RemoteHelp auf
-   diesem PC installieren**: the installed program stays 1.0.3 (Apps &
+6. Run the one-time `helper.exe` 1.0.0 from step 1 on B and click **Auf diesem
+   PC installieren** on the start screen, then **Installieren**: the installed program stays 1.0.3 (Apps &
    features, `connect`).
 
 Record the results in the PR description.
