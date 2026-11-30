@@ -28,6 +28,9 @@ type SetupOptions struct {
 	// X and Y are the window's top-left corner in pixels; both 0 centres it.
 	X, Y   int
 	Hidden bool
+	// Caption is the window's title bar text; "" is "RemoteHelp". Only the start
+	// page and the confirm pages change it.
+	Caption string
 }
 
 // Layout of the setup window, in DIPs (pixels at 100 % scaling).
@@ -75,6 +78,8 @@ type setupSpec struct {
 	progressRows int
 }
 
+// Callbacks run on the UI thread and must not make synchronous winui calls
+// (Window().Call). Page() reflects a Show call only once it has run.
 // SetupWindow is RemoteHelp's start screen and install/uninstall wizard: one
 // small window whose page is replaced as the flow goes on. Its methods may be
 // called from any goroutine; they hand the work to the UI thread with Post
@@ -102,8 +107,12 @@ type SetupWindow struct {
 // one with ShowStart or another Show method.
 func NewSetupWindow(o SetupOptions) (*SetupWindow, error) {
 	s := &SetupWindow{lang: o.Lang, version: o.Version}
+	caption := o.Caption
+	if caption == "" {
+		caption = "RemoteHelp"
+	}
 	w, err := winui.NewWindow(winui.Options{
-		Title:      "RemoteHelp",
+		Title:      caption,
 		Width:      setupW,
 		Height:     setupH,
 		Hidden:     o.Hidden,
@@ -428,6 +437,9 @@ func (s *SetupWindow) SetStep(i int, st winui.StepState) {
 // button). onClose also runs for Esc and the close box.
 func (s *SetupWindow) ShowDone(title, text, primary string, onPrimary, onClose func()) {
 	s.post(func() {
+		if onClose == nil {
+			onClose = s.w.Destroy
+		}
 		btns := []setupBtn{{s.tr("close"), winui.Primary, false, onClose}}
 		if primary != "" {
 			btns = []setupBtn{
@@ -444,6 +456,9 @@ func (s *SetupWindow) ShowDone(title, text, primary string, onPrimary, onClose f
 // again. onClose also runs for Esc and the close box.
 func (s *SetupWindow) ShowFailed(title, text string, onRetry, onClose func()) {
 	s.post(func() {
+		if onClose == nil {
+			onClose = s.w.Destroy
+		}
 		s.show(setupSpec{page: PageFailed, heading: title, danger: true, body: text, onClose: onClose,
 			focusBtn: 1,
 			btns: []setupBtn{

@@ -4,6 +4,7 @@ import (
 	"errors"
 	"fmt"
 	"path/filepath"
+	"syscall"
 	"unsafe"
 
 	"golang.org/x/sys/windows"
@@ -37,8 +38,11 @@ func StartAsShellUser(exe string, args []string) error {
 		return errors.New("there is no shell window")
 	}
 	var pid uint32
-	if _, err := windows.GetWindowThreadProcessId(windows.HWND(hwnd), &pid); err != nil || pid == 0 {
+	if _, err := windows.GetWindowThreadProcessId(windows.HWND(hwnd), &pid); err != nil {
 		return fmt.Errorf("find the shell process: %w", err)
+	}
+	if pid == 0 {
+		return errors.New("find the shell process: no process id")
 	}
 	proc, err := windows.OpenProcess(windows.PROCESS_QUERY_LIMITED_INFORMATION, false, pid)
 	if err != nil {
@@ -87,6 +91,9 @@ func StartAsShellUser(exe string, args []string) error {
 		uintptr(unsafe.Pointer(env)), uintptr(unsafe.Pointer(dirP)),
 		uintptr(unsafe.Pointer(&si)), uintptr(unsafe.Pointer(&pi)))
 	if r == 0 {
+		if en, ok := callErr.(syscall.Errno); !ok || en == 0 {
+			callErr = errors.New("CreateProcessWithTokenW failed")
+		}
 		return fmt.Errorf("start %s as the signed-in user: %w", exe, callErr)
 	}
 	windows.CloseHandle(pi.Thread)

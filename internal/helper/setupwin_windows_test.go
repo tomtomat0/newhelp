@@ -9,6 +9,7 @@ import (
 	"strings"
 	"testing"
 	"time"
+	"unsafe"
 
 	"golang.org/x/sys/windows"
 
@@ -464,7 +465,7 @@ func TestSetupShots(t *testing.T) {
 	if lang == "" {
 		lang = "en"
 	}
-	s := newTestSetup(t, SetupOptions{Lang: lang, Version: "1.0.0", X: 100, Y: 100})
+	s := newTestSetup(t, SetupOptions{Lang: lang, Version: "1.0.0", X: 100, Y: 100, Caption: i18n.T(lang, "inst_title")})
 	s.sync(t, func() { s.w.Show() })
 	shot := func(name string) {
 		t.Helper()
@@ -478,8 +479,6 @@ func TestSetupShots(t *testing.T) {
 	shot("start")
 	s.ShowInstallConfirm(`C:\Program Files\RemoteHelp`, nil, nil)
 	shot("install-confirm")
-	s.ShowUninstallConfirm(nil, nil)
-	shot("uninstall-confirm")
 	s.ShowProgress(i18n.T(lang, "inst_running"), []string{i18n.T(lang, "inst_step_copy"), i18n.T(lang, "inst_step_shortcut"), i18n.T(lang, "inst_step_entry")})
 	s.SetStep(0, winui.StepDone)
 	s.SetStep(1, winui.StepDone)
@@ -488,4 +487,52 @@ func TestSetupShots(t *testing.T) {
 	shot("done")
 	s.ShowFailed(i18n.T(lang, "inst_failed_title"), i18n.Tf(lang, "install_failed", "Access denied."), nil, nil)
 	shot("failed")
+	s.ShowUninstallConfirm(nil, nil)
+	shot("uninstall-confirm")
+}
+
+func captionOf(s *SetupWindow) string {
+	p := windows.NewLazySystemDLL("user32.dll").NewProc("GetWindowTextW")
+	buf := make([]uint16, 256)
+	n, _, _ := p.Call(s.w.Handle(), uintptr(unsafe.Pointer(&buf[0])), 256)
+	return windows.UTF16ToString(buf[:n])
+}
+
+func TestSetupCaption(t *testing.T) {
+	s := newTestSetup(t, SetupOptions{Lang: "en", Caption: "X"})
+	s.ShowProgress("p", []string{"a"})
+	s.sync(t, func() {})
+	if got := captionOf(s); got != "X" {
+		t.Errorf("progress caption %q", got)
+	}
+	s.ShowDone("d", "t", "", nil, nil)
+	s.sync(t, func() {})
+	if got := captionOf(s); got != "X" {
+		t.Errorf("done caption %q", got)
+	}
+	s.ShowFailed("f", "t", nil, nil)
+	s.sync(t, func() {})
+	if got := captionOf(s); got != "X" {
+		t.Errorf("failed caption %q", got)
+	}
+	d := newTestSetup(t, SetupOptions{Lang: "en"})
+	if got := captionOf(d); got != "RemoteHelp" {
+		t.Errorf("default caption %q", got)
+	}
+	d.ShowInstallConfirm(`C:\x`, nil, nil)
+	d.sync(t, func() {})
+	if got := captionOf(d); got != i18n.T("en", "inst_title") {
+		t.Errorf("install caption %q", got)
+	}
+}
+
+func TestSetupDoneNilCloseDestroys(t *testing.T) {
+	s := newTestSetup(t, SetupOptions{Lang: "en"})
+	s.ShowDone("d", "t", "", nil, nil)
+	s.w.Post(func() { s.btn[1].Click() })
+	select {
+	case <-s.Done():
+	case <-time.After(5 * time.Second):
+		t.Fatal("Close with no callback did not end the window")
+	}
 }
