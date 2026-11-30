@@ -316,3 +316,21 @@ func TestPill(t *testing.T) {
 		paintNow(w)
 	})
 }
+
+// TestRowStampWidthEqual: rows with different stamps start their text at the
+// same x (the font is proportional).
+func TestRowStampWidthEqual(t *testing.T) {
+	var list *Control
+	w := testWindow(t, Options{Title: "test", Width: 300, Height: 200}, func(w *Window) {
+		list = w.ListBox(10, 10, 280, 100)
+	})
+	onUI(t, w, func() {
+		_, _, a, _ := list.rowLayout("14:03  Geprüft")
+		_, _, b, _ := list.rowLayout("11:11  Geändert")
+		_, _, c, _ := list.rowLayout("01:11:11  Geändert")
+		_, _, d, _ := list.rowLayout("22:22:22  Geändert")
+		if a != b || c != d {
+			t.Errorf("stamp widths differ: %d %d, %d %d", a, b, c, d)
+		}
+	})
+}

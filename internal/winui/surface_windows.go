@@ -220,7 +220,13 @@ func (c *Control) rowLayout(line string) (stamp, rest string, stampW, avail int)
 	rest = line
 	if st, r, ok := splitTime(line); ok {
 		stamp, rest = st, r
-		stampW = c.textWidth(stamp) + w.px(timeGap)
+		// A reference stamp, not the row's own: the font is proportional, and
+		// every row's text must start at the same x.
+		ref := "00:00"
+		if len(stamp) == 8 {
+			ref = "00:00:00"
+		}
+		stampW = max(c.textWidth(ref), c.textWidth(stamp)) + w.px(timeGap)
 	}
 	avail = max(w.px(c.cx)-w.px(listScroll)-w.px(2*listPadX)-stampW, w.px(40))
 	return

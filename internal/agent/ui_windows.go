@@ -717,7 +717,7 @@ func (u *PartUI) ShowSummary(ctx context.Context, s link.Summary) bool {
 	if off {
 		return false
 	}
-	w, err := winui.Start(winui.Options{Title: u.text("summary_title"), Width: sumW, Height: sumH, Hidden: u.hidden,
+	w, err := winui.Start(winui.Options{Title: title, Width: sumW, Height: sumH, Hidden: u.hidden,
 		EscCloses: true, OnClose: func() { finish(false) },
 		OnResize: func(int, int) { sw.layout() },
 	}, func(w *winui.Window) {

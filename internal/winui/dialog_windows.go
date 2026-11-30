@@ -180,7 +180,7 @@ func dialog(owner *Window, s DialogSpec) (result int, ok bool) {
 		TopMost:    s.TopMost,
 		EscCloses:  true,
 		NoMinimize: true,
-		Hidden:     dialogHidden,
+		Hidden:     dialogHidden || dialogHook.Load() != nil, // a test hook: no window flashes up
 		OnClose:    func() { d.finish(s.CancelResult) },
 	})
 	if err != nil {
