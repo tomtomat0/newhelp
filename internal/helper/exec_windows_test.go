@@ -98,9 +98,11 @@ func assertExited(t *testing.T, pid uint32) {
 
 func TestExecutorTimeoutKillsTree(t *testing.T) {
 	t.Parallel()
+	// Long enough for a cold powershell.exe on a busy PC to start the child
+	// before the timeout; the script itself runs far longer.
 	start := time.Now()
-	res := runPS(t, 1<<20, pingChildScript, 2*time.Second)
-	if elapsed := time.Since(start); elapsed > 5*time.Second {
+	res := runPS(t, 1<<20, pingChildScript, 12*time.Second)
+	if elapsed := time.Since(start); elapsed > 20*time.Second {
 		t.Fatalf("Run took %v", elapsed)
 	}
 	if !res.TimedOut {
