@@ -1,6 +1,6 @@
 # NewHelp
 
-[![Release](https://img.shields.io/badge/release-v0.9.0-2563eb?style=flat-square)](https://github.com/tomtomat0/newhelp/releases/latest)
+[![Release](https://img.shields.io/github/v/release/tomtomat0/newhelp?style=flat-square&color=2563eb)](https://github.com/tomtomat0/newhelp/releases/latest)
 [![Go 1.27](https://img.shields.io/badge/Go-1.27-00ADD8?style=flat-square&logo=go&logoColor=white)](go.mod)
 ![Windows 10 1809+ and 11](https://img.shields.io/badge/Windows-10%20%7C%2011-0078D4?style=flat-square)
 ![Relay: Windows and Linux](https://img.shields.io/badge/relay-Windows%20%7C%20Linux-555555?style=flat-square)
@@ -73,9 +73,8 @@ self-signed certificate does not avoid them.
 
 ### GitHub releases
 
-Put the new version into the release badge at the top of this file (it is
-static: shields.io cannot read a private repo), commit, then build from that
-commit, tag it `vX.Y.Z` and attach the files:
+Build from a clean commit, push it, tag it `vX.Y.Z` and attach the files (the
+release badge at the top of this file follows by itself):
 
 ```powershell
 .\scripts\build.ps1 -Version X.Y.Z
