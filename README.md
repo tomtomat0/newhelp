@@ -1,5 +1,13 @@
 # RemoteHelp
 
+[![Release](https://img.shields.io/badge/release-v0.9.0-2563eb?style=flat-square)](https://github.com/tomtomat0/newhelp/releases/latest)
+[![Go 1.27](https://img.shields.io/badge/Go-1.27-00ADD8?style=flat-square&logo=go&logoColor=white)](go.mod)
+![Windows 10 1809+ and 11](https://img.shields.io/badge/Windows-10%20%7C%2011-0078D4?style=flat-square)
+![Relay: Windows and Linux](https://img.shields.io/badge/relay-Windows%20%7C%20Linux-555555?style=flat-square)
+[![MCP server](https://img.shields.io/badge/MCP-server-6b46c1?style=flat-square)](#supporter)
+![Languages: German and English](https://img.shields.io/badge/UI-DE%20%7C%20EN-2e7d32?style=flat-square)
+[![License: all rights reserved](https://img.shields.io/badge/license-all%20rights%20reserved-b91c1c?style=flat-square)](LICENSE)
+
 AI-first remote support for Windows. A helpee runs `helper.exe` and reads an
 8-digit code to the supporter; the supporter's AI agent (Claude Code, through
 MCP) then runs PowerShell on the helpee's PC. Three programs:
@@ -62,6 +70,25 @@ build, but clients should get a build with the relay built in. If `REMOTEHELP_SI
 signed with `signtool`. Only a certificate from a trusted code-signing
 authority reduces SmartScreen warnings (planned for milestone 4); a
 self-signed certificate does not avoid them.
+
+### GitHub releases
+
+Put the new version into the release badge at the top of this file (it is
+static: shields.io cannot read a private repo), commit, then build from that
+commit, tag it `vX.Y.Z` and attach the files:
+
+```powershell
+.\scripts\build.ps1 -Version X.Y.Z
+gh release create vX.Y.Z bin\RemoteHelp.exe bin\supporter.exe bin\relay.exe bin\relay-linux-amd64 LICENSE THIRD_PARTY_NOTICES.txt
+```
+
+The files on GitHub are built without a relay address and without a release
+key: they need `--relay URL` and never update themselves. Build the copy for
+your clients yourself, as above.
+
+`THIRD_PARTY_NOTICES.txt` must go with every copy you hand out: the licences
+of the bundled modules require it. Run `.\scripts\notices.ps1` after a build
+when a dependency or the Go version changes.
 
 ### Updates
 
@@ -900,3 +927,8 @@ Known limitations:
 
 - Processes started by a script are killed when the script ends, so scripts
   cannot start long-running background programs.
+
+## License
+
+All rights reserved, see [LICENSE](LICENSE). Bundled third-party software keeps
+its own licences: [THIRD_PARTY_NOTICES.txt](THIRD_PARTY_NOTICES.txt).
