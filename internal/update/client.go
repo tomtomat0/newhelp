@@ -14,11 +14,15 @@ import (
 	"github.com/tomtomat0/newhelp/internal/version"
 )
 
-// Client fetches the update manifest and file from the relay.
+// Client fetches the update manifest and file from one source: the relay
+// (BaseURL) or a fixed address (ManifestURL, see GitHub).
 type Client struct {
 	// BaseURL is the relay's http:// or https:// URL (relay.HTTPURL maps a
 	// ws:// one). A manifest url "/v1/update/NAME" is fetched from here.
 	BaseURL string
+	// ManifestURL, if not "", is where the manifest is, instead of on the
+	// relay. Its url must then be an https:// one.
+	ManifestURL string
 	// HTTP is the client to use; nil means one with default settings.
 	HTTP *http.Client
 }
@@ -49,15 +53,43 @@ func (c Client) get(ctx context.Context, url string) (*http.Response, error) {
 	}
 	if resp.StatusCode != http.StatusOK {
 		resp.Body.Close()
-		return nil, fmt.Errorf("update: server answered %s", resp.Status)
+		return nil, &statusError{resp.StatusCode, resp.Status}
 	}
 	return resp, nil
 }
 
-// Manifest returns the bytes of GET /v1/update/manifest, at most
-// MaxManifest. It does not verify anything; pass the result to Verify.
+// statusError is an answer other than 200 OK.
+type statusError struct {
+	code   int
+	status string
+}
+
+func (e *statusError) Error() string { return "update: server answered " + e.status }
+
+func (c Client) manifestURL() string {
+	if c.ManifestURL != "" {
+		return c.ManifestURL
+	}
+	return strings.TrimSuffix(c.BaseURL, "/") + urlPrefix + "manifest"
+}
+
+// Reachable returns nil if the relay answers. One that has no update folder
+// answers 404: it is up. Any other status is not the relay's own (a proxy
+// that wants a sign-in, or one in front of a relay that is down).
+func (c Client) Reachable(ctx context.Context) error {
+	_, err := c.Manifest(ctx)
+	var se *statusError
+	if errors.As(err, &se) && se.code == http.StatusNotFound {
+		return nil
+	}
+	return err
+}
+
+// Manifest returns the bytes of the manifest (on the relay, GET
+// /v1/update/manifest), at most MaxManifest. It does not verify anything;
+// pass the result to Verify.
 func (c Client) Manifest(ctx context.Context) ([]byte, error) {
-	resp, err := c.get(ctx, strings.TrimSuffix(c.BaseURL, "/")+urlPrefix+"manifest")
+	resp, err := c.get(ctx, c.manifestURL())
 	if err != nil {
 		return nil, err
 	}

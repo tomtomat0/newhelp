@@ -132,10 +132,13 @@ func (o Outcome) String() string {
 	return "unknown"
 }
 
-// Updater is the service's side of updates: it checks the relay on a
-// schedule, downloads and verifies a newer version and hands the swap to
+// Updater is the service's side of updates: it checks GitHub and the relay
+// on a schedule, downloads and verifies a newer version and hands the swap to
 // the watchdog (StartWatchdog), then the service exits.
 type Updater struct {
+	// GitHub is asked first, then Client, the relay; the newer version
+	// wins. The zero GitHub is not asked.
+	GitHub  Client
 	Client  Client
 	Pub     ed25519.PublicKey // the built-in release key; nil: no updates
 	Current version.V
@@ -245,16 +248,15 @@ func (u *Updater) Check(ctx context.Context) (Outcome, error) {
 	if u.Pub == nil {
 		return NoUpdate, nil
 	}
-	mctx, cancel := context.WithTimeout(ctx, manifestTimeout)
-	b, err := u.Client.Manifest(mctx)
-	cancel()
+	var sources []Client
+	if u.GitHub.ManifestURL != "" {
+		sources = append(sources, u.GitHub)
+	}
+	found, err := Latest(ctx, append(sources, u.Client), u.Pub, Product, u.logf)
 	if err != nil {
 		return NoUpdate, err
 	}
-	m, err := Verify(b, u.Pub)
-	if err != nil {
-		return NoUpdate, err
-	}
+	m := found[0].Manifest
 	u.mu.Lock()
 	p, err := u.loadPending()
 	u.mu.Unlock()
@@ -269,7 +271,7 @@ func (u *Updater) Check(ctx context.Context) (Outcome, error) {
 	}
 
 	newExe := u.path(NewName)
-	if err := u.fetch(ctx, m, newExe); err != nil {
+	if m, err = u.fetch(ctx, found, newExe); err != nil {
 		return NoUpdate, err
 	}
 	release, ok, err := u.Lock.TryLock()
@@ -308,20 +310,20 @@ func (u *Updater) Check(ctx context.Context) (Outcome, error) {
 	return Applied, nil
 }
 
-// fetch puts m's file at dst: a file there already that matches m (from a
-// busy check) is kept, anything else there is removed and m downloaded.
-func (u *Updater) fetch(ctx context.Context, m Manifest, dst string) error {
+// fetch puts the newest found version's file at dst and returns its
+// manifest: a file there already that matches (from a busy check) is kept,
+// anything else there is removed and the file downloaded.
+func (u *Updater) fetch(ctx context.Context, found []Found, dst string) (Manifest, error) {
+	m := found[0].Manifest
 	if u.Files.Exists(dst) {
 		if FileMatches(dst, m.SHA256, m.Size) == nil {
-			return nil
+			return m, nil
 		}
 		if err := u.Files.Remove(dst); err != nil {
-			return fmt.Errorf("remove the old %s: %w", NewName, err)
+			return Manifest{}, fmt.Errorf("remove the old %s: %w", NewName, err)
 		}
 	}
-	dctx, cancel := context.WithTimeout(ctx, downloadTimeout)
-	defer cancel()
-	return u.Client.Download(dctx, m, dst)
+	return downloadAny(ctx, found, dst)
 }
 
 // FileMatches checks that the file p is size bytes with SHA-256 sum (64

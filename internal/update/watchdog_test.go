@@ -186,6 +186,23 @@ func TestWatchdogRollback(t *testing.T) {
 	}
 }
 
+// A relay with no update folder (404) is up: a new version that does not
+// confirm with it is at fault.
+func TestWatchdogRelayWithoutUpdates(t *testing.T) {
+	r := newWRig(t)
+	r.srv.failManifest(404)
+	if err, _ := r.run(nil); err != nil {
+		t.Fatal(err)
+	}
+	r.is("helper.exe", oldBody)
+	if !r.files.Exists(r.path("helper.bad.exe")) {
+		t.Error("the new version was not blamed")
+	}
+	if p := r.pending(); p.Skip != "1.1.0" {
+		t.Errorf("update.json %+v, want 1.1.0 skipped", p)
+	}
+}
+
 func TestWatchdogRelayDownNotBlamed(t *testing.T) {
 	t.Run("confirmed at 10 min", func(t *testing.T) {
 		r := newWRig(t)

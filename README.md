@@ -73,17 +73,23 @@ self-signed certificate does not avoid them.
 
 ### GitHub releases
 
-Build from a clean commit, push it, tag it `vX.Y.Z` and attach the files (the
-release badge at the top of this file follows by itself):
+Commit and push, plug in the USB stick with the release key (see "Updates"
+below) and run:
 
 ```powershell
-.\scripts\build.ps1 -Version X.Y.Z
-gh release create vX.Y.Z bin\NewHelp.exe bin\supporter.exe bin\relay.exe bin\relay-linux-amd64 LICENSE THIRD_PARTY_NOTICES.txt
+.\scripts\release.ps1 -Version 1.4.0 -KeyDir E:\NewHelp-release-key
 ```
 
-The files on GitHub are built without a relay address and without a release
-key: they need `--relay URL` and never update themselves. Build the copy for
-your clients yourself, as above.
+The script refuses a tree that is not clean and pushed, or a version that is
+not higher than every earlier one. It builds the programs, signs a manifest
+for the helper and one for the supporter program, tags the commit and
+publishes the release. `-DryRun` stops before publishing, with the files in
+`bin\github`. `-Notes FILE` gives the release text. A release you mark as
+pre-release on GitHub updates nobody.
+
+The files on GitHub have no relay address built in: anyone can download
+them. Started directly they need `--relay URL`; for your clients, build a
+copy with your relay, as above.
 
 Before 0.9.0 the program was called RemoteHelp. Versions with the old name
 are not compatible (different service, folders and protocol labels). On a
@@ -99,9 +105,17 @@ when a dependency or the Go version changes.
 
 ### Updates
 
-PCs with permanent access keep NewHelp up to date by themselves, only
-with versions you signed with your release key. The one-time `helper.exe`
-that helpees download never updates itself: give them the current one.
+Installed programs update themselves to the newest GitHub release, but only
+to files signed with your release key. Neither GitHub nor the relay can
+change that: someone who takes over your GitHub account can publish a
+release, but no program installs it.
+
+| Program | Looks for a new version | Uses it |
+|---|---|---|
+| Installed, with permanent access | 2 minutes after the service starts, then every 6 hours, never during a session | at once, with rollback if it does not work |
+| Installed, without permanent access | after its help window is closed | from the next start |
+| `supporter.exe` | 15 seconds after `supporter mcp` starts, then every 6 hours; or `supporter update` | from the next start of Claude Code |
+| One-time `helper.exe` (not installed), `relay` | never | give out, or install, the current one |
 
 **The release key (once).** Run `.\scripts\release-key.ps1`. It writes
 `release.key` (secret) and `release.pub` (public) to
@@ -120,9 +134,14 @@ $env:NEWHELP_RELEASE_PUB = "<contents of release.pub>"
 .\scripts\build.ps1 -Version 1.0.1
 ```
 
-Without it (developer builds) the service looks for no updates at all.
+Without it (developer builds, and 0.9.0 and older) a program never looks for
+updates: install a newer one by hand once.
 
-**Publishing a version.** Plug in a USB stick and build with `-Release`
+**Publishing a version.** Use `scripts\release.ps1`, see "GitHub releases".
+
+**Through your relay, too.** PCs with permanent access ask GitHub first and
+then their relay, and take the newer version. The relay helps where GitHub is
+blocked. Plug in a USB stick and build with `-Release`
 (the version must be higher than the one on the PCs; the build stops if
 the key does not match `NEWHELP_RELEASE_PUB`):
 
@@ -139,9 +158,8 @@ and run the relay with it: `relay serve ... --updates C:\relay\updates`
 needed: they are signed and contain nothing secret). Replacing the two
 files publishes the next version; no restart.
 
-**On each PC.** The service checks 2 minutes after it starts and then every
-6 hours, never while a session runs (it tries again in 10 minutes). It
-installs a version only if the manifest's signature matches the built-in
+**On a PC with permanent access.** If a session runs, the service tries again
+in 10 minutes. It installs a version only if the manifest's signature matches the built-in
 key, the version is strictly newer than the running one, and the
 downloaded file has the manifest's size and SHA-256 (checked again just
 before it replaces the program). It keeps the previous program as
@@ -168,6 +186,14 @@ is blamed; no such extra time starts after the 30 minutes, so a relay that
 keeps failing and answering again also ends with the previous version put
 back without skipping the new one. Installing an older one-time `helper.exe` over a newer
 auto-updated one keeps the newer program.
+
+**Without the service.** The helper installed without permanent access and
+`supporter.exe` make the same checks of signature, version and SHA-256, start
+the new program once to see that it runs, and put it in place of their own
+file; the previous one stays as `helper.old.exe` or `supporter.old.exe` until
+a later check. There is no later rollback. `supporter.exe` must be in a
+folder you can write to. `supporter mcp --no-update` switches its updates
+off.
 
 **PCs set up before updates existed** (M3a builds, version 0.0.0, no release
 key) never update: reinstall them once by hand with a current `helper.exe`
@@ -788,7 +814,8 @@ log. Setup as in the M3a smoke test (PC A relay and supporter, PC B client),
 with a release key made by `scripts\release-key.ps1` and
 `NEWHELP_RELEASE_PUB` set for every build below. On A, make an empty
 folder `C:\relay\updates` and run the relay with
-`--updates C:\relay\updates`.
+`--updates C:\relay\updates`. While GitHub has a release that is newer than
+the versions used here, B takes that one: block github.com on B first.
 
 1. Build with `-Version 1.0.0` (keep a copy of this `helper.exe` for step
    6), install it on B and set up permanent access (M3a steps 1 and 2). `connect("Test B")` shows `version: "1.0.0"`. End
@@ -884,13 +911,13 @@ Record the results in the PR description.
   service failed.", whose menu explains what that means and offers turning
   off; it keeps trying and becomes the normal icon once the service
   answers. The turn-off then says what failed instead of "not responding".
-- Updates: the PC installs only a `helper.exe` whose manifest is signed by
+- Updates: the PC installs only a program whose manifest is signed by
   the release key built into it (Ed25519; the signature is checked before
   anything in the manifest is used), whose version is strictly newer than
   the running one and not one that failed before, and whose size and
   SHA-256 match the manifest (checked after the download and again just
-  before the swap). A relay can withhold updates but not change them or
-  bring back an older version. The downloaded and kept programs
+  before the swap). GitHub or a relay can withhold updates but not change
+  them or bring back an older version. The downloaded and kept programs
   (`helper.new.exe`, `helper.old.exe`, `helper.bad.exe`) are in
   `C:\Program Files\NewHelp`, the update state (`update.json`) in the
   protected data folder: a standard user can change neither. The

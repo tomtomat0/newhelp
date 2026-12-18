@@ -9,11 +9,14 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"time"
 
 	"golang.org/x/sys/windows"
 	"golang.org/x/sys/windows/svc/eventlog"
 
 	"github.com/tomtomat0/newhelp/internal/device"
+	"github.com/tomtomat0/newhelp/internal/helper"
+	"github.com/tomtomat0/newhelp/internal/i18n"
 	"github.com/tomtomat0/newhelp/internal/install"
 	"github.com/tomtomat0/newhelp/internal/relay"
 	"github.com/tomtomat0/newhelp/internal/update"
@@ -24,7 +27,7 @@ import (
 //
 //	go build -ldflags "-X main.releaseKey=<base64>" ./cmd/helper
 //
-// The installed service installs only updates whose manifest it signed.
+// An installed helper installs only updates whose manifest it signed.
 // Empty (developer builds): no updates are looked for.
 var releaseKey string
 
@@ -51,6 +54,7 @@ func newUpdater(key string, store *device.FileStore, sys install.System, lock de
 		return nil
 	}
 	return &update.Updater{
+		GitHub:            update.GitHub(update.Product),
 		Client:            update.Client{BaseURL: relayHTTP(store)},
 		Pub:               pub,
 		Current:           version.Current(),
@@ -63,6 +67,99 @@ func newUpdater(key string, store *device.FileStore, sys install.System, lock de
 		Log:               log,
 		Logf:              logf,
 		Lang:              lang,
+	}
+}
+
+// closeUpdateTimeout is the longest an installed helper stays around, with
+// no window, to update itself after its window was closed.
+const closeUpdateTimeout = 5 * time.Minute
+
+// uninstallPoll is how often updateOnClose looks for an uninstall.
+const uninstallPoll = 500 * time.Millisecond
+
+// readyToSwap is updateOnClose's last check before m takes the installed
+// program's place: no session runs on this PC (it takes the session lock,
+// and keeps it if it returns nil), there is still no service, and what is
+// installed now is older than m.
+func readyToSwap(sys install.System, lock device.Lock, m update.Manifest) error {
+	release, ok, err := lock.TryLock()
+	if err != nil {
+		return err
+	}
+	if !ok {
+		return update.ErrNotNeeded // the next close tries again
+	}
+	if err := stillWanted(sys, m); err != nil {
+		release()
+		return err
+	}
+	return nil
+}
+
+func stillWanted(sys install.System, m update.Manifest) error {
+	st, err := sys.Service()
+	if err != nil {
+		return err
+	}
+	s, err := sys.InstalledVersion()
+	if err != nil {
+		return err
+	}
+	installed, err := version.Parse(s) // "": uninstalled
+	if st != install.ServiceMissing || err != nil || !update.Decide(m, installed, "") {
+		return update.ErrNotNeeded
+	}
+	return nil
+}
+
+// updateOnClose updates an installed helper that has no service, after its
+// window was closed: it is the only time such a PC runs NewHelp with
+// administrator rights. It does nothing for a one-time helper (not in the
+// program folder), a build with no release key, and a PC with the service,
+// which updates with its watchdog. It stops if NewHelp is uninstalled
+// meanwhile. log is the client's activity log.
+func updateOnClose(lang string, log func(string)) {
+	if releaseKey == "" || !helper.IsElevated() {
+		return
+	}
+	sys := install.Windows()
+	exe, err := os.Executable()
+	if err != nil || !strings.EqualFold(filepath.Clean(exe), filepath.Clean(install.ExePath(sys))) {
+		return
+	}
+	if st, err := sys.Service(); err != nil || st != install.ServiceMissing {
+		return
+	}
+	pub, err := update.ParsePublicKey(releaseKey)
+	if err != nil {
+		return
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), closeUpdateTimeout)
+	defer cancel()
+	// An uninstall can't remove the program folder while this runs.
+	go func() {
+		for ctx.Err() == nil {
+			if v, err := sys.InstalledVersion(); err == nil && v == "" {
+				cancel()
+			}
+			time.Sleep(uninstallPoll)
+		}
+	}()
+	// Held until this process ends: no session, and so no new permanent
+	// access, starts between the last check and the swap.
+	lock := device.NewFileLock(device.DataDir(), "")
+	// Problems are not shown: the next time the helper runs, it tries again.
+	v, err := update.Self{
+		Ready:   func(_ context.Context, m update.Manifest) error { return readyToSwap(sys, lock, m) },
+		Clients: []update.Client{update.GitHub(update.Product)},
+		Pub:     pub, Product: update.Product, Current: version.Current(), Exe: exe,
+	}.Run(ctx)
+	if err != nil || v == "" {
+		return
+	}
+	install.SetDisplayVersion(sys, v)
+	if log != nil {
+		log(fmt.Sprintf(i18n.T(lang, "act_updated"), v))
 	}
 }
 

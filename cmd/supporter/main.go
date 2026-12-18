@@ -1,10 +1,12 @@
 // Command supporter is the supporter side of NewHelp.
 //
 //	supporter init --relay URL --token TOKEN
-//	supporter mcp [--no-window]
+//	supporter mcp [--no-window] [--no-update]
 //	supporter shell CODE|NAME
 //	supporter devices [remove NAME|ID]
 //	supporter key export FILE | import FILE [--force]
+//	supporter update
+//	supporter version
 package main
 
 import (
@@ -23,6 +25,8 @@ import (
 
 	"github.com/tomtomat0/newhelp/internal/supporter"
 	"github.com/tomtomat0/newhelp/internal/supporter/mcpserver"
+	"github.com/tomtomat0/newhelp/internal/update"
+	"github.com/tomtomat0/newhelp/internal/version"
 )
 
 const usage = `NewHelp supporter
@@ -31,12 +35,14 @@ Usage:
   supporter init --relay URL --token TOKEN
       Save the relay address and your account token, create your supporter
       key if you have none, and show its fingerprint.
-  supporter mcp [--no-window]
+  supporter mcp [--no-window] [--no-update]
       Run the MCP server on stdin/stdout (for Claude Code:
       claude mcp add newhelp -- supporter mcp). When a session connects,
       a window shows what the AI agent does, live, with buttons to stop the
       current command, require approval (Supervised) or end the session;
-      --no-window leaves it out.
+      --no-window leaves it out. It also looks for a new version of this
+      program and installs it for the next start, unless --no-update is
+      given.
   supporter shell CODE|NAME
       Connect with the helpee's code, or by the name or ID of a PC with
       permanent access, and run PowerShell interactively.
@@ -53,6 +59,10 @@ Usage:
   supporter key import FILE [--force]
       Read such a file. A different key already here is replaced only with
       --force.
+  supporter update
+      Look for a new version of this program now and install it.
+  supporter version
+      Print the version.
 `
 
 func main() {
@@ -72,6 +82,11 @@ func main() {
 		err = mcpCmd(os.Args[2:])
 	case "shell":
 		err = shellCmd(os.Args[2:], os.Stdin, os.Stdout)
+	case "update":
+		err = updateCmd(os.Args[2:], os.Stdout)
+	case update.VersionArg:
+		fmt.Println(version.Version)
+		return
 	case "-h", "--help", "help":
 		fmt.Print(usage)
 		return
@@ -150,11 +165,12 @@ func openAudit() (*os.File, error) {
 func mcpCmd(args []string) error {
 	fs := flag.NewFlagSet("mcp", flag.ContinueOnError)
 	noWindow := fs.Bool("no-window", false, "do not show the live feed window")
+	noUpdate := fs.Bool("no-update", false, "do not look for a new version of this program")
 	if err := fs.Parse(args); err != nil {
 		return err
 	}
 	if fs.NArg() != 0 {
-		return errors.New("usage: supporter mcp [--no-window]")
+		return errors.New("usage: supporter mcp [--no-window] [--no-update]")
 	}
 	m, closeAudit, err := newManager()
 	if err != nil {
@@ -164,6 +180,9 @@ func mcpCmd(args []string) error {
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt)
 	defer stop()
 	defer endAll(m)
+	if !*noUpdate {
+		startUpdates(ctx)
+	}
 	if !*noWindow {
 		// The window is the human's: the agent has no tool for what its
 		// buttons do. It goes when the MCP server stops.

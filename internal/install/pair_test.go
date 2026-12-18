@@ -443,12 +443,11 @@ func TestPairEmptyNameFallback(t *testing.T) {
 	}
 }
 
-// TestPairShortcutRelay (M2): setting permanent access up from a helper
-// started with a relay that is not built in gives the Start menu entry that
-// relay.
+// TestPairShortcutRelay: setting permanent access up gives the Start menu
+// entry the relay.
 func TestPairShortcutRelay(t *testing.T) {
 	f := newPair(t)
-	f.deps.ShortcutRelay = "ws://10.0.0.5:8080"
+	f.deps.RelayURL = "ws://10.0.0.5:8080"
 	key := supporterKey(t)
 	if _, err := install.Pair(context.Background(), f.deps, "Anna", proto.PairRequest{PCName: "PC", SupporterKey: key}); err != nil {
 		t.Fatal(err)

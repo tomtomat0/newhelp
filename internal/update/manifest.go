@@ -1,7 +1,8 @@
 // Package update is NewHelp's signed automatic update: the manifest
 // format, and its signing and verification with the owner's release key.
 //
-// Format of manifest.json, which the relay serves and nhsign writes:
+// Format of manifest.json, which GitHub releases have and the relay serves,
+// and nhsign writes:
 //
 //	manifest.json = {"payload":"<base64 std of P>","sig":"<base64 std of Ed25519(releaseKey, "nh-update-v1\n" || P)>"}
 //	P (UTF-8 JSON, the exact signed bytes) =
@@ -9,7 +10,7 @@
 //
 // The signature covers the exact bytes P, which travel base64-encoded, so
 // no JSON canonicalisation is ever needed. Verify checks the signature
-// before it parses P, and then these rules: product is Product; version is
+// before it parses P, and then these rules: product is the wanted one; version is
 // accepted by version.Parse; sha256 is 64 lowercase hex digits; size is
 // 1 to MaxSize; url is "/v1/update/" and a file name of [A-Za-z0-9._-]
 // (no ".." and not "."), or an https:// URL. The whole manifest is at most
@@ -31,6 +32,8 @@ import (
 const (
 	// Product is the only product the helper installs updates for.
 	Product = "helper-windows-amd64"
+	// Supporter is the only product the supporter program installs.
+	Supporter = "supporter-windows-amd64"
 	// SigContext is put in front of the payload before it is signed, so
 	// the key signs nothing else by accident.
 	SigContext = "nh-update-v1\n"
@@ -85,10 +88,15 @@ func seal(p []byte, key ed25519.PrivateKey) ([]byte, error) {
 	})
 }
 
-// Verify checks that b is a manifest signed by pub and follows the rules in
-// the package comment, and returns it. Nothing in the payload is parsed
-// before its signature is valid.
+// Verify is VerifyProduct for the helper.
 func Verify(b []byte, pub ed25519.PublicKey) (Manifest, error) {
+	return VerifyProduct(b, pub, Product)
+}
+
+// VerifyProduct checks that b is a manifest for product signed by pub and
+// follows the rules in the package comment, and returns it. Nothing in the
+// payload is parsed before its signature is valid.
+func VerifyProduct(b []byte, pub ed25519.PublicKey, product string) (Manifest, error) {
 	if len(b) > MaxManifest {
 		return Manifest{}, fmt.Errorf("update: manifest is larger than %d bytes", MaxManifest)
 	}
@@ -114,6 +122,9 @@ func Verify(b []byte, pub ed25519.PublicKey) (Manifest, error) {
 	if err := json.Unmarshal(p, &m); err != nil {
 		return Manifest{}, fmt.Errorf("update: manifest payload is not valid: %w", err)
 	}
+	if m.Product != product {
+		return Manifest{}, fmt.Errorf("update: manifest is for product %q, not %q", m.Product, product)
+	}
 	if err := m.check(); err != nil {
 		return Manifest{}, err
 	}
@@ -122,8 +133,8 @@ func Verify(b []byte, pub ed25519.PublicKey) (Manifest, error) {
 
 // check applies the rules every manifest follows.
 func (m Manifest) check() error {
-	if m.Product != Product {
-		return fmt.Errorf("update: manifest is for product %q, not %q", m.Product, Product)
+	if m.Product != Product && m.Product != Supporter {
+		return fmt.Errorf("update: unknown product %q", m.Product)
 	}
 	if _, err := version.Parse(m.Version); err != nil {
 		return fmt.Errorf("update: manifest version %q: %w", m.Version, err)

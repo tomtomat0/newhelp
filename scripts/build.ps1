@@ -6,12 +6,12 @@
 # Optional: NEWHELP_SIGN_CERT (+ NEWHELP_SIGN_PASS) signs helper.exe and
 # supporter.exe with signtool.
 # NEWHELP_RELEASE_PUB (base64 public release key, from scripts\release-key.ps1)
-# is built into helper.exe: it installs only updates signed by that key. Set it
-# for every build.
+# is built into helper.exe and supporter.exe: they install only updates signed
+# by that key. Set it for every build.
 # -Release (needs -Version other than 0.0.0, NEWHELP_RELEASE_PUB and
 # NEWHELP_RELEASE_KEY, the path of release.key) also signs the update
 # manifest: bin\release\manifest.json and bin\release\helper.exe, to be put in
-# the relay's updates folder.
+# the relay's updates folder. For a GitHub release use scripts\release.ps1.
 param([string]$Version = $env:NEWHELP_VERSION, [switch]$Release)
 $ErrorActionPreference = 'Stop'
 
@@ -67,7 +67,7 @@ try {
     Invoke-Go run ./cmd/mkwinres -version $Version -desc NewHelp -orig helper.exe -connected -out cmd/helper/rsrc_windows_amd64.syso
     Invoke-Go run ./cmd/mkwinres -version $Version -desc 'NewHelp Supporter' -orig supporter.exe -out cmd/supporter/rsrc_windows_amd64.syso
     Invoke-Go build -trimpath -ldflags "-s -w -H windowsgui -X main.defaultRelay=$env:NEWHELP_RELAY $versionFlag $releaseFlag" -o bin\helper.exe ./cmd/helper
-    Invoke-Go build -trimpath -ldflags "-s -w $versionFlag" -o bin\supporter.exe ./cmd/supporter
+    Invoke-Go build -trimpath -ldflags "-s -w $versionFlag $releaseFlag" -o bin\supporter.exe ./cmd/supporter
 
     $env:GOOS = 'linux'; $env:GOARCH = 'amd64'
     Invoke-Go build -trimpath -ldflags "-s -w $versionFlag" -o bin\relay-linux-amd64 ./cmd/relay

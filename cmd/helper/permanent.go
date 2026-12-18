@@ -33,15 +33,14 @@ func pairer(relayURL, lang string, ask func(context.Context, install.Question) (
 		installing.Lock()
 		defer installing.Unlock()
 		return install.Pair(ctx, install.PairDeps{
-			Sys:           install.Windows(),
-			Store:         device.NewFileStore(),
-			Self:          self,
-			Version:       version.Version,
-			RelayURL:      relayURL,
-			ShortcutRelay: install.ShortcutRelay(relayURL, defaultRelay),
-			Lang:          lang,
-			Ask:           ask,
-			Forget:        forgetDevice,
+			Sys:      install.Windows(),
+			Store:    device.NewFileStore(),
+			Self:     self,
+			Version:  version.Version,
+			RelayURL: relayURL,
+			Lang:     lang,
+			Ask:      ask,
+			Forget:   forgetDevice,
 		}, supporter, r)
 	}
 }

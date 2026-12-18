@@ -64,6 +64,7 @@ import (
 	"github.com/tomtomat0/newhelp/internal/proto"
 	"github.com/tomtomat0/newhelp/internal/screen"
 	"github.com/tomtomat0/newhelp/internal/secure"
+	"github.com/tomtomat0/newhelp/internal/update"
 	"github.com/tomtomat0/newhelp/internal/winui"
 )
 
@@ -102,6 +103,9 @@ func run() int {
 	}
 	if len(os.Args) == 2 && os.Args[1] == "update-watch" {
 		return runUpdateWatch() // started by the service: session 0 too
+	}
+	if len(os.Args) == 2 && os.Args[1] == update.VersionArg {
+		return 0 // an update tries the new program before it uses it
 	}
 	winui.InitDPI()
 
@@ -242,6 +246,9 @@ func runWindow(relayURL, lang string, noAdmin bool, opts windowOpts) int {
 	}()
 	ui.Status("connecting")
 	ui.Loop()
+	if !noAdmin {
+		updateOnClose(lang, d.Log)
+	}
 	return 0
 }
 

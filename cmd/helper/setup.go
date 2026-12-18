@@ -74,8 +74,8 @@ func elevate(lang string, args []string) int {
 }
 
 // runInstall is `helper.exe install [--relay URL]`: Program Files, Start
-// menu, Apps & features. A --relay that is not the built-in relay goes into
-// the Start menu entry. --wizard (the start screen's hand-over, elevated)
+// menu, Apps & features. The relay, built in or from --relay, goes into the
+// Start menu entry. --wizard (the start screen's hand-over, elevated)
 // shows the progress pages at --at; without it the result is a dialog.
 func runInstall(args []string) int {
 	relay := defaultRelay
@@ -97,7 +97,7 @@ func runInstall(args []string) int {
 	}
 	self, err := os.Executable()
 	if err == nil {
-		err = install.Install(install.Windows(), self, version.Version, lang, install.ShortcutRelay(relay, defaultRelay), nil)
+		err = install.Install(install.Windows(), self, version.Version, lang, relay, nil)
 	}
 	if err != nil {
 		winui.MessageBox(nil, title, fmt.Sprintf(i18n.T(lang, "install_failed"), err), winui.MBIconError)

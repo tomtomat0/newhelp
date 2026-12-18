@@ -274,13 +274,13 @@ func earlier(a, b time.Time) time.Time {
 	return b
 }
 
-// probe reports whether the relay answers the watchdog's manifest request.
+// probe reports whether the relay answers (Client.Reachable).
 // A failure is logged when the relay was answering (wasDown false), so a
 // long outage probed every 30 s is not logged each time.
 func (w *Watchdog) probe(ctx context.Context, wasDown bool) bool {
 	pctx, cancel := context.WithTimeout(ctx, probeTimeout)
 	defer cancel()
-	_, err := w.Client.Manifest(pctx)
+	err := w.Client.Reachable(pctx)
 	if err != nil && !wasDown {
 		w.logf("update: the relay does not answer either: %v", err)
 	}

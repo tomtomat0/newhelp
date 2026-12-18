@@ -6,11 +6,14 @@ import (
 	"crypto/ed25519"
 	"crypto/rand"
 	"encoding/base64"
+	"errors"
 	"testing"
 
 	"github.com/tomtomat0/newhelp/internal/device"
+	"github.com/tomtomat0/newhelp/internal/install"
 	"github.com/tomtomat0/newhelp/internal/install/installtest"
 	"github.com/tomtomat0/newhelp/internal/service"
+	"github.com/tomtomat0/newhelp/internal/update"
 	"github.com/tomtomat0/newhelp/internal/version"
 )
 
@@ -43,6 +46,40 @@ func TestNewUpdater(t *testing.T) {
 	}
 	if u.Client.BaseURL != "" {
 		t.Errorf("base URL %q without device.json", u.Client.BaseURL)
+	}
+}
+
+func TestReadyToSwap(t *testing.T) {
+	m := update.Manifest{Version: "1.1.0"}
+	entry := func(v string) func(*installtest.System) {
+		return func(s *installtest.System) { s.SetUninstallEntry(install.UninstallEntry{DisplayVersion: v}) }
+	}
+	for _, tc := range []struct {
+		name  string
+		setup func(*installtest.System)
+		ok    bool
+	}{
+		{"older one installed", entry("1.0.0"), true},
+		{"same one installed meanwhile", entry("1.1.0"), false},
+		{"newer one installed meanwhile", entry("1.2.0"), false},
+		{"uninstalled meanwhile", func(*installtest.System) {}, false},
+		{"permanent access set up meanwhile", func(s *installtest.System) { entry("1.0.0")(s); s.SetState(install.ServiceRunning) }, false},
+	} {
+		sys := installtest.New()
+		tc.setup(sys)
+		lock := &fakeLock{ok: true}
+		err := readyToSwap(sys, lock, m)
+		if (err == nil) != tc.ok || (!tc.ok && !errors.Is(err, update.ErrNotNeeded)) {
+			t.Errorf("%s: %v", tc.name, err)
+		}
+		if kept := lock.released == 0; kept != tc.ok {
+			t.Errorf("%s: lock kept %v", tc.name, kept)
+		}
+	}
+	sys := installtest.New()
+	entry("1.0.0")(sys)
+	if err := readyToSwap(sys, &fakeLock{}, m); !errors.Is(err, update.ErrNotNeeded) {
+		t.Errorf("during a session: %v", err)
 	}
 }
 

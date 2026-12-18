@@ -357,8 +357,8 @@ func runStart(relayURL, lang string, o windowOpts) int {
 func newInstallWizard(sw *helper.SetupWindow, relay, lang string) *wizard {
 	sys := install.Windows()
 	var appArgs []string // the Start menu entry's
-	if r := install.ShortcutRelay(relay, defaultRelay); r != "" {
-		appArgs = []string{"--relay", r}
+	if relay != "" {
+		appArgs = []string{"--relay", relay}
 	}
 	return installWizard(sw, lang, func(progress func(install.Step)) error {
 		self, err := os.Executable()
@@ -367,7 +367,7 @@ func newInstallWizard(sw *helper.SetupWindow, relay, lang string) *wizard {
 		}
 		installing.Lock()
 		defer installing.Unlock()
-		return install.Install(sys, self, version.Version, lang, install.ShortcutRelay(relay, defaultRelay), progress)
+		return install.Install(sys, self, version.Version, lang, relay, progress)
 	}, helper.StartAsShellUser, install.ExePath(sys), appArgs)
 }
 

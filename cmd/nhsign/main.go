@@ -2,8 +2,8 @@
 // manifests. Run it only on the owner's own PC:
 //
 //	nhsign keygen --out DIR
-//	nhsign sign   --key FILE --exe FILE --version V [--url /v1/update/helper.exe] --out FILE
-//	nhsign verify --pub BASE64 --manifest FILE [--exe FILE]
+//	nhsign sign   --key FILE --exe FILE --version V [--product helper|supporter] [--url /v1/update/helper.exe] --out FILE
+//	nhsign verify --pub BASE64 --manifest FILE [--product helper|supporter] [--exe FILE]
 package main
 
 import (
@@ -131,18 +131,38 @@ func hashFile(path string) (string, int64, error) {
 	return hex.EncodeToString(h.Sum(nil)), n, nil
 }
 
+// productFlag adds --product to fl; the result is checked by product.
+func productFlag(fl *flag.FlagSet) *string {
+	return fl.String("product", "helper", "the program: helper or supporter")
+}
+
+func product(name string) (string, error) {
+	switch name {
+	case "helper":
+		return update.Product, nil
+	case "supporter":
+		return update.Supporter, nil
+	}
+	return "", fmt.Errorf("--product must be helper or supporter, not %q", name)
+}
+
 func sign(args []string, stdout, stderr io.Writer) error {
 	fl := newFlags("sign", stderr)
 	keyFile := fl.String("key", "", "release.key file")
-	exe := fl.String("exe", "", "the helper.exe to publish")
+	exe := fl.String("exe", "", "the program to publish")
+	prod := productFlag(fl)
 	ver := fl.String("version", "", "its version, major.minor.patch")
-	url := fl.String("url", "/v1/update/helper.exe", "where helpers download it")
+	url := fl.String("url", "/v1/update/helper.exe", "where it is downloaded from")
 	out := fl.String("out", "", "manifest.json to write")
 	if err := fl.Parse(args); err != nil {
 		return err
 	}
 	if *keyFile == "" || *exe == "" || *ver == "" || *out == "" || fl.NArg() != 0 {
 		return errors.New("sign: need --key, --exe, --version and --out")
+	}
+	p, err := product(*prod)
+	if err != nil {
+		return err
 	}
 	key, err := readKey(*keyFile)
 	if err != nil {
@@ -152,13 +172,13 @@ func sign(args []string, stdout, stderr io.Writer) error {
 	if err != nil {
 		return err
 	}
-	m := update.Manifest{Product: update.Product, Version: *ver, SHA256: sum, Size: size, URL: *url}
+	m := update.Manifest{Product: p, Version: *ver, SHA256: sum, Size: size, URL: *url}
 	b, err := update.Sign(m, key)
 	if err != nil {
 		return err
 	}
-	// Check our own output the way a helper will.
-	if _, err := update.Verify(b, key.Public().(ed25519.PublicKey)); err != nil {
+	// Check our own output the way the program will.
+	if _, err := update.VerifyProduct(b, key.Public().(ed25519.PublicKey), p); err != nil {
 		return err
 	}
 	if err := os.WriteFile(*out, b, 0o644); err != nil {
@@ -173,11 +193,16 @@ func verify(args []string, stdout, stderr io.Writer) error {
 	pubB64 := fl.String("pub", "", "release public key (base64)")
 	manifest := fl.String("manifest", "", "manifest.json to check")
 	exe := fl.String("exe", "", "also check this file's size and SHA-256")
+	prod := productFlag(fl)
 	if err := fl.Parse(args); err != nil {
 		return err
 	}
 	if *pubB64 == "" || *manifest == "" || fl.NArg() != 0 {
 		return errors.New("verify: need --pub and --manifest")
+	}
+	p, err := product(*prod)
+	if err != nil {
+		return err
 	}
 	pub, err := update.ParsePublicKey(*pubB64)
 	if err != nil {
@@ -187,7 +212,7 @@ func verify(args []string, stdout, stderr io.Writer) error {
 	if err != nil {
 		return err
 	}
-	m, err := update.Verify(b, pub)
+	m, err := update.VerifyProduct(b, pub, p)
 	if err != nil {
 		return err
 	}

@@ -491,21 +491,10 @@ func TestSetDisplayVersion(t *testing.T) {
 	}
 }
 
-// TestInstallShortcutRelay (M2): a helper that uses a relay that is not
-// built in (its command line named it, as in the smoke test) puts it in the
-// Start menu entry, so the installed one-time helper reaches it too; with
-// the built-in relay the entry has no arguments.
+// TestInstallShortcutRelay: the installing helper's relay goes into the
+// Start menu entry, so the installed helper reaches it too, also after an
+// update to a program with no relay built in.
 func TestInstallShortcutRelay(t *testing.T) {
-	if got := install.ShortcutRelay("ws://10.0.0.5:8080", ""); got != "ws://10.0.0.5:8080" {
-		t.Errorf("ShortcutRelay without a built-in relay = %q", got)
-	}
-	if got := install.ShortcutRelay("wss://relay.example", "wss://relay.example"); got != "" {
-		t.Errorf("ShortcutRelay of the built-in relay = %q", got)
-	}
-	if got := install.ShortcutRelay("wss://other.example", "wss://relay.example"); got != "wss://other.example" {
-		t.Errorf("ShortcutRelay of another relay = %q", got)
-	}
-
 	sys := installtest.New()
 	if err := install.Install(sys, self, "1.2.3", "en", "ws://10.0.0.5:8080", nil); err != nil {
 		t.Fatal(err)
@@ -514,7 +503,7 @@ func TestInstallShortcutRelay(t *testing.T) {
 	if sc := sys.Shortcuts()[startMenu(sys, "NewHelp.lnk")]; sc != want {
 		t.Errorf("shortcut = %+v, want %+v", sc, want)
 	}
-	// Installing again with the built-in relay drops the argument.
+	// Installing again with no relay drops the argument.
 	if err := install.Install(sys, self, "1.2.3", "en", "", nil); err != nil {
 		t.Fatal(err)
 	}
