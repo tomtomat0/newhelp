@@ -1,8 +1,9 @@
 // Command nhsign makes NewHelp's release key and signs and checks update
-// manifests. Run it only on the owner's own PC:
+// manifests. scripts\release-key.ps1 and the GitHub workflow "Release" use it:
 //
 //	nhsign keygen --out DIR
-//	nhsign sign   --key FILE --exe FILE --version V [--product helper|supporter] [--url /v1/update/helper.exe] --out FILE
+//	nhsign keygen --pub FILE    (the secret key goes to stdout: pipe it on)
+//	nhsign sign   --key FILE|--key-env NAME --exe FILE --version V [--product helper|supporter] [--url /v1/update/helper.exe] --out FILE
 //	nhsign verify --pub BASE64 --manifest FILE [--product helper|supporter] [--exe FILE]
 package main
 
@@ -65,11 +66,23 @@ func newFlags(name string, stderr io.Writer) *flag.FlagSet {
 func keygen(args []string, stdout, stderr io.Writer) error {
 	fl := newFlags("keygen", stderr)
 	out := fl.String("out", "", "folder to write release.key and release.pub into")
+	pubOut := fl.String("pub", "", "write only the public key, to this file, and the secret key to stdout")
 	if err := fl.Parse(args); err != nil {
 		return err
 	}
-	if *out == "" || fl.NArg() != 0 {
-		return errors.New("keygen: need --out DIR")
+	if (*out == "") == (*pubOut == "") || fl.NArg() != 0 {
+		return errors.New("keygen: need --out DIR or --pub FILE")
+	}
+	if *pubOut != "" {
+		pub, priv, err := ed25519.GenerateKey(rand.Reader)
+		if err != nil {
+			return err
+		}
+		if err := os.WriteFile(*pubOut, []byte(base64.StdEncoding.EncodeToString(pub)+"\n"), 0o644); err != nil {
+			return err
+		}
+		_, err = fmt.Fprintln(stdout, base64.StdEncoding.EncodeToString(priv.Seed()))
+		return err
 	}
 	keyPath := filepath.Join(*out, "release.key")
 	if _, err := os.Lstat(keyPath); err == nil {
@@ -113,6 +126,16 @@ func readKey(path string) (ed25519.PrivateKey, error) {
 	return key, nil
 }
 
+// envKey reads the key from the environment variable name, where a secret of
+// the release workflow is.
+func envKey(name string) (ed25519.PrivateKey, error) {
+	key, err := update.ParsePrivateKey(strings.TrimSpace(os.Getenv(name)))
+	if err != nil {
+		return nil, fmt.Errorf("%s has no release key", name) // never echo the content
+	}
+	return key, nil
+}
+
 // hashFile returns the SHA-256 (lowercase hex) and size of the file at path.
 func hashFile(path string) (string, int64, error) {
 	f, err := os.Open(path)
@@ -149,6 +172,7 @@ func product(name string) (string, error) {
 func sign(args []string, stdout, stderr io.Writer) error {
 	fl := newFlags("sign", stderr)
 	keyFile := fl.String("key", "", "release.key file")
+	keyEnv := fl.String("key-env", "", "environment variable with the content of release.key, instead of --key")
 	exe := fl.String("exe", "", "the program to publish")
 	prod := productFlag(fl)
 	ver := fl.String("version", "", "its version, major.minor.patch")
@@ -157,14 +181,19 @@ func sign(args []string, stdout, stderr io.Writer) error {
 	if err := fl.Parse(args); err != nil {
 		return err
 	}
-	if *keyFile == "" || *exe == "" || *ver == "" || *out == "" || fl.NArg() != 0 {
-		return errors.New("sign: need --key, --exe, --version and --out")
+	if (*keyFile == "") == (*keyEnv == "") || *exe == "" || *ver == "" || *out == "" || fl.NArg() != 0 {
+		return errors.New("sign: need --key or --key-env, --exe, --version and --out")
 	}
 	p, err := product(*prod)
 	if err != nil {
 		return err
 	}
-	key, err := readKey(*keyFile)
+	var key ed25519.PrivateKey
+	if *keyEnv != "" {
+		key, err = envKey(*keyEnv)
+	} else {
+		key, err = readKey(*keyFile)
+	}
 	if err != nil {
 		return err
 	}

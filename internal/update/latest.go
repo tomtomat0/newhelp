@@ -15,7 +15,7 @@ import (
 const githubLatest = "https://github.com/tomtomat0/newhelp/releases/latest/download/"
 
 // GitHub is the client for the newest GitHub release of product. The file it
-// names is the manifest scripts\release.ps1 uploads.
+// names is the manifest the workflow .github/workflows/release.yml uploads.
 func GitHub(product string) Client {
 	return Client{ManifestURL: githubLatest + ManifestName(product)}
 }

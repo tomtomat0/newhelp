@@ -101,6 +101,38 @@ func TestSignAndVerifyCommands(t *testing.T) {
 	}
 }
 
+// The release workflow's way: the secret key only ever goes through stdout
+// and an environment variable.
+func TestKeyFromEnv(t *testing.T) {
+	dir := t.TempDir()
+	pubFile, exe, man := filepath.Join(dir, "release.pub"), filepath.Join(dir, "x.exe"), filepath.Join(dir, "m.json")
+	seed := runOK(t, "keygen", "--pub", pubFile)
+	if files, _ := os.ReadDir(dir); len(files) != 1 {
+		t.Fatalf("keygen wrote %v", files)
+	}
+	b, err := os.ReadFile(pubFile)
+	if err != nil {
+		t.Fatal(err)
+	}
+	pub := strings.TrimSpace(string(b))
+	if err := os.WriteFile(exe, []byte("MZ program"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("TEST_SEED", seed)
+	args := []string{"sign", "--key-env", "TEST_SEED", "--product", "supporter", "--exe", exe, "--version", "1.2.3", "--url", "https://example.com/x.exe", "--out", man}
+	if out := runOK(t, args...); strings.Contains(out, strings.TrimSpace(seed)) {
+		t.Error("sign prints the key")
+	}
+	runOK(t, "verify", "--pub", pub, "--product", "supporter", "--manifest", man, "--exe", exe)
+	runFail(t, "verify", "--pub", pub, "--product", "helper", "--manifest", man)
+	t.Setenv("TEST_SEED", "not a secret key")
+	if msg := runFail(t, args...); strings.Contains(msg, "not a secret key") {
+		t.Errorf("the error shows the value: %s", msg)
+	}
+	runFail(t, "keygen")
+	runFail(t, "keygen", "--pub", pubFile, "--out", dir)
+}
+
 func TestUsage(t *testing.T) {
 	runFail(t)
 	runFail(t, "frobnicate")

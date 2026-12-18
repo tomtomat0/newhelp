@@ -5,13 +5,15 @@
 # built into every binary; without either it is 0.0.0.
 # Optional: NEWHELP_SIGN_CERT (+ NEWHELP_SIGN_PASS) signs helper.exe and
 # supporter.exe with signtool.
-# NEWHELP_RELEASE_PUB (base64 public release key, from scripts\release-key.ps1)
-# is built into helper.exe and supporter.exe: they install only updates signed
-# by that key. Set it for every build.
-# -Release (needs -Version other than 0.0.0, NEWHELP_RELEASE_PUB and
+# A build with a version has the public release key in release.pub built into
+# helper.exe and supporter.exe: they update themselves to releases signed with
+# that key. NEWHELP_RELEASE_PUB is used instead, if set. A build without a
+# version (for development) has no key and never updates.
+# -Release (needs -Version other than 0.0.0, the public key and
 # NEWHELP_RELEASE_KEY, the path of release.key) also signs the update
 # manifest: bin\release\manifest.json and bin\release\helper.exe, to be put in
-# the relay's updates folder. For a GitHub release use scripts\release.ps1.
+# the relay's updates folder. GitHub releases are
+# made by .github\workflows\release.yml.
 param([string]$Version = $env:NEWHELP_VERSION, [switch]$Release)
 $ErrorActionPreference = 'Stop'
 
@@ -24,15 +26,19 @@ $versionFlag = "-X github.com/tomtomat0/newhelp/internal/version.Version=$Versio
 
 # The release public key: base64 of 32 bytes, nothing else (it goes into -ldflags).
 $releaseFlag = ''
-if ($env:NEWHELP_RELEASE_PUB) {
-    if ($env:NEWHELP_RELEASE_PUB -cnotmatch '^[A-Za-z0-9+/]{43}=$') {
-        throw 'NEWHELP_RELEASE_PUB is not a release public key (base64 of 32 bytes): see scripts\release-key.ps1.'
+$releasePub = $env:NEWHELP_RELEASE_PUB
+if (-not $releasePub -and $Version -ne '0.0.0' -and (Test-Path release.pub)) {
+    $releasePub = (Get-Content release.pub -Raw).Trim()
+}
+if ($releasePub) {
+    if ($releasePub -cnotmatch '^[A-Za-z0-9+/]{43}=$') {
+        throw 'NEWHELP_RELEASE_PUB (or release.pub) is not a release public key (base64 of 32 bytes).'
     }
-    $releaseFlag = "-X main.releaseKey=$env:NEWHELP_RELEASE_PUB"
+    $releaseFlag = "-X main.releaseKey=$releasePub"
 }
 if ($Release) {
     if ($Version -eq '0.0.0') { throw '-Release needs -Version (or NEWHELP_VERSION) other than 0.0.0.' }
-    if (-not $env:NEWHELP_RELEASE_PUB) { throw '-Release needs NEWHELP_RELEASE_PUB (the public release key).' }
+    if (-not $releasePub) { throw '-Release needs release.pub or NEWHELP_RELEASE_PUB (the public release key).' }
     if (-not $env:NEWHELP_RELEASE_KEY) { throw '-Release needs NEWHELP_RELEASE_KEY (the path of release.key).' }
     if (-not (Test-Path -LiteralPath $env:NEWHELP_RELEASE_KEY -PathType Leaf)) { throw "NEWHELP_RELEASE_KEY: $env:NEWHELP_RELEASE_KEY not found." }
 }
@@ -99,7 +105,7 @@ if ($Release) {
     Copy-Item bin\helper.exe "$dir\helper.exe"
     Invoke-Go run ./cmd/nhsign sign --key $env:NEWHELP_RELEASE_KEY --exe "$dir\helper.exe" --version $Version --out "$dir\manifest.json"
     # Also proves the key matches the public key built into helper.exe.
-    Invoke-Go run ./cmd/nhsign verify --pub $env:NEWHELP_RELEASE_PUB --manifest "$dir\manifest.json" --exe "$dir\helper.exe"
+    Invoke-Go run ./cmd/nhsign verify --pub $releasePub --manifest "$dir\manifest.json" --exe "$dir\helper.exe"
     Write-Host "Release files for the relay's updates folder: $dir (manifest.json, helper.exe)."
 }
 

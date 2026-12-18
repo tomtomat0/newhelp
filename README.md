@@ -73,19 +73,20 @@ self-signed certificate does not avoid them.
 
 ### GitHub releases
 
-Commit and push, plug in the USB stick with the release key (see "Updates"
-below) and run:
+GitHub builds, signs and publishes them (`.github/workflows/release.yml`).
+Push to `main`, then open **Actions > Release > Run workflow** and enter the
+version, or run:
 
 ```powershell
-.\scripts\release.ps1 -Version 1.4.0 -KeyDir E:\NewHelp-release-key
+gh workflow run release.yml -f version=1.4.0
 ```
 
-The script refuses a tree that is not clean and pushed, or a version that is
-not higher than every earlier one. It builds the programs, signs a manifest
-for the helper and one for the supporter program, tags the commit and
-publishes the release. `-DryRun` stops before publishing, with the files in
-`bin\github`. `-Notes FILE` gives the release text. A release you mark as
-pre-release on GitHub updates nobody.
+The version must be higher than every earlier one. When the programs are
+built, the run waits: open it, choose **Review deployments**, tick `release`
+and click **Approve and deploy**. Only then does GitHub give it the release
+key and publish. **Installed programs update themselves to what you
+approve**, so approve only runs you started. You can edit the release text on
+GitHub afterwards. A release you mark as pre-release updates nobody.
 
 The files on GitHub have no relay address built in: anyone can download
 them. Started directly they need `--relay URL`; for your clients, build a
@@ -106,9 +107,8 @@ when a dependency or the Go version changes.
 ### Updates
 
 Installed programs update themselves to the newest GitHub release, but only
-to files signed with your release key. Neither GitHub nor the relay can
-change that: someone who takes over your GitHub account can publish a
-release, but no program installs it.
+to files signed with your release key. The key is kept on GitHub, so your
+GitHub account protects every installed PC, see "The release key".
 
 | Program | Looks for a new version | Uses it |
 |---|---|---|
@@ -117,33 +117,38 @@ release, but no program installs it.
 | `supporter.exe` | 15 seconds after `supporter mcp` starts, then every 6 hours; or `supporter update` | from the next start of Claude Code |
 | One-time `helper.exe` (not installed), `relay` | never | give out, or install, the current one |
 
-**The release key (once).** Run `.\scripts\release-key.ps1`. It writes
-`release.key` (secret) and `release.pub` (public) to
-`%USERPROFILE%\NewHelp-release-key`. Copy that folder to two USB sticks,
-keep them offline in different places, and delete the folder from the PC.
-Losing both copies means no more updates (every PC would need a manual
-reinstall with a new key); whoever gets `release.key` can push any program
-to every installed PC, so it never goes into the repo, onto the relay or
-into a cloud folder.
+**The release key.** It was made once with `.\scripts\release-key.ps1`. The
+secret half is only on GitHub, as a secret of the environment `release`:
+nobody can read it there, and only the publish job on `main` gets it, after
+your approval. The public half is in `release.pub` and is built into every
+program.
 
-**Every build** must have the public key, or the PCs it is installed on
-will never update:
+- **Whoever controls your GitHub account can push any program to every
+  installed PC**, with full rights there. Use two-factor sign-in (best a
+  passkey or security key), and give nobody else write access to the repo.
+  An access token with full rights to the repo, such as the one `gh` keeps on
+  your PC, is as powerful: it can approve a release too. The approval stops
+  accidents and releases you did not start, not someone who acts as you.
+- **There is no other copy.** If the repo, the environment or the secret is
+  deleted, nothing can be signed any more. Make a new key with
+  `.\scripts\release-key.ps1 -Replace`; every PC then needs the new version
+  installed by hand once.
+
+**Your own builds** have the public key built in if they have a version, and
+update themselves to GitHub releases:
 
 ```powershell
-$env:NEWHELP_RELEASE_PUB = "<contents of release.pub>"
 .\scripts\build.ps1 -Version 1.0.1
 ```
 
-Without it (developer builds, and 0.9.0 and older) a program never looks for
-updates: install a newer one by hand once.
-
-**Publishing a version.** Use `scripts\release.ps1`, see "GitHub releases".
+Without a version (developer builds), and in 0.9.0 and older, a program never
+looks for updates: install a newer one by hand once.
 
 **Through your relay, too.** PCs with permanent access ask GitHub first and
-then their relay, and take the newer version. The relay helps where GitHub is
-blocked. Plug in a USB stick and build with `-Release`
-(the version must be higher than the one on the PCs; the build stops if
-the key does not match `NEWHELP_RELEASE_PUB`):
+then their relay, and take the newer version. That is only needed for PCs
+that cannot reach GitHub. They need a key of their own in a file
+(`go run ./cmd/nhsign keygen --out DIR`), its public half in
+`NEWHELP_RELEASE_PUB` for every build, and:
 
 ```powershell
 $env:NEWHELP_RELEASE_KEY = "E:\NewHelp-release-key\release.key"
@@ -811,7 +816,7 @@ relay, download, signature checks, updater and watchdog, with fake files and
 a fake service manager: they can't cover the service control manager, the
 watchdog as a detached process, `MoveFileEx` in Program Files or the event
 log. Setup as in the M3a smoke test (PC A relay and supporter, PC B client),
-with a release key made by `scripts\release-key.ps1` and
+with a test key made by `go run ./cmd/nhsign keygen --out DIR` and
 `NEWHELP_RELEASE_PUB` set for every build below. On A, make an empty
 folder `C:\relay\updates` and run the relay with
 `--updates C:\relay\updates`. While GitHub has a release that is newer than
@@ -921,9 +926,9 @@ Record the results in the PR description.
   (`helper.new.exe`, `helper.old.exe`, `helper.bad.exe`) are in
   `C:\Program Files\NewHelp`, the update state (`update.json`) in the
   protected data folder: a standard user can change neither. The
-  `update-watch` step runs only as SYSTEM from the program folder. Keep the
-  release key offline: with it, anyone can push a program to every
-  installed PC.
+  `update-watch` step runs only as SYSTEM from the program folder. The
+  release key is a secret on GitHub: whoever controls the owner's GitHub
+  account can push a program to every installed PC.
 - The helper keeps the helpee's own record of each session, in plain
   language and their language, in `%ProgramData%\NewHelp\activity.log`
   (rotated to `activity.log.1` at 1 MB). Users can read the folder; only

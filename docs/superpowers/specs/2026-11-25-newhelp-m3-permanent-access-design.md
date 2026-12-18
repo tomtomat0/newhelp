@@ -126,6 +126,8 @@ The one-time helper keeps running scripts elevated as the user, as in M2.
 
 ### 5.7 Updates
 
+> Changed 2026-12-18 (owner's choice): programs update from GitHub releases, and the release key is a secret on GitHub, used by `.github/workflows/release.yml` after the owner's approval. See the README, "Updates".
+
 - **Release key:** an Ed25519 key pair the owner creates once with a script (`scripts/release-key.ps1`). The private key stays with the owner, outside the repo; the public key is built into `helper.exe` (via `-ldflags`, like the relay address).
 - **Publishing:** `scripts/build.ps1 -Release` signs a manifest `{version, sha256, size, url}`. The owner uploads the exe and manifest to the relay's update folder (`relay serve --updates <dir>`, served at `GET /v1/update/manifest` and `/v1/update/helper.exe`).
 - **On the PC:** the service checks after start and every 6 hours, never during a session. It verifies the manifest signature against the built-in public key, refuses versions that aren't newer (no downgrade), downloads, checks size and SHA-256, keeps the previous exe, swaps, and restarts the service. If the new service doesn't connect to the relay within 2 minutes, the old exe is restored.

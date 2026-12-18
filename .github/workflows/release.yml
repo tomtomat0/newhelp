@@ -1,0 +1,121 @@
+# Builds, signs and publishes a version. Start it under Actions > Release >
+# "Run workflow", or with: gh workflow run release.yml -f version=1.4.0
+#
+# Installed programs update themselves to what this publishes. The release key
+# is a secret of the environment "release", which only the publish job uses:
+# GitHub starts that job, and gives it the key, only after the owner approved
+# it. The build job runs the most code and never sees the key.
+name: Release
+run-name: Release ${{ inputs.version }}
+
+on:
+  workflow_dispatch:
+    inputs:
+      version:
+        description: Version, higher than every earlier one, such as 1.4.0
+        required: true
+        type: string
+
+permissions: {}
+
+concurrency:
+  group: release
+
+jobs:
+  build:
+    if: github.ref == 'refs/heads/main'
+    runs-on: windows-latest
+    timeout-minutes: 30
+    permissions:
+      contents: read
+    defaults:
+      run:
+        shell: powershell
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0 # the tags, for the version check
+          persist-credentials: false
+      - name: Check the version
+        env:
+          VERSION: ${{ inputs.version }}
+        run: |
+          if ($env:VERSION -cnotmatch '^(0|[1-9][0-9]{0,4})(\.(0|[1-9][0-9]{0,4})){2}\z' -or $env:VERSION -eq '0.0.0') {
+            throw 'The version must be major.minor.patch, such as 1.4.0.'
+          }
+          if (-not (Test-Path release.pub)) { throw 'release.pub is missing: the programs could never update.' }
+          foreach ($t in git tag --list 'v*') {
+            if ($t -match '^v(\d+\.\d+\.\d+)$' -and [version]$Matches[1] -ge [version]$env:VERSION) { throw "$t is not older than v$env:VERSION." }
+          }
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
+        with:
+          go-version-file: go.mod
+          cache: false # nothing another run left behind goes into a release
+      - name: Test
+        run: |
+          go vet ./...
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          go test ./internal/update ./internal/secure ./internal/proto ./internal/version ./internal/relay ./cmd/nhsign
+      - name: Build
+        env:
+          VERSION: ${{ inputs.version }}
+        run: |
+          .\scripts\build.ps1 -Version $env:VERSION
+          .\scripts\notices.ps1
+          git diff --exit-code
+          if ($LASTEXITCODE -ne 0) { throw 'THIRD_PARTY_NOTICES.txt is out of date: run scripts\build.ps1 and scripts\notices.ps1, and commit it.' }
+          New-Item -ItemType Directory bin\github | Out-Null
+          Copy-Item bin\NewHelp.exe, bin\supporter.exe, bin\relay.exe, bin\relay-linux-amd64, LICENSE, THIRD_PARTY_NOTICES.txt bin\github
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: programs
+          path: bin/github
+          if-no-files-found: error
+          retention-days: 7
+
+  publish:
+    needs: build
+    environment: release # waits for the owner's approval
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    permissions:
+      contents: write # make the release and its tag
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
+        with:
+          go-version-file: go.mod
+          cache: false
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: programs
+          path: dist
+      - name: Build the signing tool
+        run: go build -o "$RUNNER_TEMP/nhsign" ./cmd/nhsign
+      - name: Sign
+        env:
+          VERSION: ${{ inputs.version }}
+          NEWHELP_RELEASE_SEED: ${{ secrets.NEWHELP_RELEASE_SEED }}
+        run: |
+          url="https://github.com/$GITHUB_REPOSITORY/releases/download/v$VERSION"
+          "$RUNNER_TEMP/nhsign" sign --key-env NEWHELP_RELEASE_SEED --product helper --exe dist/NewHelp.exe \
+            --version "$VERSION" --url "$url/NewHelp.exe" --out dist/helper-manifest.json
+          "$RUNNER_TEMP/nhsign" sign --key-env NEWHELP_RELEASE_SEED --product supporter --exe dist/supporter.exe \
+            --version "$VERSION" --url "$url/supporter.exe" --out dist/supporter-manifest.json
+      - name: Check the signatures against release.pub
+        run: |
+          pub="$(tr -d '\r\n' < release.pub)"
+          "$RUNNER_TEMP/nhsign" verify --pub "$pub" --product helper --manifest dist/helper-manifest.json --exe dist/NewHelp.exe
+          "$RUNNER_TEMP/nhsign" verify --pub "$pub" --product supporter --manifest dist/supporter-manifest.json --exe dist/supporter.exe
+          cd dist && sha256sum NewHelp.exe supporter.exe relay.exe relay-linux-amd64 | tee SHA256SUMS.txt
+      - name: Publish
+        env:
+          VERSION: ${{ inputs.version }}
+          GH_TOKEN: ${{ github.token }}
+        # gh uploads into a draft and publishes it last, which also makes the
+        # tag: a run that fails leaves neither behind.
+        run: |
+          gh release create "v$VERSION" dist/* --repo "$GITHUB_REPOSITORY" --target "$GITHUB_SHA" \
+            --latest --title "NewHelp $VERSION" --generate-notes
