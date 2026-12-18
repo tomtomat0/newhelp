@@ -7,7 +7,7 @@ import (
 )
 
 // DataDir is where the service keeps its files:
-// <system drive>\ProgramData\RemoteHelp. The system drive comes from
+// <system drive>\ProgramData\NewHelp. The system drive comes from
 // GetSystemWindowsDirectory, not from the environment (the ProgramData and
 // SystemDrive variables, which the ProgramData known folder also expands),
 // since the client's account could point those at a folder it controls.
@@ -16,5 +16,5 @@ func DataDir() string {
 	if win, err := windows.GetSystemWindowsDirectory(); err == nil && filepath.VolumeName(win) != "" {
 		vol = filepath.VolumeName(win)
 	}
-	return vol + `\ProgramData\RemoteHelp`
+	return vol + `\ProgramData\NewHelp`
 }

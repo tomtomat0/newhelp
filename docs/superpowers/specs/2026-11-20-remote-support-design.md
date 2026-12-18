@@ -1,6 +1,6 @@
 # AI-first remote support for Windows — design
 
-Date: 2026-11-20 · Status: awaiting owner approval · Working name: **RemoteHelp** (placeholder)
+Date: 2026-11-20 · Status: awaiting owner approval · Working name: **NewHelp** (placeholder)
 
 ## 1. Intent and why
 
@@ -102,7 +102,7 @@ One program, `helper.exe`, target size ≈10 MB.
 - **Install like a normal app** (optional, offered on first run or via `/install`): copies itself to Program Files, Start menu entry, entry in "Apps & features" with a working uninstall, optional start with Windows. Installing alone does **not** grant permanent access.
 - **Window contents** (sketch):
   ```
-  ┌ RemoteHelp ───────────────────────────────┐
+  ┌ NewHelp ───────────────────────────────┐
   │  Your code:   482 913                     │
   │  Read this code to your supporter.        │
   │                                           │
@@ -138,7 +138,7 @@ One program, `helper.exe`, target size ≈10 MB.
 ### 7.5 Supporter tool
 
 - One program, `supporter` (Windows first; Go makes macOS/Linux builds cheap — builder's call whether to ship them in v1).
-- **MCP server** (stdio) that Claude Code finds after one setup command (e.g. `claude mcp add remotehelp -- supporter mcp`). Tools offered to the agent (names indicative):
+- **MCP server** (stdio) that Claude Code finds after one setup command (e.g. `claude mcp add newhelp -- supporter mcp`). Tools offered to the agent (names indicative):
   - `connect(code)` / `list_sessions` / `end_session`
   - `run_powershell(session, script, timeout)` → stdout, stderr, exit code (runs elevated on the helpee PC)
   - `read_file`, `write_file`, `list_dir`

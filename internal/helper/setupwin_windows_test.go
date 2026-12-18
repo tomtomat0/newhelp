@@ -119,7 +119,7 @@ func TestSetupStartChoices(t *testing.T) {
 				if s.choice[0].Glyph() != "?" || s.choice[1].Glyph() != "\u2193" {
 					t.Errorf("glyphs %q %q", s.choice[0].Glyph(), s.choice[1].Glyph())
 				}
-				if s.title.Text() != "RemoteHelp" || !s.footer.Visible() {
+				if s.title.Text() != "NewHelp" || !s.footer.Visible() {
 					t.Errorf("title %q footer visible %v", s.title.Text(), s.footer.Visible())
 				}
 			})
@@ -174,7 +174,7 @@ func TestSetupInstallConfirm(t *testing.T) {
 		t.Run(lang, func(t *testing.T) {
 			s := newTestSetup(t, SetupOptions{Lang: lang})
 			calls := make(chan string, 10)
-			dir := `C:\Program Files\RemoteHelp`
+			dir := `C:\Program Files\NewHelp`
 			s.ShowInstallConfirm(dir, func() { calls <- "install" }, func() { calls <- "cancel" })
 			var order []string
 			s.sync(t, func() {
@@ -422,10 +422,10 @@ func showEveryPage(t *testing.T, s *SetupWindow, long string, f func(name string
 		show func()
 	}{
 		{"start", func() { s.ShowStart(true, nil, nil) }},
-		{"install", func() { s.ShowInstallConfirm(`C:\Program Files\RemoteHelp`, nil, nil) }},
+		{"install", func() { s.ShowInstallConfirm(`C:\Program Files\NewHelp`, nil, nil) }},
 		{"uninstall", func() { s.ShowUninstallConfirm(nil, nil) }},
 		{"progress", func() { s.ShowProgress("Installing...", []string{"Copy", "Add", "Register", "Four"}) }},
-		{"done", func() { s.ShowDone("Done", long, "Open RemoteHelp", nil, nil) }},
+		{"done", func() { s.ShowDone("Done", long, "Open NewHelp", nil, nil) }},
 		{"failed", func() { s.ShowFailed("Failed", long, nil, nil) }},
 	}
 	for _, p := range pages {
@@ -477,7 +477,7 @@ func TestSetupShots(t *testing.T) {
 	}
 	s.ShowStart(true, nil, nil)
 	shot("start")
-	s.ShowInstallConfirm(`C:\Program Files\RemoteHelp`, nil, nil)
+	s.ShowInstallConfirm(`C:\Program Files\NewHelp`, nil, nil)
 	shot("install-confirm")
 	s.ShowProgress(i18n.T(lang, "inst_running"), []string{i18n.T(lang, "inst_step_copy"), i18n.T(lang, "inst_step_shortcut"), i18n.T(lang, "inst_step_entry")})
 	s.SetStep(0, winui.StepDone)
@@ -516,7 +516,7 @@ func TestSetupCaption(t *testing.T) {
 		t.Errorf("failed caption %q", got)
 	}
 	d := newTestSetup(t, SetupOptions{Lang: "en"})
-	if got := captionOf(d); got != "RemoteHelp" {
+	if got := captionOf(d); got != "NewHelp" {
 		t.Errorf("default caption %q", got)
 	}
 	d.ShowInstallConfirm(`C:\x`, nil, nil)

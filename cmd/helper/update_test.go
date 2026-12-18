@@ -76,14 +76,14 @@ func (m *memStore) Save(device.State) error     { return nil }
 func (m *memStore) Delete() error               { return nil }
 
 func TestInFolder(t *testing.T) {
-	dir := `C:\Program Files\RemoteHelp`
+	dir := `C:\Program Files\NewHelp`
 	for exe, want := range map[string]bool{
-		`C:\Program Files\RemoteHelp\helper.old.exe`:     true,
-		`c:\program files\remotehelp\HELPER.OLD.EXE`:     true,
-		`C:\Program Files\RemoteHelp\sub\helper.old.exe`: false,
-		`C:\Users\u\Downloads\helper.exe`:                false,
-		`C:\Program Files\RemoteHelpX\helper.old.exe`:    false,
-		`C:\Program Files\RemoteHelp\..\Evil\helper.exe`: false,
+		`C:\Program Files\NewHelp\helper.old.exe`:     true,
+		`c:\program files\newhelp\HELPER.OLD.EXE`:     true,
+		`C:\Program Files\NewHelp\sub\helper.old.exe`: false,
+		`C:\Users\u\Downloads\helper.exe`:             false,
+		`C:\Program Files\NewHelpX\helper.old.exe`:    false,
+		`C:\Program Files\NewHelp\..\Evil\helper.exe`: false,
 	} {
 		if got := inFolder(exe, dir); got != want {
 			t.Errorf("inFolder(%s) = %v", exe, got)

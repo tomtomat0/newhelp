@@ -230,7 +230,7 @@ func writeFile(w proto.WriteFile) (proto.Written, error) {
 
 	var rnd [8]byte
 	rand.Read(rnd[:])
-	tmp := strings.TrimSuffix(dir, `\`) + `\.` + name + ".rh-" + hex.EncodeToString(rnd[:]) + ".tmp"
+	tmp := strings.TrimSuffix(dir, `\`) + `\.` + name + ".nh-" + hex.EncodeToString(rnd[:]) + ".tmp"
 	f, err := os.OpenFile(tmp, os.O_WRONLY|os.O_CREATE|os.O_EXCL, 0o666)
 	if err != nil {
 		return proto.Written{}, fileError(dir, err)

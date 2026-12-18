@@ -1,18 +1,18 @@
-# RemoteHelp M3b (signed automatic updates) Implementation Plan
+# NewHelp M3b (signed automatic updates) Implementation Plan
 
 > **For agentic workers:** REQUIRED SUB-SKILL: Use superpowers:subagent-driven-development (recommended) or superpowers:executing-plans to implement this plan task-by-task. Steps use checkbox (`- [ ]`) syntax for tracking.
 
 **Goal:** Installed helpers update themselves from the relay with nobody at the PC, only to versions signed with the owner's release key, never during a session and never backwards, and go back to the previous version if the new one doesn't reach the relay; helpers and supporters tell each other their version and capabilities.
 
-**Architecture:** A version package set by the build; `hello` carries version and capabilities and the supporter gates features on them. A Go signing tool (`cmd/rhsign`) signs a small manifest; the relay serves a folder with `manifest.json` and `helper.exe`; the service's updater (portable core in `internal/update`, fakes for files and SCM) checks every 6 hours, downloads and verifies, and hands the swap to a watchdog running from the previous exe, which replaces the file atomically, starts the new service and rolls back if it doesn't confirm within 2 minutes.
+**Architecture:** A version package set by the build; `hello` carries version and capabilities and the supporter gates features on them. A Go signing tool (`cmd/nhsign`) signs a small manifest; the relay serves a folder with `manifest.json` and `helper.exe`; the service's updater (portable core in `internal/update`, fakes for files and SCM) checks every 6 hours, downloads and verifies, and hands the swap to a watchdog running from the previous exe, which replaces the file atomically, starts the new service and rolls back if it doesn't confirm within 2 minutes.
 
 **Tech Stack:** Go 1.27.4, `crypto/ed25519`, `crypto/sha256`, `net/http`, `golang.org/x/sys/windows` (+ `svc/mgr`), existing M3a packages (`device`, `service`, `relay`). No new modules.
 
-**Spec:** `docs/superpowers/specs/2026-11-25-remotehelp-m3-permanent-access-design.md` §5.7 and §6 (update key), on top of `docs/superpowers/plans/2026-11-26-remotehelp-m3a-permanent-access.md` (must be done first).
+**Spec:** `docs/superpowers/specs/2026-11-25-newhelp-m3-permanent-access-design.md` §5.7 and §6 (update key), on top of `docs/superpowers/plans/2026-11-26-newhelp-m3a-permanent-access.md` (must be done first).
 
 ## Global Constraints
 
-- Everything from M3a's Global Constraints holds (no new modules, no cgo, `helper.exe` ≤ 12 MB, German and English for the client, English for agent and CLI, tests without admin rights including the linux vet list plus `./internal/update ./internal/version ./cmd/rhsign`, commits on `main` ending with `Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>`, no push).
+- Everything from M3a's Global Constraints holds (no new modules, no cgo, `helper.exe` ≤ 12 MB, German and English for the client, English for agent and CLI, tests without admin rights including the linux vet list plus `./internal/update ./internal/version ./cmd/nhsign`, commits on `main` ending with `Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>`, no push).
 - The release private key never enters the repo or the relay: `.gitignore` gets `release.key`; only the public key is built in (`-ldflags -X main.releaseKey=<base64>`).
 - The helper verifies the signature before it parses or acts on anything in the manifest, and checks size and SHA-256 before the new file can replace the old one.
 - No update while a session runs: the updater holds the M3a session lock from download until the service exits.
@@ -21,15 +21,15 @@
 
 ## Decisions made for M3b (owner unattended; recorded for review)
 
-1. **Signing tool in Go** (`cmd/rhsign keygen|sign|verify`), because Windows PowerShell 5.1 has no Ed25519; `scripts/release-key.ps1` and `build.ps1 -Release` call it. The key file is the base64 seed, restricted to the current user (DACL), no passphrase. Cost if wrong: a copied file is the key; adding a passphrase later touches only `rhsign`.
-2. **Manifest format** (pinned in Task 2): the exact payload bytes are signed with a context prefix and verified before parsing; unknown payload fields are ignored (forward compatible); `product` must be `helper-windows-amd64`. Cost: a format bump (`rh-update-v2`).
+1. **Signing tool in Go** (`cmd/nhsign keygen|sign|verify`), because Windows PowerShell 5.1 has no Ed25519; `scripts/release-key.ps1` and `build.ps1 -Release` call it. The key file is the base64 seed, restricted to the current user (DACL), no passphrase. Cost if wrong: a copied file is the key; adding a passphrase later touches only `nhsign`.
+2. **Manifest format** (pinned in Task 2): the exact payload bytes are signed with a context prefix and verified before parsing; unknown payload fields are ignored (forward compatible); `product` must be `helper-windows-amd64`. Cost: a format bump (`nh-update-v2`).
 3. **Update files are public** (no token): they are signed and contain nothing secret.
 4. **URL** in the manifest is the relay-relative path `/v1/update/helper.exe`; an absolute URL must be `https://`.
 5. **Swap by a watchdog running the previous exe:** the service copies `helper.exe` to `helper.old.exe`, starts `helper.old.exe update-watch` detached and exits; the watchdog waits for the service to stop, replaces `helper.exe` with `helper.new.exe` in one `MoveFileEx(REPLACE_EXISTING|WRITE_THROUGH)`, starts the service and waits for confirmation. Power loss leaves a whole old or a whole new `helper.exe`. Cost if wrong: power loss *after* the replace with a broken new version has no watchdog left: manual reinstall.
 6. **Rollback criterion:** the new service confirms when the relay accepts its device connection (`ready`), within 2 minutes of start. If the watchdog's own probe of `GET /v1/update/manifest` fails too, the new version is not blamed: the wait is extended in 2-minute steps up to 30 minutes, then the old version is restored *without* marking the new one failed.
 7. **A version that failed is skipped** until a newer one is published (`update.json` `skip`).
 8. **Schedule:** first check 2 minutes after the service starts, then every 6 hours; session lock busy → retry in 10 minutes.
-9. **No release key built in → no update checks** (developer builds). Version default `0.0.0`; the build sets it (`-Version` / `REMOTEHELP_VERSION`, `^\d+\.\d+\.\d+$`).
+9. **No release key built in → no update checks** (developer builds). Version default `0.0.0`; the build sets it (`-Version` / `NEWHELP_VERSION`, `^\d+\.\d+\.\d+$`).
 10. **Capabilities:** a `hello` without `caps` means the M2 set (`cancel`, `set_mode`, `files`, `screenshot`, `system_info`); from now on helpers always send their full list. M3a-installed PCs (no updater, no caps) are reinstalled by hand once.
 11. **Limits:** manifest ≤ 64 KiB, update ≤ 32 MiB.
 12. **Files:** `helper.new.exe`, `helper.old.exe`, `helper.bad.exe` in the program folder (Program Files ACL); `update.json` in `device.DataDir()` with M3a's `FileSDDL`.
@@ -65,22 +65,22 @@ var LegacyCaps = []string{CapCancel, CapSetMode, CapFiles, CapScreenshot, CapSys
 // Hello gains: Version string `json:"version,omitempty"`; Caps []string `json:"caps,omitempty"`
 func (h Hello) Has(c string) bool // nil Caps → LegacyCaps
 ```
-`helper.Serve` sets `Version = version.Version` and `Caps` = the five legacy caps, plus `permanent_setup` when `Deps.Pair != nil`, plus `permanent` when `Info.Permanent`. Supporter: the cancel sent when the agent gives up a call goes out only if `Has(CapCancel)`; `StopCurrent` → `ErrNotSupported` without it; `SetSupervised` needs `set_mode`; `ReadFile`/`ListDir`/`WriteFile` need `files`; `Screenshot`/`AskScreenView` need `screenshot`; `SystemInfo` needs `system_info`; `RequestPermanent` needs `permanent_setup` — all checked before sending. MCP: `connectOut` adds `version`, `caps`; connect text adds "Helper version <v>." (or "Helper version unknown (older than 1.0)."); `mcp.Implementation.Version = version.Version`. `build.ps1`: `param([string]$Version = $env:REMOTEHELP_VERSION)` (Task 2 adds `-Release`), default `0.0.0`, validated, passed as `-X …/version.Version=$Version` to all three binaries.
+`helper.Serve` sets `Version = version.Version` and `Caps` = the five legacy caps, plus `permanent_setup` when `Deps.Pair != nil`, plus `permanent` when `Info.Permanent`. Supporter: the cancel sent when the agent gives up a call goes out only if `Has(CapCancel)`; `StopCurrent` → `ErrNotSupported` without it; `SetSupervised` needs `set_mode`; `ReadFile`/`ListDir`/`WriteFile` need `files`; `Screenshot`/`AskScreenView` need `screenshot`; `SystemInfo` needs `system_info`; `RequestPermanent` needs `permanent_setup` — all checked before sending. MCP: `connectOut` adds `version`, `caps`; connect text adds "Helper version <v>." (or "Helper version unknown (older than 1.0)."); `mcp.Implementation.Version = version.Version`. `build.ps1`: `param([string]$Version = $env:NEWHELP_VERSION)` (Task 2 adds `-Release`), default `0.0.0`, validated, passed as `-X …/version.Version=$Version` to all three binaries.
 
 - [ ] **Step 1: Tests:** `TestParse` (`1.4.0` ok; `1.4`, `v1.4.0`, `1.4.0-rc1`, `-1.0.0`, `100000.0.0` errors), `TestLess` (1.4.0 < 1.10.0; equal not less); proto `TestHelloHas` (nil → legacy, explicit list respected, round-trip); helper `TestHelloVersionAndCaps` (with Pair → `permanent_setup`; permanent Info → `permanent`; version string); supporter `TestOldHelperNoCancel` (helper hello with caps lacking `cancel`: agent gives up a call → no `cancel` on the wire, the busy token is freed when the reply comes; `StopCurrent` → `ErrNotSupported`), `TestFeaturesGated` (each gated call with the cap missing → `ErrNotSupported`, nothing sent), `TestLegacyHelloAllowsM2Features`; MCP `TestConnectShowsVersion`.
 - [ ] **Step 2–4:** run → FAIL; implement; run `go test ./... && go vet ./...` → PASS; `.\scripts\build.ps1 -Version 1.0.0` builds.
 - [ ] **Step 5: Commit** `feat: version and capabilities in hello; supporter gates features`
 
-### Task 2: Release key, signed manifest, `rhsign`
+### Task 2: Release key, signed manifest, `nhsign`
 
 **Files:**
-- Create: `internal/update/manifest.go`, `manifest_test.go`; `cmd/rhsign/main.go`, `main_test.go`, `keyfile_windows.go`, `keyfile_other.go`; `scripts/release-key.ps1`
+- Create: `internal/update/manifest.go`, `manifest_test.go`; `cmd/nhsign/main.go`, `main_test.go`, `keyfile_windows.go`, `keyfile_other.go`; `scripts/release-key.ps1`
 - Modify: `scripts/build.ps1` (`-Release`), `.gitignore` (`release.key`)
 
 **Interfaces — Produces:**
 ```go
 package update
-const Product = "helper-windows-amd64"; SigContext = "rh-update-v1\n"; MaxSize = 32 << 20; MaxManifest = 64 << 10
+const Product = "helper-windows-amd64"; SigContext = "nh-update-v1\n"; MaxSize = 32 << 20; MaxManifest = 64 << 10
 type Manifest struct { Product string `json:"product"`; Version string `json:"version"`; SHA256 string `json:"sha256"`; Size int64 `json:"size"`; URL string `json:"url"` }
 var ErrBadSignature = errors.New("update: manifest signature is not valid")
 func Sign(m Manifest, key ed25519.PrivateKey) ([]byte, error)
@@ -90,17 +90,17 @@ func ParsePrivateKey(s string) (ed25519.PrivateKey, error) // base64 std seed, 3
 ```
 Format (document in `manifest.go`):
 ```
-manifest.json = {"payload":"<base64 std of P>","sig":"<base64 std of Ed25519(releaseKey, "rh-update-v1\n" || P)>"}
+manifest.json = {"payload":"<base64 std of P>","sig":"<base64 std of Ed25519(releaseKey, "nh-update-v1\n" || P)>"}
 P (UTF-8 JSON, the exact signed bytes) = {"product":"helper-windows-amd64","version":"1.4.0","sha256":"<64 lowercase hex>","size":<bytes>,"url":"/v1/update/helper.exe"}
 Verify: len(b) ≤ MaxManifest → decode → check sig over SigContext||P (else ErrBadSignature) → parse P →
         product == Product, version.Parse ok, sha256 = 64 lowercase hex, 0 < size ≤ MaxSize,
         url = "/v1/update/" + [A-Za-z0-9._-]+ (no "..") or "https://…"
 ```
-`rhsign keygen --out DIR` (refuses if `DIR\release.key` exists; writes `release.key` = base64 seed + "\n" with a DACL for the current user only on Windows / 0600 elsewhere, and `release.pub`; prints the public key); `rhsign sign --key FILE --exe FILE --version V [--url /v1/update/helper.exe] --out FILE`; `rhsign verify --pub B64 --manifest FILE [--exe FILE]` (also checks size and hash). Commands are `run(args []string, stdout, stderr io.Writer) int` for tests. `scripts/release-key.ps1 [-OutDir $HOME\RemoteHelp-release-key]` runs `go run ./cmd/rhsign keygen` and prints what to do: copy the folder to two offline USB sticks, delete it from the PC, set `REMOTEHELP_RELEASE_PUB` for every build and `REMOTEHELP_RELEASE_KEY` (path) only for release builds. `build.ps1`: if `REMOTEHELP_RELEASE_PUB` is set, the helper gets `-X main.releaseKey=…`; `-Release` requires `-Version`, both env variables and a non-0.0.0 version, signs with signtool first (if configured), then `rhsign sign` → `bin\release\manifest.json`, copies `bin\helper.exe` to `bin\release\helper.exe`, runs `rhsign verify` on the result.
+`nhsign keygen --out DIR` (refuses if `DIR\release.key` exists; writes `release.key` = base64 seed + "\n" with a DACL for the current user only on Windows / 0600 elsewhere, and `release.pub`; prints the public key); `nhsign sign --key FILE --exe FILE --version V [--url /v1/update/helper.exe] --out FILE`; `nhsign verify --pub B64 --manifest FILE [--exe FILE]` (also checks size and hash). Commands are `run(args []string, stdout, stderr io.Writer) int` for tests. `scripts/release-key.ps1 [-OutDir $HOME\NewHelp-release-key]` runs `go run ./cmd/nhsign keygen` and prints what to do: copy the folder to two offline USB sticks, delete it from the PC, set `NEWHELP_RELEASE_PUB` for every build and `NEWHELP_RELEASE_KEY` (path) only for release builds. `build.ps1`: if `NEWHELP_RELEASE_PUB` is set, the helper gets `-X main.releaseKey=…`; `-Release` requires `-Version`, both env variables and a non-0.0.0 version, signs with signtool first (if configured), then `nhsign sign` → `bin\release\manifest.json`, copies `bin\helper.exe` to `bin\release\helper.exe`, runs `nhsign verify` on the result.
 
-- [ ] **Step 1: Tests:** `TestSignVerify`; `TestVerifyBadSig` (one payload byte flipped; other key; signature over P without the context prefix; truncated sig → `ErrBadSignature`); `TestVerifyRules` (table: other product, `1.4`, uppercase hex, size 0 and 32 MiB+1, `http://` URL, `/v1/update/../x`, `/other/helper.exe`, manifest > 64 KiB → errors; unknown extra field → ok); `TestParseKeys`; rhsign `TestKeygenRefusesOverwrite`, `TestSignAndVerifyCommands` (temp exe; verify detects a changed exe), `TestKeyFileDACL` (Windows: only the current user's ACE).
-- [ ] **Step 2–4:** run `go test ./internal/update ./cmd/rhsign` → FAIL; implement; run → PASS; `.\scripts\build.ps1 -Release -Version 1.0.1` with a throwaway key from `release-key.ps1 -OutDir $env:TEMP\rk` produces a manifest that `rhsign verify` accepts (delete the throwaway key afterwards).
-- [ ] **Step 5: Commit** `feat(update): signed update manifest, rhsign, release key script`
+- [ ] **Step 1: Tests:** `TestSignVerify`; `TestVerifyBadSig` (one payload byte flipped; other key; signature over P without the context prefix; truncated sig → `ErrBadSignature`); `TestVerifyRules` (table: other product, `1.4`, uppercase hex, size 0 and 32 MiB+1, `http://` URL, `/v1/update/../x`, `/other/helper.exe`, manifest > 64 KiB → errors; unknown extra field → ok); `TestParseKeys`; nhsign `TestKeygenRefusesOverwrite`, `TestSignAndVerifyCommands` (temp exe; verify detects a changed exe), `TestKeyFileDACL` (Windows: only the current user's ACE).
+- [ ] **Step 2–4:** run `go test ./internal/update ./cmd/nhsign` → FAIL; implement; run → PASS; `.\scripts\build.ps1 -Release -Version 1.0.1` with a throwaway key from `release-key.ps1 -OutDir $env:TEMP\rk` produces a manifest that `nhsign verify` accepts (delete the throwaway key afterwards).
+- [ ] **Step 5: Commit** `feat(update): signed update manifest, nhsign, release key script`
 
 ### Task 3: Relay update folder and the download client
 
@@ -155,7 +155,7 @@ func (w *Watchdog) Run(ctx context.Context) error
 ```
 `Check` order: `Manifest` → `Verify` (fail → error, nothing else) → `Decide` with `Pending.Skip` → `Lock.TryLock` (busy → `Busy`) → `Download` to `helper.new.exe` → `Copy(helper.exe, helper.old.exe)` → save `Pending{From, To, Started}` → `StartWatchdog(helper.old.exe)` → `Exit()` → `Applied` (the lock stays held until the process ends; on any error before `StartWatchdog` the new file is removed and the lock released). `Watchdog.Run`: `WaitStopped(60 s)` → `Replace(helper.new.exe, helper.exe)` → `Start` → poll `Pending.Confirmed` every 5 s for `ConfirmWindow`; not confirmed and the watchdog's own `Manifest` probe fails → extend by 2 min up to `MaxBlameWait`, then restore without `Skip`; not confirmed with the relay reachable → `Stop(30 s)` → `Copy(helper.exe, helper.bad.exe)` → `Copy(helper.old.exe, helper.exe.tmp)` + `Replace(helper.exe.tmp, helper.exe)` → save `Pending{Skip: To}` → `Start` → log `act_update_failed`. Confirmed → done. `cmd/helper`: `var releaseKey string` (ldflag); the service passes an `Updater` only when it parses; role `update-watch` runs `Watchdog` with the activity log (closed before exit).
 
-i18n (en / de): `act_updated` "Updated RemoteHelp to %s" / "RemoteHelp auf %s aktualisiert"; `act_update_failed` "Update to %s failed; RemoteHelp %s was restored" / "Update auf %s fehlgeschlagen; RemoteHelp %s wurde wiederhergestellt".
+i18n (en / de): `act_updated` "Updated NewHelp to %s" / "NewHelp auf %s aktualisiert"; `act_update_failed` "Update to %s failed; NewHelp %s was restored" / "Update auf %s fehlgeschlagen; NewHelp %s wurde wiederhergestellt".
 
 - [ ] **Step 1: Tests (fakes, fake clock):** `TestLoopNoKey` (no request ever), `TestLoopSchedule` (first check at 2 min, next at +6 h; Busy → +10 min), `TestCheckNoDowngrade` (equal and older → `NoUpdate`, no download), `TestCheckBadSignature` (no download request, no file calls), `TestCheckBadHash` (`helper.new.exe` removed, no Copy, lock released), `TestApplyOrder` (calls in the order above; Pending saved before `StartWatchdog`; `Exit` last; lock never released), `TestCheckBusy`, `TestConfirmLogsOnce`, `TestFailedVersionSkipped` (skip 1.4.0: manifest 1.4.0 → `NoUpdate`, 1.4.1 → `Applied`), `TestWatchdogConfirmed` (Replace then Start; no rollback), `TestWatchdogRollback` (2 min without confirm, relay reachable → Stop, restore, `Skip`, Start, log line in German when Lang de), `TestWatchdogRelayDownNotBlamed` (probe fails → waits up to 30 min; confirmed at 10 min → kept; never confirmed → restored without `Skip`), `TestWatchdogServiceWontStop` (WaitStopped error → no Replace, Pending kept, error returned); service `TestOnRelayReadyCalled`.
 - [ ] **Step 2: E2E** (`internal/e2e/update_test.go`, real relay with `UpdatesDir`, real `Client`, fake Files/SCM): `TestE2EUpdateBadSignature` (manifest signed by another key → `ErrBadSignature`; the relay saw no request for `helper.exe`), `TestE2EUpdateApplied` (good manifest and exe → `helper.new.exe` content equals the served file; watchdog started with `helper.old.exe`).

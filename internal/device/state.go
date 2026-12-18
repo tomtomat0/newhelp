@@ -1,7 +1,7 @@
 // Package device is the stored state of a PC that has permanent access set
 // up: its identity and pairing (device.json), the lock that keeps two
 // sessions from running at once (session.lock) and the folder they live in,
-// %ProgramData%\RemoteHelp, which only SYSTEM and Administrators may write.
+// %ProgramData%\NewHelp, which only SYSTEM and Administrators may write.
 package device
 
 import (

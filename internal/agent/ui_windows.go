@@ -54,7 +54,7 @@ const resync = 2 * time.Second
 // taskbar for it (at logon).
 const trayRetry = 5 * time.Second
 
-const title = "RemoteHelp"
+const title = "NewHelp"
 
 // PartUI is what the client sees of permanent access (UI): a hidden window
 // that owns the tray icon and its menu, the connected banner at the top of

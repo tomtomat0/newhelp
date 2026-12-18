@@ -66,7 +66,7 @@ func TestBriefStrings(t *testing.T) {
 		"act_ran":            {"Ran: %s", "Ausgeführt: %s"},
 		"ended":              {"Session ended.", "Sitzung beendet."},
 		"wrong_code":         {"That code didn't work. New code:", "Der Code hat nicht funktioniert. Neuer Code:"},
-		"admin_needed":       {"RemoteHelp needs administrator rights. Please click Yes.", "RemoteHelp benötigt Administratorrechte. Bitte klicken Sie auf Ja."},
+		"admin_needed":       {"NewHelp needs administrator rights. Please click Yes.", "NewHelp benötigt Administratorrechte. Bitte klicken Sie auf Ja."},
 		"retry_wait": {"Several connection attempts failed. Press Enter for a new code.",
 			"Mehrere Verbindungsversuche sind fehlgeschlagen. Drücken Sie die Eingabetaste für einen neuen Code."},
 		"act_read_file":    {"Read file: %s", "Datei gelesen: %s"},
@@ -88,18 +88,18 @@ func TestBriefStrings(t *testing.T) {
 		"retry_click": {"Several connection attempts failed. Click \"New code\".",
 			"Mehrere Verbindungsversuche sind fehlgeschlagen. Klicken Sie auf „Neuer Code“."},
 		"btn_new_code": {"New code", "Neuer Code"},
-		"tray_tip":     {"RemoteHelp – connected: %s", "RemoteHelp – verbunden: %s"},
-		"relay_unreachable": {"RemoteHelp could not reach its server. Please check the internet connection and try again.",
-			"RemoteHelp konnte seinen Server nicht erreichen. Bitte prüfen Sie die Internetverbindung und versuchen Sie es erneut."},
-		"error_generic": {"Something went wrong. Please close RemoteHelp and start it again.",
-			"Es ist ein Fehler aufgetreten. Bitte schließen Sie RemoteHelp und starten Sie es erneut."},
+		"tray_tip":     {"NewHelp – connected: %s", "NewHelp – verbunden: %s"},
+		"relay_unreachable": {"NewHelp could not reach its server. Please check the internet connection and try again.",
+			"NewHelp konnte seinen Server nicht erreichen. Bitte prüfen Sie die Internetverbindung und versuchen Sie es erneut."},
+		"error_generic": {"Something went wrong. Please close NewHelp and start it again.",
+			"Es ist ein Fehler aufgetreten. Bitte schließen Sie NewHelp und starten Sie es erneut."},
 		"ending": {"Ending the session…", "Sitzung wird beendet…"},
-		"installed": {"RemoteHelp is installed. You find it in the Start menu.",
-			"RemoteHelp ist installiert. Sie finden es im Startmenü."},
-		"uninstalled": {"RemoteHelp was removed. The activity log stays in %s.",
-			"RemoteHelp wurde entfernt. Das Aktivitätsprotokoll bleibt in %s."},
-		"install_failed":    {"RemoteHelp could not be installed: %v", "RemoteHelp konnte nicht installiert werden: %v"},
-		"turn_off_shortcut": {"RemoteHelp – Turn off access", "RemoteHelp – Zugriff beenden"},
+		"installed": {"NewHelp is installed. You find it in the Start menu.",
+			"NewHelp ist installiert. Sie finden es im Startmenü."},
+		"uninstalled": {"NewHelp was removed. The activity log stays in %s.",
+			"NewHelp wurde entfernt. Das Aktivitätsprotokoll bleibt in %s."},
+		"install_failed":    {"NewHelp could not be installed: %v", "NewHelp konnte nicht installiert werden: %v"},
+		"turn_off_shortcut": {"NewHelp – Turn off access", "NewHelp – Zugriff beenden"},
 		"act_permanent_off": {"Permanent access turned off", "Dauerhafter Zugang ausgeschaltet"},
 	}
 	for k, w := range want {
@@ -116,8 +116,8 @@ func TestBriefStrings(t *testing.T) {
 // them.
 func TestSessionPartStrings(t *testing.T) {
 	want := map[string][2]string{
-		"tray_permanent":      {"RemoteHelp: %s can connect to this PC.", "RemoteHelp: %s kann sich mit diesem PC verbinden."},
-		"tray_connected_perm": {"RemoteHelp: %s is connected", "RemoteHelp: %s ist verbunden"},
+		"tray_permanent":      {"NewHelp: %s can connect to this PC.", "NewHelp: %s kann sich mit diesem PC verbinden."},
+		"tray_connected_perm": {"NewHelp: %s is connected", "NewHelp: %s ist verbunden"},
 		"menu_activity":       {"Show activity", "Aktivität anzeigen"},
 		"menu_turn_off":       {"Turn off permanent access", "Dauerhaften Zugang ausschalten"},
 		"menu_end":            {"End session", "Sitzung beenden"},
@@ -133,12 +133,12 @@ func TestSessionPartStrings(t *testing.T) {
 			"Dauerhaften Zugang für %s ausschalten? %s kann sich dann nicht mehr ohne Sie mit diesem PC verbinden."},
 		"turn_off_done": {"Permanent access is off.", "Der dauerhafte Zugang ist ausgeschaltet."},
 		"turn_off_none": {"Permanent access is not on.", "Der dauerhafte Zugang ist nicht eingeschaltet."},
-		"turn_off_failed": {"RemoteHelp is not responding. Try again in a minute.",
-			"RemoteHelp antwortet nicht. Versuchen Sie es in einer Minute noch einmal."},
-		"end_failed": {"The session could not be ended: RemoteHelp is not responding. Try again in a minute.",
-			"Die Sitzung konnte nicht beendet werden: RemoteHelp antwortet nicht. Versuchen Sie es in einer Minute noch einmal."},
-		"screen_failed": {"Screen view could not be switched: RemoteHelp is not responding. Try again in a minute.",
-			"Die Bildschirmansicht konnte nicht umgeschaltet werden: RemoteHelp antwortet nicht. Versuchen Sie es in einer Minute noch einmal."},
+		"turn_off_failed": {"NewHelp is not responding. Try again in a minute.",
+			"NewHelp antwortet nicht. Versuchen Sie es in einer Minute noch einmal."},
+		"end_failed": {"The session could not be ended: NewHelp is not responding. Try again in a minute.",
+			"Die Sitzung konnte nicht beendet werden: NewHelp antwortet nicht. Versuchen Sie es in einer Minute noch einmal."},
+		"screen_failed": {"Screen view could not be switched: NewHelp is not responding. Try again in a minute.",
+			"Die Bildschirmansicht konnte nicht umgeschaltet werden: NewHelp antwortet nicht. Versuchen Sie es in einer Minute noch einmal."},
 	}
 	for k, w := range want {
 		if got := T("en", k); got != w[0] {
@@ -180,10 +180,10 @@ func TestServiceFailedStrings(t *testing.T) {
 			t.Errorf("%s tray_service_failed is %d characters", lang, n)
 		}
 	}
-	if got := T("en", "tray_service_failed"); got != "RemoteHelp: permanent access may be on; the connection to the service failed." {
+	if got := T("en", "tray_service_failed"); got != "NewHelp: permanent access may be on; the connection to the service failed." {
 		t.Errorf("en tray_service_failed = %q", got)
 	}
-	if got := T("de", "tray_service_failed"); got != "RemoteHelp: Der dauerhafte Zugang ist vielleicht an; die Verbindung zum Dienst ist fehlgeschlagen." {
+	if got := T("de", "tray_service_failed"); got != "NewHelp: Der dauerhafte Zugang ist vielleicht an; die Verbindung zum Dienst ist fehlgeschlagen." {
 		t.Errorf("de tray_service_failed = %q", got)
 	}
 }

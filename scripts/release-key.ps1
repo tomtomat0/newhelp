@@ -1,9 +1,9 @@
-# Makes the release key that signs RemoteHelp updates. Run once, from the repo
+# Makes the release key that signs NewHelp updates. Run once, from the repo
 # root in Windows PowerShell 5.1:
-#   .\scripts\release-key.ps1 [-OutDir $HOME\RemoteHelp-release-key]
+#   .\scripts\release-key.ps1 [-OutDir $HOME\NewHelp-release-key]
 # It writes release.key (SECRET: only your Windows user can read it) and
 # release.pub (public) into OutDir, and refuses to overwrite an existing key.
-param([string]$OutDir = (Join-Path $HOME 'RemoteHelp-release-key'))
+param([string]$OutDir = (Join-Path $HOME 'NewHelp-release-key'))
 $ErrorActionPreference = 'Stop'
 
 if (-not (Get-Command go -ErrorAction SilentlyContinue)) {
@@ -16,8 +16,8 @@ if (-not (Test-Path 'go.mod')) {
     throw 'Run this script from the repo root (go.mod not found).'
 }
 
-& go run ./cmd/rhsign keygen --out $OutDir
-if ($LASTEXITCODE -ne 0) { throw "rhsign keygen failed (exit $LASTEXITCODE)" }
+& go run ./cmd/nhsign keygen --out $OutDir
+if ($LASTEXITCODE -ne 0) { throw "nhsign keygen failed (exit $LASTEXITCODE)" }
 
 $pub = (Get-Content -LiteralPath (Join-Path $OutDir 'release.pub') -Raw).Trim()
 Write-Host @"
@@ -28,8 +28,8 @@ Next steps:
     offline, and lose neither copy.
  2. Delete the folder from this PC.
  3. For EVERY build (so helpers trust your updates), set the public key:
-      `$env:REMOTEHELP_RELEASE_PUB = '$pub'
+      `$env:NEWHELP_RELEASE_PUB = '$pub'
  4. Only for release builds (.\scripts\build.ps1 -Release -Version 1.4.0), put the
     USB stick in and set the path of release.key:
-      `$env:REMOTEHELP_RELEASE_KEY = 'E:\release.key'
+      `$env:NEWHELP_RELEASE_KEY = 'E:\release.key'
 "@

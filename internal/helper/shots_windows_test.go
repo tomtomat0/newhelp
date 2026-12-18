@@ -20,12 +20,12 @@ import (
 // state (code, connected, question, permanent access question) and of every
 // page of the setup window (start, install confirm, progress, done, failed,
 // uninstall confirm), in light, dark and high contrast at 96 and 192 DPI,
-// into $RH_SHOTS_DIR/helper-<state>-<palette>-<dpi>.png. It is skipped when
-// RH_SHOTS_DIR is not set.
+// into $NH_SHOTS_DIR/helper-<state>-<palette>-<dpi>.png. It is skipped when
+// NH_SHOTS_DIR is not set.
 func TestShotsHelper(t *testing.T) {
-	dir := os.Getenv("RH_SHOTS_DIR")
+	dir := os.Getenv("NH_SHOTS_DIR")
 	if dir == "" {
-		t.Skip("RH_SHOTS_DIR not set")
+		t.Skip("NH_SHOTS_DIR not set")
 	}
 	if err := os.MkdirAll(dir, 0o755); err != nil {
 		t.Fatal(err)
@@ -175,7 +175,7 @@ func shotSetup(t *testing.T, path func(state string) string) {
 		after func()
 	}{
 		{"setup-start", func() { s.ShowStart(true, nil, nil) }, nil},
-		{"setup-install", func() { s.ShowInstallConfirm(`C:\Program Files\RemoteHelp`, nil, nil) }, nil},
+		{"setup-install", func() { s.ShowInstallConfirm(`C:\Program Files\NewHelp`, nil, nil) }, nil},
 		// No step runs: a running step spins, and a spinner is never the same
 		// picture twice.
 		{"setup-progress", func() { s.ShowProgress(tr("inst_running"), steps) },

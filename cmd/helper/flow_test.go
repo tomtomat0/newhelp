@@ -175,7 +175,7 @@ func unstartedFlow(sw *helper.SetupWindow, r *fakeRelaunch, installed bool) *sta
 		args:          []string{"--relay", "ws://x"},
 		relay:         "ws://x",
 		builtin:       "wss://builtin",
-		programDir:    `C:\Program Files\RemoteHelp`,
+		programDir:    `C:\Program Files\NewHelp`,
 		installedCopy: func() bool { return installed },
 	}
 }
@@ -308,7 +308,7 @@ func TestInstallWizardFailureRetry(t *testing.T) {
 	wz := installWizard(sw, "en", run, func(exe string, args []string) error {
 		got <- started{exe, args}
 		return errors.New("no shell") // the window just closes
-	}, `C:\Program Files\RemoteHelp\helper.exe`, []string{"--relay", "ws://x"})
+	}, `C:\Program Files\NewHelp\helper.exe`, []string{"--relay", "ws://x"})
 	wz.start()
 
 	waitPage(t, sw, helper.PageFailed)
@@ -324,10 +324,10 @@ func TestInstallWizardFailureRetry(t *testing.T) {
 		t.Error("not ok after the retry")
 	}
 
-	sw.PressButton(1) // Open RemoteHelp
+	sw.PressButton(1) // Open NewHelp
 	select {
 	case s := <-got:
-		if s.exe != `C:\Program Files\RemoteHelp\helper.exe` || !reflect.DeepEqual(s.args, []string{"--relay", "ws://x"}) {
+		if s.exe != `C:\Program Files\NewHelp\helper.exe` || !reflect.DeepEqual(s.args, []string{"--relay", "ws://x"}) {
 			t.Errorf("started %q %q", s.exe, s.args)
 		}
 	case <-time.After(10 * time.Second):
@@ -376,7 +376,7 @@ func TestUninstallWizard(t *testing.T) {
 			progress(s)
 		}
 		return nil
-	}, `C:\ProgramData\RemoteHelp`)
+	}, `C:\ProgramData\NewHelp`)
 	if len(wz.steps) != 4 {
 		t.Fatalf("%d steps, want 4", len(wz.steps))
 	}
@@ -471,7 +471,7 @@ func TestFinishAfterClose(t *testing.T) {
 				}
 			}
 			return removal
-		}, `C:\ProgramData\RemoteHelp`)
+		}, `C:\ProgramData\NewHelp`)
 		var finished atomic.Int32
 		code := make(chan int, 1)
 		wz.start()
@@ -520,7 +520,7 @@ func TestFinishAfterClose(t *testing.T) {
 	})
 }
 
-// TestInstallWizardOpenOnce: a double click on "Open RemoteHelp" starts the
+// TestInstallWizardOpenOnce: a double click on "Open NewHelp" starts the
 // program once.
 func TestInstallWizardOpenOnce(t *testing.T) {
 	sw := newSetup(t)

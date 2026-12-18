@@ -261,7 +261,7 @@ func TestConfirmLogsOnce(t *testing.T) {
 	r.setPending(update.Pending{From: "1.0.0", To: "1.1.0", Started: t0})
 	r.u.Confirm()
 	r.u.Confirm()
-	if logs := r.Logs(); !slices.Equal(logs, []string{"Updated RemoteHelp to 1.1.0"}) {
+	if logs := r.Logs(); !slices.Equal(logs, []string{"Updated NewHelp to 1.1.0"}) {
 		t.Fatalf("logs %q", logs)
 	}
 	if !r.pending().Confirmed {
@@ -292,7 +292,7 @@ func TestConfirmLogsOnce(t *testing.T) {
 	r4.u.Lang = "de"
 	r4.setPending(update.Pending{From: "1.0.0", To: "1.1.0", Started: t0})
 	r4.u.Confirm()
-	if logs := r4.Logs(); !slices.Equal(logs, []string{"RemoteHelp auf 1.1.0 aktualisiert"}) {
+	if logs := r4.Logs(); !slices.Equal(logs, []string{"NewHelp auf 1.1.0 aktualisiert"}) {
 		t.Fatalf("logs %q", logs)
 	}
 }
@@ -319,7 +319,7 @@ func TestRestoredServiceReports(t *testing.T) {
 	r.setPending(update.Pending{Skip: "1.1.0", Failed: "1.1.0", Restored: "1.0.0"})
 	r.u.Loop(context.Background(), func() {})
 	r.u.Confirm()
-	want := []string{"Update auf 1.1.0 fehlgeschlagen; RemoteHelp 1.0.0 wurde wiederhergestellt"}
+	want := []string{"Update auf 1.1.0 fehlgeschlagen; NewHelp 1.0.0 wurde wiederhergestellt"}
 	if logs := r.Logs(); !slices.Equal(logs, want) {
 		t.Fatalf("logs %q, want %q", logs, want)
 	}

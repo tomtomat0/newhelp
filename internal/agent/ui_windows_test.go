@@ -196,7 +196,7 @@ func TestPartBannerShownWhileConnected(t *testing.T) {
 
 	u.SetStatus(link.Status{Supporter: "Tom\x1b[2J"})
 	waitOn(t, u.tray, "the idle tooltip", func() bool {
-		return u.tray.TrayTip() == "RemoteHelp: Tom[2J can connect to this PC."
+		return u.tray.TrayTip() == "NewHelp: Tom[2J can connect to this PC."
 	})
 	on(t, u.tray, func() {
 		if got := strings.Join(menuTexts(u.tray.TrayMenu()), "|"); got != "Show activity|Turn off permanent access" {
@@ -228,7 +228,7 @@ func TestPartBannerShownWhileConnected(t *testing.T) {
 			t.Error("End session not on the banner")
 		}
 	})
-	waitOn(t, u.tray, "the connected tooltip", func() bool { return u.tray.TrayTip() == "RemoteHelp: Tom is connected" })
+	waitOn(t, u.tray, "the connected tooltip", func() bool { return u.tray.TrayTip() == "NewHelp: Tom is connected" })
 	on(t, u.tray, func() {
 		want := "Show activity|Allow screen view [x]|Turn off permanent access|End session"
 		if got := strings.Join(menuTexts(u.tray.TrayMenu()), "|"); got != want {
@@ -615,7 +615,7 @@ func TestPartTurnOffFromMenu(t *testing.T) {
 	}{
 		{nil, "Permanent access is off."},
 		{&link.RemoteError{Message: "permanent access could not be turned off"}, "Permanent access could not be turned off. Try again in a minute."},
-		{errors.New("link: connection closed"), "RemoteHelp is not responding. Try again in a minute."},
+		{errors.New("link: connection closed"), "NewHelp is not responding. Try again in a minute."},
 	} {
 		u.TurnedOff(tc.err)
 		select {
@@ -635,10 +635,10 @@ func TestPartGerman(t *testing.T) {
 	u := tp.u
 	u.SetStatus(link.Status{Supporter: "Tom"})
 	waitOn(t, u.tray, "the German idle tooltip", func() bool {
-		return u.tray.TrayTip() == "RemoteHelp: Tom kann sich mit diesem PC verbinden."
+		return u.tray.TrayTip() == "NewHelp: Tom kann sich mit diesem PC verbinden."
 	})
 	u.SetStatus(link.Status{Supporter: "Tom", Connected: true, Mode: proto.ModeSupervised})
-	waitOn(t, u.tray, "the German tooltip", func() bool { return u.tray.TrayTip() == "RemoteHelp: Tom ist verbunden" })
+	waitOn(t, u.tray, "the German tooltip", func() bool { return u.tray.TrayTip() == "NewHelp: Tom ist verbunden" })
 	waitOn(t, u.ban.w, "the German banner", func() bool {
 		return u.ban.shown && u.ban.pill.Text() == "Tom ist verbunden" && u.ban.mode.Text() == "Änderungen nur mit Freigabe"
 	})
@@ -700,8 +700,8 @@ func TestPartActivityAndOff(t *testing.T) {
 func TestPartRequestFailed(t *testing.T) {
 	tp := newTestPartUI(t, "en")
 	for _, tc := range []struct{ typ, want string }{
-		{link.TEndSession, "The session could not be ended: RemoteHelp is not responding. Try again in a minute."},
-		{link.TScreenToggle, "Screen view could not be switched: RemoteHelp is not responding. Try again in a minute."},
+		{link.TEndSession, "The session could not be ended: NewHelp is not responding. Try again in a minute."},
+		{link.TScreenToggle, "Screen view could not be switched: NewHelp is not responding. Try again in a minute."},
 	} {
 		tp.u.RequestFailed(tc.typ, errors.New("context deadline exceeded"))
 		select {

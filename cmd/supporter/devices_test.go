@@ -67,7 +67,7 @@ func TestDevicesListCmd(t *testing.T) {
 
 func TestDevicesRemoveConfirm(t *testing.T) {
 	infos := []supporter.DeviceInfo{{ID: "id1", Name: "Müller office", Registered: true}}
-	prompt := `Remove permanent access to "Müller office"? The PC keeps RemoteHelp installed but you can no longer connect. [y/N] `
+	prompt := `Remove permanent access to "Müller office"? The PC keeps NewHelp installed but you can no longer connect. [y/N] `
 
 	for _, answer := range []string{"n\n", "\n", "no\n", ""} {
 		f := &fakeDevices{infos: infos}

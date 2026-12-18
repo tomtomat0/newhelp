@@ -1,4 +1,4 @@
-# RemoteHelp Milestone 1 — Core Session Implementation Plan
+# NewHelp Milestone 1 — Core Session Implementation Plan
 
 > **For agentic workers:** REQUIRED SUB-SKILL: Use superpowers:subagent-driven-development (recommended) or superpowers:executing-plans to implement this plan task-by-task. Steps use checkbox (`- [ ]`) syntax for tracking.
 
@@ -28,7 +28,7 @@
 - Helpee-facing text in **German and English**, chosen from the Windows UI language (primary language German → German, else English). Supporter/agent-facing text: English.
 - Never parse localized command output in product code; PowerShell output is transported as UTF-8.
 - Relay accounts are **invite-only**: created by the owner with `relay adduser`; tokens stored only as SHA-256 hashes.
-- Builds are unsigned in M1; `scripts/build.ps1` contains a signing step that runs only when `REMOTEHELP_SIGN_CERT` is set.
+- Builds are unsigned in M1; `scripts/build.ps1` contains a signing step that runs only when `NEWHELP_SIGN_CERT` is set.
 
 ## Review Focus
 
@@ -43,7 +43,7 @@
 ## File Structure
 
 ```
-go.mod                                  module remotehelp
+go.mod                                  module newhelp
 cmd/relay/main.go                       relay serve | relay adduser
 cmd/helper/main.go                      helper.exe entry (windows)
 cmd/supporter/main.go                   supporter init | mcp | shell
@@ -61,7 +61,7 @@ internal/helper/console_windows.go      console UI + self-elevation
 internal/i18n/i18n.go, lang_windows.go, lang_other.go
 internal/supporter/client.go            Connect / Session.Run / End
 internal/supporter/manager.go           named sessions s1, s2…
-internal/supporter/config.go            %APPDATA%\RemoteHelp\supporter.json
+internal/supporter/config.go            %APPDATA%\NewHelp\supporter.json
 internal/supporter/approve_windows.go   MessageBox approver
 internal/supporter/approve_other.go     terminal approver
 internal/supporter/mcpserver/server.go  MCP tools
@@ -84,7 +84,7 @@ README.md                               setup for owner, supporter, helpee
   - `func Pipe() (MsgConn, MsgConn)` — in-memory connected pair for tests; `Close` on one side makes the other's `ReadMessage` return `io.EOF`.
 
 - [ ] **Step 1: Install Go** — `winget install --id GoLang.Go -e` (ask the user first: it downloads ~70 MB). Verify: `go version` prints `go1.25` or newer.
-- [ ] **Step 2: Init** — `git init`, `go mod init remotehelp`, `.gitignore` with `/bin/`, `*.exe`, `accounts.json`.
+- [ ] **Step 2: Init** — `git init`, `go mod init newhelp`, `.gitignore` with `/bin/`, `*.exe`, `accounts.json`.
 - [ ] **Step 3: Write failing tests** `TestPipeRoundTrip` (write `[]byte("hi")` on a, read `"hi"` on b, and back) and `TestPipeCloseGivesEOF` (close a → `b.ReadMessage` returns `io.EOF`).
 - [ ] **Step 4: Run** `go test ./internal/transport/` → FAIL (undefined).
 - [ ] **Step 5: Implement** `ws.go` (`go get github.com/coder/websocket`).
@@ -113,7 +113,7 @@ README.md                               setup for owner, supporter, helpee
   - `func (*Channel) Send(ctx context.Context, plaintext []byte) error`; `Recv(ctx) ([]byte, error)`; `Close() error`
   - `const MaxPlaintext = 4 << 20`; `Send` of larger input returns `ErrTooLarge`
 
-Handshake: `pake.InitCurve([]byte(secret), role, "siec")` (helper role 0), exchange `Bytes()`, `Update`, `SessionKey()`; then each side sends `HMAC-SHA256(key, "rh-confirm-"+roleName)` and verifies the peer's — mismatch → `ErrWrongCode`. Derive two keys with HKDF-SHA256 (info `"rh helper->supporter"` / `"rh supporter->helper"`); frames are ChaCha20-Poly1305 with a 96-bit big-endian counter nonce per direction; a counter or auth failure closes the channel.
+Handshake: `pake.InitCurve([]byte(secret), role, "siec")` (helper role 0), exchange `Bytes()`, `Update`, `SessionKey()`; then each side sends `HMAC-SHA256(key, "nh-confirm-"+roleName)` and verifies the peer's — mismatch → `ErrWrongCode`. Derive two keys with HKDF-SHA256 (info `"nh helper->supporter"` / `"nh supporter->helper"`); frames are ChaCha20-Poly1305 with a 96-bit big-endian counter nonce per direction; a counter or auth failure closes the channel.
 
 - [ ] **Step 1: Failing tests (proto):** `TestEncodeDecodeRun` (round-trip `Run{Script:"Get-Date",TimeoutSec:30}`), `TestParseCode` table: `"4829 1355"`→(`"4829"`,`"1355"`); `"4829-1355"` ok; `"48291355"` ok; `"4829 135"` error; `"abcd 1355"` error. `TestScriptHash("Get-Date")` equals the SHA-256 hex computed in the test.
 - [ ] **Step 2: Failing tests (secure):** `TestHandshakeSameSecret` (over `Pipe`, both sides succeed, `Send("Gerät")`→`Recv` gives `"Gerät"` both directions); `TestHandshakeWrongSecret` (both return `ErrWrongCode`); `TestChannelRejectsOversize` (`Send` of `MaxPlaintext+1` bytes → `ErrTooLarge`); `TestTamperedFrameFails` (flip a byte in transit via a wrapping MsgConn → `Recv` error).
@@ -211,7 +211,7 @@ Allowlist: cmdlets with verb `Get`, `Test`, `Select`, `Where`, `ForEach`, `Sort`
   - `helper.exe` flags: `--relay URL` (default baked in at build via `-ldflags "-X main.defaultRelay=…"`), `--lang de|en` (override).
 
 Console UI strings (keys → en / de):
-`code_title` "Your code:" / "Ihr Code:" · `code_hint` "Read this code to your supporter." / "Lesen Sie diesen Code Ihrem Helfer vor." · `allow_q` "%s wants to connect to this PC (%s). Allow? [Y/N]" / "%s möchte sich mit diesem PC verbinden (%s). Erlauben? [J/N]" · `mode_supervised` "changes need approval" / "Änderungen nur mit Freigabe" · `mode_auto` "automatic" / "automatisch" · `connected` "Connected: %s. Close this window to end the session." / "Verbunden: %s. Schließen Sie dieses Fenster, um die Sitzung zu beenden." · `act_readonly` "Checked: %s" / "Geprüft: %s" · `act_change` "Changed: %s" / "Geändert: %s" · `ended` "Session ended." / "Sitzung beendet." · `wrong_code` "That code didn't work. New code:" / "Der Code hat nicht funktioniert. Neuer Code:" · `admin_needed` "RemoteHelp needs administrator rights. Please click Yes." / "RemoteHelp benötigt Administratorrechte. Bitte klicken Sie auf Ja." · `smartscreen_hint` (shown in README/download text, not console).
+`code_title` "Your code:" / "Ihr Code:" · `code_hint` "Read this code to your supporter." / "Lesen Sie diesen Code Ihrem Helfer vor." · `allow_q` "%s wants to connect to this PC (%s). Allow? [Y/N]" / "%s möchte sich mit diesem PC verbinden (%s). Erlauben? [J/N]" · `mode_supervised` "changes need approval" / "Änderungen nur mit Freigabe" · `mode_auto` "automatic" / "automatisch" · `connected` "Connected: %s. Close this window to end the session." / "Verbunden: %s. Schließen Sie dieses Fenster, um die Sitzung zu beenden." · `act_readonly` "Checked: %s" / "Geprüft: %s" · `act_change` "Changed: %s" / "Geändert: %s" · `ended` "Session ended." / "Sitzung beendet." · `wrong_code` "That code didn't work. New code:" / "Der Code hat nicht funktioniert. Neuer Code:" · `admin_needed` "NewHelp needs administrator rights. Please click Yes." / "NewHelp benötigt Administratorrechte. Bitte klicken Sie auf Ja." · `smartscreen_hint` (shown in README/download text, not console).
 
 Activity `detail` shown to the helpee is the first line of the script truncated to 60 characters.
 
@@ -239,7 +239,7 @@ Elevation: if not elevated (`windows.GetCurrentProcessToken().IsElevated()`), re
   - `func (s *Session) Hello() proto.Hello`; `func (s *Session) Run(ctx context.Context, script string, timeout time.Duration) (proto.Result, error)` — sends `run`; on `approval_required` calls `Approver.Approve` (once) then resends with `ApprovedSHA256`; declined → `ErrApprovalDeclined`; channel closed/`end` → `ErrSessionEnded` (must return within 5 s of the peer vanishing); `func (s *Session) End(ctx) error`
   - `type Manager struct{…}`; `func NewManager(c *Client) *Manager`; `Connect(ctx, code) (id string, h proto.Hello, err error)` ids `s1`, `s2`…; `Get(id) (*Session, error)`; `List() []SessionInfo{ID, Computer, User, Mode string; Started time.Time}`; `End(ctx, id) error`
   - Audit log: every `run` (session id, computer, mode, exact script, approval asked/given/declined, exit code, timed_out) is appended as one JSON line to `audit.log` next to the config file. `Client` gets `Audit io.Writer` (nil → no log, tests use a buffer).
-  - `type Config struct { RelayURL, Token string }`; `func ConfigPath() string` (`%APPDATA%\RemoteHelp\supporter.json`, `~/.config/remotehelp/supporter.json` elsewhere); `LoadConfig()`, `SaveConfig(Config)` (file mode 0600)
+  - `type Config struct { RelayURL, Token string }`; `func ConfigPath() string` (`%APPDATA%\NewHelp\supporter.json`, `~/.config/newhelp/supporter.json` elsewhere); `LoadConfig()`, `SaveConfig(Config)` (file mode 0600)
 
 - [ ] **Step 1: Failing tests** (httptest relay + in-process `helper.Serve` with fakes, fake Approver): `TestConnectHello` (Hello fields arrive); `TestConnectDenied` → `ErrDenied`; `TestRunApprovalFlow` (change script → Approver.Approve called with that exact script → result returned); `TestRunApprovalDeclined` → `ErrApprovalDeclined`, executor never called; `TestAutoModeSkipsApprover` (ChooseMode returns auto → Approve never called); `TestManagerIDs` (two connects → `s1`, `s2`; `List` has both; `End("s1")` removes it); `TestConfigRoundTrip` (temp dir); `TestAuditLogsApproval` (approved change → one JSON line with the exact script and `"approval":"given"`).
 - [ ] **Step 2: Run** `go test ./internal/supporter/` → FAIL.
@@ -262,7 +262,7 @@ Elevation: if not elevated (`windows.GetCurrentProcessToken().IsElevated()`), re
     - `run_powershell` `{session: string, script: string, timeout_sec?: int}` — "Run a Windows PowerShell 5.1 script as administrator on the helpee's PC. In Supervised mode, scripts that may change the PC wait for the human supporter's approval. Output is UTF-8; each stream is capped at 1 MiB." → `{stdout, stderr, exit_code, truncated, timed_out, duration_ms}`; declined → tool error "The supporter declined this change."; ended → tool error "Session ended."
     - `end_session` `{session: string}`
   - `supporter init --relay URL --token TOKEN` (writes config); `supporter mcp` (stdio MCP server); `supporter shell CODE` (connects, then REPL: each line/blank-line-terminated block is run, result printed; `exit` ends).
-  - README snippet: `claude mcp add remotehelp -- supporter mcp`.
+  - README snippet: `claude mcp add newhelp -- supporter mcp`.
 
 - [ ] **Step 1: Failing tests:** using the go-sdk in-memory transport: `TestToolsListed` (exactly `connect`, `list_sessions`, `run_powershell`, `end_session`); `TestRunPowershellTool` (Manager wired to httptest relay + fake helper → structured result matches); `TestDeclinedIsToolError` (`isError: true`, text "The supporter declined this change."); `TestUnknownSession` (tool error "Unknown session s9.").
 - [ ] **Step 2: Run** `go test ./internal/supporter/mcpserver/` → FAIL.
@@ -281,7 +281,7 @@ Elevation: if not elevated (`windows.GetCurrentProcessToken().IsElevated()`), re
 
 - [ ] **Step 1: Failing tests:** `TestE2EHappyPath` (code via `onCode` → `Manager.Connect` → `run_powershell` read-only → result); `TestE2EWrongCode` (wrong secret → `Connect` error mentions "wrong code"; helper shows a new code; second attempt with new code succeeds); `TestE2EHelperGoneMidCommand` (fake executor blocks; cancel helper context → `Run` returns `ErrSessionEnded` within 5 s); `TestE2ETimeoutThenNextCommand` (Windows-only, real executor: `Start-Sleep 30` with 1 s timeout → `timed_out`; next `Write-Output ok` → `ok`); `TestE2ERelayCannotRead` (wrap relay's forwarding with a tap; assert the tapped bytes never contain the script text or `"Gerät"`).
 - [ ] **Step 2: Run** `go test ./...` → FAIL, then implement only glue fixes needed → PASS.
-- [ ] **Step 3: `scripts/build.ps1`** builds `bin/relay.exe`, `bin/relay-linux-amd64`, `bin/helper.exe` (with `-ldflags "-s -w -X main.defaultRelay=$env:REMOTEHELP_RELAY"`), `bin/supporter.exe`; if `$env:REMOTEHELP_SIGN_CERT` is set, runs `signtool sign /fd SHA256 /f $env:REMOTEHELP_SIGN_CERT /p $env:REMOTEHELP_SIGN_PASS /tr http://timestamp.digicert.com /td SHA256` on `helper.exe` and `supporter.exe`. Verify: `helper.exe` ≤ 12 MB.
+- [ ] **Step 3: `scripts/build.ps1`** builds `bin/relay.exe`, `bin/relay-linux-amd64`, `bin/helper.exe` (with `-ldflags "-s -w -X main.defaultRelay=$env:NEWHELP_RELAY"`), `bin/supporter.exe`; if `$env:NEWHELP_SIGN_CERT` is set, runs `signtool sign /fd SHA256 /f $env:NEWHELP_SIGN_CERT /p $env:NEWHELP_SIGN_PASS /tr http://timestamp.digicert.com /td SHA256` on `helper.exe` and `supporter.exe`. Verify: `helper.exe` ≤ 12 MB.
 - [ ] **Step 4: README** — owner (run relay, `adduser`), supporter (`init`, `claude mcp add`), helpee instructions in German and English including the SmartScreen "Weitere Informationen → Trotzdem ausführen" / "More info → Run anyway" step.
 - [ ] **Step 5: Manual smoke test on two PCs** (record results in the PR description): relay on the supporter PC (`relay serve --listen :8080`), helper on a second PC with `--relay ws://<ip>:8080`; Claude Code connects via MCP, runs `Get-PnpDevice -Class AudioEndpoint` (no approval), then `Restart-Service Audiosrv` (approval dialog appears; approve; succeeds); Allow prompt and console text appear in German on a German Windows.
 - [ ] **Step 6: Commit** `test: end-to-end coverage, build script, README`.

@@ -46,7 +46,7 @@ func TestSDDLOwner(t *testing.T) {
 // may set that owner (elevated, or SYSTEM) can do it; a standard test run is
 // refused with ERROR_INVALID_OWNER and skips.
 func TestOwnerSetOnCreate(t *testing.T) {
-	dir := filepath.Join(t.TempDir(), "RemoteHelp")
+	dir := filepath.Join(t.TempDir(), "NewHelp")
 	h, err := OpenTrustedDir(dir, DataDirSDDL, true, TrustedSID)
 	if errors.Is(err, windows.ERROR_INVALID_OWNER) {
 		t.Skip("this token may not make Administrators the owner (not elevated)")

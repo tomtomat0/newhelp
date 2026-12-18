@@ -14,7 +14,7 @@ func runOK(t *testing.T, args ...string) string {
 	t.Helper()
 	var out, errb bytes.Buffer
 	if code := run(args, &out, &errb); code != 0 {
-		t.Fatalf("rhsign %v = %d: %s", args, code, errb.String())
+		t.Fatalf("nhsign %v = %d: %s", args, code, errb.String())
 	}
 	return out.String()
 }
@@ -23,7 +23,7 @@ func runFail(t *testing.T, args ...string) string {
 	t.Helper()
 	var out, errb bytes.Buffer
 	if code := run(args, &out, &errb); code == 0 {
-		t.Fatalf("rhsign %v succeeded, want failure: %s", args, out.String())
+		t.Fatalf("nhsign %v succeeded, want failure: %s", args, out.String())
 	}
 	return errb.String()
 }

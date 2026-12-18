@@ -24,7 +24,7 @@ func icons(connected bool) []*image.RGBA {
 
 func main() {
 	version := flag.String("version", "", "program version X.Y.Z")
-	desc := flag.String("desc", "RemoteHelp", "file description")
+	desc := flag.String("desc", "NewHelp", "file description")
 	orig := flag.String("orig", "", "original file name")
 	connected := flag.Bool("connected", false, "also add the connected icon as group 2")
 	out := flag.String("out", "", "output .syso file")
@@ -40,7 +40,7 @@ func main() {
 	obj, err := winres.Syso(groups, winres.VersionInfo{
 		Version:          *version,
 		FileDescription:  *desc,
-		ProductName:      "RemoteHelp",
+		ProductName:      "NewHelp",
 		OriginalFilename: *orig,
 	})
 	if err != nil {

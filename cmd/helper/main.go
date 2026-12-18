@@ -27,10 +27,10 @@
 // Apps & features entry; uninstall removes it and permanent access (the
 // activity log stays). Both ask for administrator rights. uninstall ends
 // with the hidden step `finish-uninstall --dir D --wait PID`, run from a
-// copy in the protected data folder (%ProgramData%\RemoteHelp), which
+// copy in the protected data folder (%ProgramData%\NewHelp), which
 // removes the program folder once the uninstaller has exited.
 //
-// service is the RemoteHelp service when permanent access is on, started
+// service is the NewHelp service when permanent access is on, started
 // by Windows as LocalSystem (`"…\helper.exe" service`); it starts the
 // session part (`helper.exe agent`) in each user's session, which shows the
 // tray icon while permanent access is on, the banner while someone is
@@ -87,7 +87,7 @@ const closeWait = 5 * time.Second
 // activity log to write its last lines.
 const logCloseWait = 2 * time.Second
 
-const title = "RemoteHelp"
+const title = "NewHelp"
 
 const noRelay = `This helper.exe has no relay address built in. Start it with --relay URL.
 Diese helper.exe enthält keine Relay-Adresse. Starten Sie sie mit --relay URL.`
@@ -148,7 +148,7 @@ func run() int {
 }
 
 // activityLog is the helpee's own record of what was done, in
-// <system drive>\ProgramData\RemoteHelp\activity.log. It is kept only with
+// <system drive>\ProgramData\NewHelp\activity.log. It is kept only with
 // administrator rights: the folder and its files must be owned by
 // Administrators, so a user cannot redirect the elevated helper's writes
 // (--no-admin runs keep none, and get nil). The caller must Close it

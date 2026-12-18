@@ -10,8 +10,8 @@ package install
 
 import "time"
 
-// ServiceName is the name of the RemoteHelp service.
-const ServiceName = "RemoteHelp"
+// ServiceName is the name of the NewHelp service.
+const ServiceName = "NewHelp"
 
 // ServiceState is whether the service exists and runs.
 type ServiceState int
@@ -35,7 +35,7 @@ func (s ServiceState) String() string {
 }
 
 // UninstallEntry is the Apps & features entry
-// (HKLM\SOFTWARE\Microsoft\Windows\CurrentVersion\Uninstall\RemoteHelp).
+// (HKLM\SOFTWARE\Microsoft\Windows\CurrentVersion\Uninstall\NewHelp).
 // SetUninstallEntry also writes NoModify=1 and NoRepair=1.
 type UninstallEntry struct {
 	DisplayName     string
@@ -50,7 +50,7 @@ type UninstallEntry struct {
 // System is what install needs from Windows. Windows() is the real one; the
 // tests use installtest.System.
 type System interface {
-	// ProgramDir is FOLDERID_ProgramFiles\RemoteHelp.
+	// ProgramDir is FOLDERID_ProgramFiles\NewHelp.
 	ProgramDir() string
 	// StartMenuDir is FOLDERID_CommonPrograms, the Start menu of all users.
 	StartMenuDir() string

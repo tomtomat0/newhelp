@@ -2174,7 +2174,7 @@ func TestSessionLockFailsNotBusy(t *testing.T) {
 		err  error
 		want string
 	}{
-		{fmt.Errorf("device: C:\\ProgramData\\RemoteHelp: %w", device.ErrUnsafe), proto.ErrDataFolderUnsafe},
+		{fmt.Errorf("device: C:\\ProgramData\\NewHelp: %w", device.ErrUnsafe), proto.ErrDataFolderUnsafe},
 		{fmt.Errorf("service: session lock: %w", device.ErrUnsafe), proto.ErrDataFolderUnsafe},
 		{errors.New("access is denied"), proto.ErrSessionLock},
 	} {

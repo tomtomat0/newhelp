@@ -35,12 +35,12 @@ type System struct {
 	fail      map[string]error
 }
 
-// New returns a fake with ProgramDir `C:\Program Files\RemoteHelp`, Start
+// New returns a fake with ProgramDir `C:\Program Files\NewHelp`, Start
 // menu `C:\ProgramData\Microsoft\Windows\Start Menu\Programs` and no
 // service.
 func New() *System {
 	return &System{
-		Dir:       `C:\Program Files\RemoteHelp`,
+		Dir:       `C:\Program Files\NewHelp`,
 		StartMenu: `C:\ProgramData\Microsoft\Windows\Start Menu\Programs`,
 		Size:      8 << 20,
 		shortcuts: map[string]Shortcut{},

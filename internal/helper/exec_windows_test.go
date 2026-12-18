@@ -187,12 +187,12 @@ var padding = "# " + strings.Repeat("a", 12000) + "\n"
 func TestExecutorLongScript(t *testing.T) {
 	t.Parallel()
 	// While it runs, the script looks for a temporary copy of itself.
-	script := padding + "$n = @(Get-ChildItem $env:TEMP -Filter 'remotehelp-*.ps1').Count\n" +
+	script := padding + "$n = @(Get-ChildItem $env:TEMP -Filter 'newhelp-*.ps1').Count\n" +
 		"Write-Output \"ok temp=$n path=$PSCommandPath\""
 	if len(script) < 12000 {
 		t.Fatal("script too short")
 	}
-	before, err := filepath.Glob(filepath.Join(os.TempDir(), "remotehelp-*.ps1"))
+	before, err := filepath.Glob(filepath.Join(os.TempDir(), "newhelp-*.ps1"))
 	if err != nil {
 		t.Fatal(err)
 	}

@@ -73,13 +73,13 @@ func TestCreateShortcutReal(t *testing.T) {
 	}
 	writeFile(t, target, "MZ")
 	// The German turn-off name: an en dash and an umlaut in the description.
-	lnk := filepath.Join(dir, "RemoteHelp – Zugriff beenden.lnk")
+	lnk := filepath.Join(dir, "NewHelp – Zugriff beenden.lnk")
 	sys := Windows()
-	if err := sys.CreateShortcut(lnk, target, TurnOffArgs, "RemoteHelp – Zugriff beenden (für 'Anna')"); err != nil {
+	if err := sys.CreateShortcut(lnk, target, TurnOffArgs, "NewHelp – Zugriff beenden (für 'Anna')"); err != nil {
 		t.Fatal(err)
 	}
 	got := readShortcut(t, lnk)
-	want := []string{target, TurnOffArgs, "RemoteHelp – Zugriff beenden (für 'Anna')", filepath.Dir(target)}
+	want := []string{target, TurnOffArgs, "NewHelp – Zugriff beenden (für 'Anna')", filepath.Dir(target)}
 	if len(got) != len(want) {
 		t.Fatalf("shortcut reads %q, want %q", got, want)
 	}
@@ -90,10 +90,10 @@ func TestCreateShortcutReal(t *testing.T) {
 	}
 
 	// Made again with no arguments, it replaces the old one.
-	if err := sys.CreateShortcut(lnk, target, "", "RemoteHelp"); err != nil {
+	if err := sys.CreateShortcut(lnk, target, "", "NewHelp"); err != nil {
 		t.Fatal(err)
 	}
-	if got := readShortcut(t, lnk); len(got) != 4 || got[1] != "" || got[2] != "RemoteHelp" {
+	if got := readShortcut(t, lnk); len(got) != 4 || got[1] != "" || got[2] != "NewHelp" {
 		t.Errorf("replaced shortcut reads %q", got)
 	}
 	if err := sys.RemoveFile(lnk); err != nil {
@@ -129,7 +129,7 @@ func TestCopyFileReal(t *testing.T) {
 	dir := t.TempDir()
 	src := filepath.Join(dir, "src.exe")
 	writeFile(t, src, "new program")
-	dst := filepath.Join(dir, "Program Files", "RemoteHelp", "helper.exe")
+	dst := filepath.Join(dir, "Program Files", "NewHelp", "helper.exe")
 	sys := Windows()
 	if err := sys.CopyFile(src, dst); err != nil {
 		t.Fatal(err)
@@ -199,7 +199,7 @@ func TestWaitProcessReal(t *testing.T) {
 }
 
 func TestRemoveAllReal(t *testing.T) {
-	dir := filepath.Join(t.TempDir(), "RemoteHelp")
+	dir := filepath.Join(t.TempDir(), "NewHelp")
 	if err := os.MkdirAll(filepath.Join(dir, "sub"), 0o755); err != nil {
 		t.Fatal(err)
 	}
@@ -229,7 +229,7 @@ func TestServiceQueryNoAdmin(t *testing.T) {
 func TestFoldersReal(t *testing.T) {
 	sys := Windows()
 	pd := sys.ProgramDir()
-	if !filepath.IsAbs(pd) || filepath.Base(pd) != "RemoteHelp" {
+	if !filepath.IsAbs(pd) || filepath.Base(pd) != "NewHelp" {
 		t.Errorf("ProgramDir = %q", pd)
 	}
 	if pf := os.Getenv("ProgramFiles"); pf != "" && !strings.EqualFold(filepath.Dir(pd), pf) {
@@ -259,7 +259,7 @@ func testDataCopy(t *testing.T) DataCopy {
 	t.Helper()
 	user := currentUserSID(t)
 	return DataCopy{
-		Dir:     filepath.Join(t.TempDir(), "RemoteHelp"),
+		Dir:     filepath.Join(t.TempDir(), "NewHelp"),
 		SDDL:    device.FileDACL + "(A;;FA;;;" + user + ")",
 		DirSDDL: device.DataDirDACL + "(A;OICI;FA;;;" + user + ")",
 		Trusted: func(sid string) bool { return sid == user || device.TrustedSID(sid) },

@@ -1,4 +1,4 @@
-# RemoteHelp
+# NewHelp
 
 [![Release](https://img.shields.io/badge/release-v0.9.0-2563eb?style=flat-square)](https://github.com/tomtomat0/newhelp/releases/latest)
 [![Go 1.27](https://img.shields.io/badge/Go-1.27-00ADD8?style=flat-square&logo=go&logoColor=white)](go.mod)
@@ -57,16 +57,16 @@ relay for a Linux server.
 ### Building
 
 ```powershell
-$env:REMOTEHELP_RELAY = "wss://relay.example.com"   # baked into helper.exe
+$env:NEWHELP_RELAY = "wss://relay.example.com"   # baked into helper.exe
 .\scripts\build.ps1
 ```
 
 Output: `bin\relay.exe`, `bin\relay-linux-amd64`, `bin\helper.exe`,
-`bin\RemoteHelp.exe` (a copy of `helper.exe`: the file the client receives),
-`bin\supporter.exe`. Without `REMOTEHELP_RELAY` the script warns and the
+`bin\NewHelp.exe` (a copy of `helper.exe`: the file the client receives),
+`bin\supporter.exe`. Without `NEWHELP_RELAY` the script warns and the
 program must be started with `--relay URL`: that is how you run a test
-build, but clients should get a build with the relay built in. If `REMOTEHELP_SIGN_CERT`
-(and `REMOTEHELP_SIGN_PASS`) are set, `helper.exe` and `supporter.exe` are
+build, but clients should get a build with the relay built in. If `NEWHELP_SIGN_CERT`
+(and `NEWHELP_SIGN_PASS`) are set, `helper.exe` and `supporter.exe` are
 signed with `signtool`. Only a certificate from a trusted code-signing
 authority reduces SmartScreen warnings (planned for milestone 4); a
 self-signed certificate does not avoid them.
@@ -79,12 +79,20 @@ commit, tag it `vX.Y.Z` and attach the files:
 
 ```powershell
 .\scripts\build.ps1 -Version X.Y.Z
-gh release create vX.Y.Z bin\RemoteHelp.exe bin\supporter.exe bin\relay.exe bin\relay-linux-amd64 LICENSE THIRD_PARTY_NOTICES.txt
+gh release create vX.Y.Z bin\NewHelp.exe bin\supporter.exe bin\relay.exe bin\relay-linux-amd64 LICENSE THIRD_PARTY_NOTICES.txt
 ```
 
 The files on GitHub are built without a relay address and without a release
 key: they need `--relay URL` and never update themselves. Build the copy for
 your clients yourself, as above.
+
+Before 0.9.0 the program was called RemoteHelp. Versions with the old name
+are not compatible (different service, folders and protocol labels). On a
+PC that has one, remove it first with its own uninstaller, then install
+NewHelp and set up permanent access again. On the supporter PC, copy
+`%APPDATA%\RemoteHelp` to `%APPDATA%\NewHelp` to keep the settings and the
+supporter key (same Windows user on the same PC: the key file is protected
+for that user, not for the folder name).
 
 `THIRD_PARTY_NOTICES.txt` must go with every copy you hand out: the licences
 of the bundled modules require it. Run `.\scripts\notices.ps1` after a build
@@ -92,13 +100,13 @@ when a dependency or the Go version changes.
 
 ### Updates
 
-PCs with permanent access keep RemoteHelp up to date by themselves, only
+PCs with permanent access keep NewHelp up to date by themselves, only
 with versions you signed with your release key. The one-time `helper.exe`
 that helpees download never updates itself: give them the current one.
 
 **The release key (once).** Run `.\scripts\release-key.ps1`. It writes
 `release.key` (secret) and `release.pub` (public) to
-`%USERPROFILE%\RemoteHelp-release-key`. Copy that folder to two USB sticks,
+`%USERPROFILE%\NewHelp-release-key`. Copy that folder to two USB sticks,
 keep them offline in different places, and delete the folder from the PC.
 Losing both copies means no more updates (every PC would need a manual
 reinstall with a new key); whoever gets `release.key` can push any program
@@ -109,7 +117,7 @@ into a cloud folder.
 will never update:
 
 ```powershell
-$env:REMOTEHELP_RELEASE_PUB = "<contents of release.pub>"
+$env:NEWHELP_RELEASE_PUB = "<contents of release.pub>"
 .\scripts\build.ps1 -Version 1.0.1
 ```
 
@@ -117,10 +125,10 @@ Without it (developer builds) the service looks for no updates at all.
 
 **Publishing a version.** Plug in a USB stick and build with `-Release`
 (the version must be higher than the one on the PCs; the build stops if
-the key does not match `REMOTEHELP_RELEASE_PUB`):
+the key does not match `NEWHELP_RELEASE_PUB`):
 
 ```powershell
-$env:REMOTEHELP_RELEASE_KEY = "E:\RemoteHelp-release-key\release.key"
+$env:NEWHELP_RELEASE_KEY = "E:\NewHelp-release-key\release.key"
 .\scripts\build.ps1 -Release -Version 1.0.1
 ```
 
@@ -139,16 +147,16 @@ key, the version is strictly newer than the running one, and the
 downloaded file has the manifest's size and SHA-256 (checked again just
 before it replaces the program). It keeps the previous program as
 `helper.old.exe`, stops, and a watchdog started from `helper.old.exe`
-replaces `C:\Program Files\RemoteHelp\helper.exe` in one step and starts the
-service again. The client's activity log says "RemoteHelp auf 1.0.1
-aktualisiert" ("Updated RemoteHelp to 1.0.1"), and Apps & features shows the
+replaces `C:\Program Files\NewHelp\helper.exe` in one step and starts the
+service again. The client's activity log says "NewHelp auf 1.0.1
+aktualisiert" ("Updated NewHelp to 1.0.1"), and Apps & features shows the
 new version. `connect` shows the helper's `version`. Problems go to the
-Application event log (source RemoteHelp), never to the client's log.
+Application event log (source NewHelp), never to the client's log.
 
 **Rollback.** If the new version does not reach the relay within 2 minutes
 of starting (or does not start at all), the watchdog stops it, keeps it as
 `helper.bad.exe`, puts the previous version back and starts it; the
-activity log says "Update auf 1.0.2 fehlgeschlagen; RemoteHelp 1.0.1 wurde
+activity log says "Update auf 1.0.2 fehlgeschlagen; NewHelp 1.0.1 wurde
 wiederhergestellt", and that version (and anything older) is not tried
 again: publish a higher one. If the relay does not answer the watchdog
 either (the internet is down), the new version is not blamed: the watchdog
@@ -170,7 +178,7 @@ administrator). Permanent access and the pairing stay.
 ## Supporter
 
 1. Put `supporter.exe` somewhere on your `PATH`.
-2. Save your relay and token (stored in `%APPDATA%\RemoteHelp\supporter.json`):
+2. Save your relay and token (stored in `%APPDATA%\NewHelp\supporter.json`):
 
    ```powershell
    supporter init --relay wss://relay.example.com --token <token>
@@ -183,7 +191,7 @@ administrator). Permanent access and the pairing stay.
 3. Register it with Claude Code:
 
    ```powershell
-   claude mcp add remotehelp -- supporter mcp
+   claude mcp add newhelp -- supporter mcp
    ```
 
 4. Ask the helpee to start `helper.exe` and read you the code, then tell
@@ -223,7 +231,7 @@ default, and Esc or closing the dialog declines. If a dialog cannot be shown,
 the change is declined.
 
 **Trust boundary.** The mode and approvals are human decisions only as long
-as the AI agent is confined to RemoteHelp's MCP tools. An agent that can run
+as the AI agent is confined to NewHelp's MCP tools. An agent that can run
 shell commands or automate the desktop on the supporter PC could answer the
 dialogs itself or read the relay token in `supporter.json`, so do not give
 it that unattended. The approval hash binds which script runs, not who
@@ -232,7 +240,7 @@ approved it.
 **Audit log.** Every request (scripts, file tools, screenshots, system info,
 screen view requests, Stop, mode changes, and the cancel sent for a call the
 agent gave up on) is recorded as one JSON line in
-`%APPDATA%\RemoteHelp\audit.log` (next to `supporter.json`).
+`%APPDATA%\NewHelp\audit.log` (next to `supporter.json`).
 
 ## Agent tools
 
@@ -271,41 +279,41 @@ user-facing text: no commands, no jargon.
 attributes of an existing file are not kept, and a read-only target fails (use
 `run_powershell` to clear the attribute first).
 
-## Install RemoteHelp
+## Install NewHelp
 
-RemoteHelp works without installing: the client receives `RemoteHelp.exe`
-(built with `REMOTEHELP_RELAY`) and double-clicks it. The start screen asks
+NewHelp works without installing: the client receives `NewHelp.exe`
+(built with `NEWHELP_RELAY`) and double-clicks it. The start screen asks
 what to do: **Get help now** (German: **Jetzt Hilfe bekommen**) shows the
 code window, **Install on this PC** (**Auf diesem PC installieren**) opens
 the install wizard. Windows asks for administrator rights (UAC) only after
 a click, not when the file opens (a PC that already runs it with
 administrator rights, for example with UAC set to never notify, shows no prompt
-and the same screens open in the same process). To keep RemoteHelp on the PC like a
+and the same screens open in the same process). To keep NewHelp on the PC like a
 normal program:
 
 - On the start screen, click **Install on this PC**. The wizard says what
   will happen and where; **Install** then runs three steps (copy the
   program, add it to the Start menu, register it in Apps & features) and
-  ends with **Open RemoteHelp**. The choice is on the start screen only
+  ends with **Open NewHelp**. The choice is on the start screen only
   when this copy is not the installed one.
 - Or, from a prompt with administrator rights: `helper.exe install
   [--lang de|en]` (the same wizard).
 
-Installing copies `helper.exe` to `C:\Program Files\RemoteHelp\`, adds the
-Start menu entry **RemoteHelp** (it starts the one-time helper, as before)
+Installing copies `helper.exe` to `C:\Program Files\NewHelp\`, adds the
+Start menu entry **NewHelp** (it starts the one-time helper, as before)
 and an entry under **Settings > Apps > Installed apps** ("Apps & features")
 with a working uninstall. Installing alone gives nobody access. Setting up
 permanent access installs automatically.
 
-To remove it: uninstall **RemoteHelp** in Apps & features (Settings > Apps >
+To remove it: uninstall **NewHelp** in Apps & features (Settings > Apps >
 Installed apps), or run `helper.exe uninstall`. Both open the removal
 wizard (run from a prompt that already has administrator rights, `helper.exe
 uninstall` skips the wizard and ends with a dialog); **Remove** stops and deletes the
 service, asks the relay to forget the PC, deletes the PC's key and pairing,
 the Start menu entries, the Apps & features entry and the program folder.
-`C:\ProgramData\RemoteHelp\activity.log` stays: it is the client's record.
+`C:\ProgramData\NewHelp\activity.log` stays: it is the client's record.
 A running program can't delete itself, so uninstall finishes from a copy,
-`C:\ProgramData\RemoteHelp\uninstall-<random>.exe`, which is deleted at the
+`C:\ProgramData\NewHelp\uninstall-<random>.exe`, which is deleted at the
 next restart.
 
 ## Permanent access
@@ -328,7 +336,7 @@ once, during a normal session with a code:
    permanent access, it says "This replaces access for Anna".
 4. On Allow, the helper installs itself (if it isn't installed), creates the
    PC's key and pairs it with your supporter key; the PC is registered at
-   the relay and the RemoteHelp service starts. The session goes on as
+   the relay and the NewHelp service starts. The session goes on as
    before.
 
 A helper whose hello does not list `permanent_setup` is refused before
@@ -365,13 +373,13 @@ Afterwards:
   connecting by name fails with "someone else is connected to this PC". A
   helper started during a permanent session still shows its code, but a
   supporter who joins that code is refused, and its window says "Tom is
-  connected right now. Close RemoteHelp and start it again when that session
+  connected right now. Close NewHelp and start it again when that session
   has ended." The lock is the file `session.lock` in
-  `%ProgramData%\RemoteHelp`. If it can't be taken although nobody else holds
+  `%ProgramData%\NewHelp`. If it can't be taken although nobody else holds
   it (the folder is not safe to use, see the security notes, or the lock
   fails for another reason), every session is refused too, but not as
   "busy": the PC shows its general error and the agent is told what is
-  wrong ("the RemoteHelp data folder on this PC is not safe to use" or "this
+  wrong ("the NewHelp data folder on this PC is not safe to use" or "this
   PC could not check whether another session is running").
 - **After the client clicks End session**, the next connect within 60
   minutes needs their Allow at the PC (no answer within 2 minutes is Deny),
@@ -381,7 +389,7 @@ Afterwards:
   nobody logged in, or after 60 minutes, connects are unattended again.
 - Removing a PC is your decision, not the agent's (it has no tool for it):
   `supporter devices remove "Müller office"` asks first, then the relay
-  forgets the PC at once and ends a session with it. The PC keeps RemoteHelp
+  forgets the PC at once and ends a session with it. The PC keeps NewHelp
   installed, and its tray icon stays until the client turns permanent access
   off or uninstalls. The client can turn it off on their side too; either
   side alone stops reconnects.
@@ -408,20 +416,20 @@ Afterwards:
 
 ### Deutsch
 
-1. Laden Sie `RemoteHelp.exe` herunter, die Ihnen zugeschickt wurde.
+1. Laden Sie `NewHelp.exe` herunter, die Ihnen zugeschickt wurde.
 2. Öffnen Sie die Datei mit einem Doppelklick. Erscheint die blaue Windows-Meldung („Der Computer
    wurde durch Windows geschützt"), klicken Sie auf **Weitere Informationen**
    und dann auf **Trotzdem ausführen**.
 3. Klicken Sie im Startfenster auf **Jetzt Hilfe bekommen**. Bei der Frage
    „Möchten Sie zulassen, dass durch diese App Änderungen an Ihrem Gerät
    vorgenommen werden?“ klicken Sie auf **Ja**.
-4. Im RemoteHelp-Fenster erscheint ein 8-stelliger Code. Lesen Sie ihn der
+4. Im NewHelp-Fenster erscheint ein 8-stelliger Code. Lesen Sie ihn der
    Person vor, die Ihnen hilft.
 5. Im Fenster erscheint die Frage, ob Sie den Zugriff erlauben. Wenn Sie die
    Person kennen, klicken Sie auf **Erlauben** (**Ablehnen** lehnt ab). Oben
    im Fenster steht dann „Verbunden“, und die Liste „Aktivität“ zeigt, was
    die Person auf Ihrem PC tut.
-6. Bildschirmfotos über RemoteHelp gibt es nur, solange Sie die
+6. Bildschirmfotos über NewHelp gibt es nur, solange Sie die
    Bildschirmansicht erlauben. Wenn die Person danach fragt, klicken Sie auf
    **Erlauben** oder **Ablehnen**. Mit dem Häkchen **Bildschirmansicht
    erlauben** können Sie sie jederzeit ein- und ausschalten.
@@ -438,25 +446,25 @@ Meldet das Fenster, dass mehrere Verbindungsversuche fehlgeschlagen sind,
 klicken Sie auf **Neuer Code**.
 
 Was während einer Sitzung getan wurde, steht auch später noch in der Datei
-`C:\ProgramData\RemoteHelp\activity.log` (mit Datum und Uhrzeit).
+`C:\ProgramData\NewHelp\activity.log` (mit Datum und Uhrzeit).
 
-Um RemoteHelp fest auf dem PC zu behalten, klicken Sie im Fenster auf
+Um NewHelp fest auf dem PC zu behalten, klicken Sie im Fenster auf
 **Auf diesem PC installieren** und folgen Sie den Schritten. Es steht dann im
 Startmenü.
 
 #### Dauerhafter Zugang
 
 Soll Ihr Helfer Ihnen auch helfen können, wenn Sie nicht am PC sind, fragt
-RemoteHelp während einer Sitzung: „Darf Tom sich später mit diesem PC
+NewHelp während einer Sitzung: „Darf Tom sich später mit diesem PC
 verbinden, auch wenn Sie nicht da sind?“ Lesen Sie den Text. Setzen Sie das
 Häkchen **Bildschirmansicht auch erlauben, wenn ich nicht da bin** nur, wenn
 Sie das möchten, und klicken Sie auf **Erlauben** oder **Ablehnen**.
-RemoteHelp wird dann auf Ihrem PC installiert.
+NewHelp wird dann auf Ihrem PC installiert.
 
 Solange der dauerhafte Zugang eingeschaltet ist:
 
-- Unten rechts in der Taskleiste ist das RemoteHelp-Symbol (eventuell hinter
-  dem kleinen Pfeil). Zeigen Sie darauf, steht dort „RemoteHelp: Tom kann
+- Unten rechts in der Taskleiste ist das NewHelp-Symbol (eventuell hinter
+  dem kleinen Pfeil). Zeigen Sie darauf, steht dort „NewHelp: Tom kann
   sich mit diesem PC verbinden.“ Ein Klick öffnet das Menü: **Aktivität
   anzeigen**, **Dauerhaften Zugang ausschalten** und, während Tom verbunden
   ist, **Sitzung beenden**.
@@ -465,41 +473,41 @@ Solange der dauerhafte Zugang eingeschaltet ist:
   Zugang ausschalten. Haben Sie eine Sitzung beendet, muss Tom Sie in der
   folgenden Stunde fragen, bevor er sich wieder verbindet, solange jemand
   am PC angemeldet ist.
-- War Tom verbunden, während Sie nicht da waren, zeigt RemoteHelp bei Ihrer
+- War Tom verbunden, während Sie nicht da waren, zeigt NewHelp bei Ihrer
   nächsten Anmeldung eine Zusammenfassung („Während Sie nicht da waren“):
   wann, wer und was gemacht wurde, mit **OK** und **Dauerhaften Zugang
   ausschalten**.
-- RemoteHelp hält sich selbst aktuell, auch wenn Sie nicht da sind. Unter
-  **Aktivität anzeigen** steht dann zum Beispiel „RemoteHelp auf 1.0.1
+- NewHelp hält sich selbst aktuell, auch wenn Sie nicht da sind. Unter
+  **Aktivität anzeigen** steht dann zum Beispiel „NewHelp auf 1.0.1
   aktualisiert“.
 
 **Ausschalten** (ohne Administratorrechte; das darf jeder am PC): im Menü
 des Symbols **Dauerhaften Zugang ausschalten** oder im Startmenü
-**RemoteHelp – Zugriff beenden**. Danach kann sich Tom nur noch mit einem
-neuen Code verbinden, den Sie ihm vorlesen. RemoteHelp bleibt installiert.
+**NewHelp – Zugriff beenden**. Danach kann sich Tom nur noch mit einem
+neuen Code verbinden, den Sie ihm vorlesen. NewHelp bleibt installiert.
 
-**Ganz entfernen:** Einstellungen > Apps > Installierte Apps > RemoteHelp >
+**Ganz entfernen:** Einstellungen > Apps > Installierte Apps > NewHelp >
 Deinstallieren (dafür braucht es Administratorrechte). Die Datei
-`C:\ProgramData\RemoteHelp\activity.log` bleibt erhalten.
+`C:\ProgramData\NewHelp\activity.log` bleibt erhalten.
 
 **Wichtig:** Im dauerhaften Zugang laufen Toms Befehle mit den höchsten
 Rechten (als SYSTEM). Er kann damit auf dem PC alles tun. Die
-Bildschirmansicht regelt nur die Bildschirmfotos von RemoteHelp. Erlauben
+Bildschirmansicht regelt nur die Bildschirmfotos von NewHelp. Erlauben
 Sie den dauerhaften Zugang nur jemandem, dem Sie vertrauen.
 
 ### English
 
-1. Download the `RemoteHelp.exe` you were sent.
+1. Download the `NewHelp.exe` you were sent.
 2. Double-click it. If a blue Windows message ("Windows protected your PC") appears,
    click **More info** and then **Run anyway**.
 3. On the start screen, click **Get help now**. When asked "Do you want to
    allow this app to make changes to your device?" click **Yes**.
-4. An 8-digit code appears in the RemoteHelp window. Read it to the person
+4. An 8-digit code appears in the NewHelp window. Read it to the person
    who is helping you.
 5. The window asks whether to allow access. If you know the person, click
    **Allow** (**Deny** declines). The top of the window then says
    "Connected", and the "Activity" list shows what the person does on your PC.
-6. RemoteHelp's screenshots work only while you allow screen view: when the
+6. NewHelp's screenshots work only while you allow screen view: when the
    person asks, click **Allow** or **Deny**. The **Allow screen view**
    checkbox switches it on and off at any time.
 
@@ -513,59 +521,59 @@ If the window says that several connection attempts failed, click
 **New code**.
 
 What was done during a session stays in the file
-`C:\ProgramData\RemoteHelp\activity.log` (with date and time).
+`C:\ProgramData\NewHelp\activity.log` (with date and time).
 
-To keep RemoteHelp on the PC, click **Install on this PC** on the start
+To keep NewHelp on the PC, click **Install on this PC** on the start
 screen and follow the steps. It is then in the Start menu.
 
 #### Permanent access
 
 If your supporter should be able to help when you are not at your PC,
-RemoteHelp asks during a session: "Let Tom connect to this PC later, even
+NewHelp asks during a session: "Let Tom connect to this PC later, even
 when you're not here?" Read the text. Tick **Also allow screen view when I'm
 not there** only if you want that, then click **Allow** or **Deny**.
-RemoteHelp is then installed on your PC.
+NewHelp is then installed on your PC.
 
 While permanent access is on:
 
-- The RemoteHelp icon is at the bottom right of the taskbar (maybe behind
-  the small arrow). Point at it and it says "RemoteHelp: Tom can connect to
+- The NewHelp icon is at the bottom right of the taskbar (maybe behind
+  the small arrow). Point at it and it says "NewHelp: Tom can connect to
   this PC." A click opens its menu: **Show activity**, **Turn off permanent
   access** and, while Tom is connected, **End session**.
 - While Tom is connected, the top of the screen says "● Tom is connected"
   with an **End session** button, which also lets you turn permanent access
   off. After you end a session, Tom must ask you for the next hour before he
   connects again, as long as someone is logged in to the PC.
-- If Tom was connected while you were away, RemoteHelp shows a summary when
+- If Tom was connected while you were away, NewHelp shows a summary when
   you next log in ("While you were away"): when, who, and what was done,
   with **OK** and **Turn off permanent access**.
-- RemoteHelp keeps itself up to date, also while you are away. **Show
-  activity** then says, for example, "Updated RemoteHelp to 1.0.1".
+- NewHelp keeps itself up to date, also while you are away. **Show
+  activity** then says, for example, "Updated NewHelp to 1.0.1".
 
 **To turn it off** (no administrator rights needed; anyone at the PC may):
-**Turn off permanent access** in the icon's menu, or **RemoteHelp – Turn off
+**Turn off permanent access** in the icon's menu, or **NewHelp – Turn off
 access** in the Start menu. Tom can then connect only with a new code you
-read to him. RemoteHelp stays installed.
+read to him. NewHelp stays installed.
 
-**To remove it completely:** Settings > Apps > Installed apps > RemoteHelp >
+**To remove it completely:** Settings > Apps > Installed apps > NewHelp >
 Uninstall (needs administrator rights). The file
-`C:\ProgramData\RemoteHelp\activity.log` stays.
+`C:\ProgramData\NewHelp\activity.log` stays.
 
 **Important:** with permanent access, Tom's commands run with the highest
 rights (as SYSTEM). With them he can do anything on the PC. Screen view only
-governs RemoteHelp's screenshots. Only allow permanent access for someone
+governs NewHelp's screenshots. Only allow permanent access for someone
 you trust.
 
 ## Manual smoke test
 
 Two Windows PCs: A (supporter, also runs the relay) and B (helpee, ideally a
-German Windows). On A, Claude Code has the `remotehelp` MCP server.
+German Windows). On A, Claude Code has the `newhelp` MCP server.
 
 1. On A: `relay adduser --db accounts.json --name Tom`, then
    `relay serve --db accounts.json --listen :8080`. Allow port 8080 in the
    firewall.
 2. On A: `supporter init --relay ws://<A-ip>:8080 --token <token>` and
-   `claude mcp add remotehelp -- supporter mcp`.
+   `claude mcp add newhelp -- supporter mcp`.
 3. Copy `helper.exe` to B and run `helper.exe --relay ws://<A-ip>:8080`.
    The start screen appears (German on a German Windows): click **Jetzt
    Hilfe bekommen** and confirm the UAC prompt with Yes. The helper window
@@ -597,7 +605,7 @@ German Windows). On A, Claude Code has the `remotehelp` MCP server.
    while B shows the question: the question on B closes within a second or
    two, and the next tool call (for example reading `C:\Windows\win.ini`)
    is answered at once.
-9. Ask Claude to write `C:\Users\Public\remotehelp-test.txt`: the approval
+9. Ask Claude to write `C:\Users\Public\newhelp-test.txt`: the approval
    dialog on A shows the destination first, then a preview. Approve it, then
    ask Claude to read the file back.
 10. Ask Claude to run `Start-Sleep 120`. In the activity window on A select
@@ -609,7 +617,7 @@ German Windows). On A, Claude Code has the `remotehelp` MCP server.
     `Restart-Service Audiosrv`): it runs without a dialog. Click **Require
     approval (Supervised)** in the activity window; the same request now asks
     for approval.
-12. On B, minimise the helper window and click the RemoteHelp icon in the
+12. On B, minimise the helper window and click the NewHelp icon in the
     notification area: the (elevated) window comes back. Restart Windows
     Explorer (Task Manager, *Windows Explorer*, *Restart*): the tray icon
     comes back too.
@@ -621,10 +629,10 @@ German Windows). On A, Claude Code has the `remotehelp` MCP server.
     the next command still works.
 14. Connect with a wrong code: it fails with "Wrong code", and B's window
     shows a new code.
-15. Check `%APPDATA%\RemoteHelp\audit.log` on A: one line per request,
+15. Check `%APPDATA%\NewHelp\audit.log` on A: one line per request,
     including the file tools, the screenshot (also the refused one), the
     Stop, the switch to Supervised and the cancel after Esc. On B, open
-    `C:\ProgramData\RemoteHelp\activity.log`: the same lines as B's
+    `C:\ProgramData\NewHelp\activity.log`: the same lines as B's
     activity list, in German, with date and time and the start and end of
     each session.
 
@@ -639,20 +647,20 @@ Record the results in the PR description.
 Screenshots of every window state (light, dark, high contrast, at 100 % and
 200 % scaling) are in `docs/superpowers/ui-screenshots/`; `scripts\shots.ps1`
 makes them again. They don't replace this check on real hardware. Use a build
-with the relay built in (`REMOTEHELP_RELAY`), or add `--relay ws://<A-ip>:8080`
+with the relay built in (`NEWHELP_RELAY`), or add `--relay ws://<A-ip>:8080`
 for a test build. PC B is the client, ideally with a standard user.
 
-1. Double-click `RemoteHelp.exe` on B: the start screen appears with
+1. Double-click `NewHelp.exe` on B: the start screen appears with
    **Jetzt Hilfe bekommen** and **Auf diesem PC installieren**, and no UAC
    prompt. Click **Auf diesem PC installieren**, then **Installieren**: UAC
    appears only now. Cancel it once: the window stays, says administrator
    rights are needed, and a second click asks again. Confirm this time; the
-   three steps run and **RemoteHelp ist installiert** appears. **RemoteHelp
+   three steps run and **NewHelp ist installiert** appears. **NewHelp
    öffnen** starts the installed program.
-2. UAC shows **RemoteHelp** as the program name, with "Unknown publisher"
+2. UAC shows **NewHelp** as the program name, with "Unknown publisher"
    until the code-signing certificate of milestone 4.
-3. Uninstall RemoteHelp in Apps & features: the removal wizard asks, then
-   shows its steps and **RemoteHelp wurde entfernt**.
+3. Uninstall NewHelp in Apps & features: the removal wizard asks, then
+   shows its steps and **NewHelp wurde entfernt**.
 4. On the start screen click **Jetzt Hilfe bekommen**: the code window shows
    the code. Connect from A; the question, the activity list, the banner and
    the end confirmation all use the same look, and neither consent button is
@@ -663,7 +671,7 @@ for a test build. PC B is the client, ideally with a standard user.
    control keeps a visible border.
 6. Narrator (Win+Ctrl+Enter): on the start screen and the code window, Tab
    through the window; every button and check box is announced by its name.
-7. The RemoteHelp icon (not a generic one) shows in Explorer, the taskbar,
+7. The NewHelp icon (not a generic one) shows in Explorer, the taskbar,
    the tray (idle and while connected), the Start menu and Apps & features.
 
 ## Manual smoke test: permanent access (M3a)
@@ -674,9 +682,9 @@ fakes for everything Windows does: they can't cover the service control
 manager, WTS sessions, starting the session part with CreateProcessAsUser,
 Program Files, HKLM (Apps & features), the Start menu, UAC, DPAPI on a real
 install, or the named pipes between the service and each user's session
-(random names, published in `HKLM\SOFTWARE\RemoteHelp\Pipes`: the tests use
+(random names, published in `HKLM\SOFTWARE\NewHelp\Pipes`: the tests use
 a key in HKCU). Nothing in the steps below changes because of the random
-names; `reg query HKLM\SOFTWARE\RemoteHelp\Pipes` shows one value per
+names; `reg query HKLM\SOFTWARE\NewHelp\Pipes` shows one value per
 logged-on session while the service runs.
 The owner runs this on real hardware.
 
@@ -690,12 +698,12 @@ a step says otherwise.
 1. On B, run `helper.exe --relay ws://<A-ip>:8080`: the start screen
    appears and UAC does not (it asks only after a click). Click **Auf diesem
    PC installieren**, then **Installieren** on the wizard page; UAC asks for
-   the administrator's password. "RemoteHelp ist installiert" appears;
-   `C:\Program Files\RemoteHelp\helper.exe` exists, the Start menu has
-   **RemoteHelp** (its target ends in `--relay "ws://<A-ip>:8080"`, since
-   this build has no relay built in), and Apps & features lists RemoteHelp
+   the administrator's password. "NewHelp ist installiert" appears;
+   `C:\Program Files\NewHelp\helper.exe` exists, the Start menu has
+   **NewHelp** (its target ends in `--relay "ws://<A-ip>:8080"`, since
+   this build has no relay built in), and Apps & features lists NewHelp
    with its version.
-   Start RemoteHelp from the Start menu: it shows the start screen without
+   Start NewHelp from the Start menu: it shows the start screen without
    the install choice; **Jetzt Hilfe bekommen** is the one-time helper (UAC
    again).
 2. Connect from Claude with the code. Ask Claude to set up permanent access
@@ -708,9 +716,9 @@ a step says otherwise.
    shows "Test B" online (within about 15 seconds: the service may connect
    before Claude has registered it and then tries again every 15 seconds
    for the first 10 minutes), and `devices.json` now exists next to
-   `accounts.json` on A. On B: the Start menu has **RemoteHelp – Zugriff
-   beenden**, `services.msc` shows the RemoteHelp service running
-   (automatic, Local System), and the tray icon says "RemoteHelp: Tom kann
+   `accounts.json` on A. On B: the Start menu has **NewHelp – Zugriff
+   beenden**, `services.msc` shows the NewHelp service running
+   (automatic, Local System), and the tray icon says "NewHelp: Tom kann
    sich mit diesem PC verbinden." Check the English dialog once
    (`helper.exe --relay ws://<A-ip>:8080 --lang en` on B, or an English
    Windows): click **Deny** there; Claude gets "The helpee did not allow
@@ -727,7 +735,7 @@ a step says otherwise.
 4. During that session, start `helper.exe` on B again: it shows a code.
    Connect with it from Claude: refused ("Someone else is connected to this
    PC. Try again later."), and B's window says "Tom ist gerade verbunden.
-   Schließen Sie RemoteHelp …".
+   Schließen Sie NewHelp …".
 5. End the session from Claude (not at B). Lock B (Win+L). Connect:
    `locked: true`; a screenshot fails with "the screen is locked",
    `request_screen_view` answers at once, and scripts still run. Run a few
@@ -744,9 +752,9 @@ a step says otherwise.
    works.
 7. Restart B and do not log in. From A, connect once B has booted: it works,
    with no `console_user`; a screenshot fails with "nobody is logged in";
-   `Get-Service RemoteHelp` runs. End the session. Log in to B: the tray
+   `Get-Service NewHelp` runs. End the session. Log in to B: the tray
    icon is there and the summary of that session is shown.
-8. As the standard user, open **RemoteHelp – Zugriff beenden** in the Start
+8. As the standard user, open **NewHelp – Zugriff beenden** in the Start
    menu (it runs `helper.exe agent --turn-off` in that user's session): no
    UAC prompt; confirm. "Der dauerhafte Zugang ist ausgeschaltet."
    The tray icon goes, the service and the Start menu entry are gone,
@@ -756,18 +764,18 @@ a step says otherwise.
 9. Set it up again, then on A run `supporter devices remove "Test B"`
    (confirm): connecting fails at once; B's tray icon stays until it is
    turned off there.
-10. Set it up again, then uninstall RemoteHelp from Apps & features as the
+10. Set it up again, then uninstall NewHelp from Apps & features as the
     administrator: the service, both Start menu entries, the Apps & features
-    entry and `C:\Program Files\RemoteHelp` are gone, `list_devices` on A
+    entry and `C:\Program Files\NewHelp` are gone, `list_devices` on A
     shows "Test B" as not registered, and
-    `C:\ProgramData\RemoteHelp\activity.log` is still there. After the next
-    restart, no `uninstall-*.exe` is left in `C:\ProgramData\RemoteHelp`.
-11. Move the supporter key: `supporter key export key.rhk` on A, then on a
-    second supporter PC `supporter key import key.rhk` first and then
+    `C:\ProgramData\NewHelp\activity.log` is still there. After the next
+    restart, no `uninstall-*.exe` is left in `C:\ProgramData\NewHelp`.
+11. Move the supporter key: `supporter key export key.nhk` on A, then on a
+    second supporter PC `supporter key import key.nhk` first and then
     `supporter init --relay ws://<A-ip>:8080 --token <token>` (on a PC that
     already has a key, the import needs `--force`).
     `supporter devices` there lists the PCs and connecting by name works.
-    Delete `key.rhk`.
+    Delete `key.nhk`.
 
 Record the results in the PR description.
 
@@ -779,7 +787,7 @@ a fake service manager: they can't cover the service control manager, the
 watchdog as a detached process, `MoveFileEx` in Program Files or the event
 log. Setup as in the M3a smoke test (PC A relay and supporter, PC B client),
 with a release key made by `scripts\release-key.ps1` and
-`REMOTEHELP_RELEASE_PUB` set for every build below. On A, make an empty
+`NEWHELP_RELEASE_PUB` set for every build below. On A, make an empty
 folder `C:\relay\updates` and run the relay with
 `--updates C:\relay\updates`.
 
@@ -788,24 +796,24 @@ folder `C:\relay\updates` and run the relay with
    the session.
 2. Build `.\scripts\build.ps1 -Release -Version 1.0.1` and copy
    `bin\release\helper.exe`, then `bin\release\manifest.json`, to
-   `C:\relay\updates`. On B, restart the RemoteHelp service
-   (`Restart-Service RemoteHelp` as administrator). Within about 4 minutes:
-   `connect("Test B")` shows `1.0.1`; `activity.log` has "RemoteHelp auf
+   `C:\relay\updates`. On B, restart the NewHelp service
+   (`Restart-Service NewHelp` as administrator). Within about 4 minutes:
+   `connect("Test B")` shows `1.0.1`; `activity.log` has "NewHelp auf
    1.0.1 aktualisiert"; Apps & features shows 1.0.1;
-   `C:\Program Files\RemoteHelp\helper.old.exe` is 1.0.0. End the session.
+   `C:\Program Files\NewHelp\helper.old.exe` is 1.0.0. End the session.
 3. Make a broken 1.0.2: copy `bin\supporter.exe` to
    `C:\relay\updates\helper.exe`, then sign a manifest for it with
-   `go run ./cmd/rhsign sign --key $env:REMOTEHELP_RELEASE_KEY --exe C:\relay\updates\helper.exe --version 1.0.2 --out C:\relay\updates\manifest.json`.
+   `go run ./cmd/nhsign sign --key $env:NEWHELP_RELEASE_KEY --exe C:\relay\updates\helper.exe --version 1.0.2 --out C:\relay\updates\manifest.json`.
    Restart the service on B. Within about 4 minutes of the check (at most 6
    minutes after the restart): B runs 1.0.1 again (`connect` shows 1.0.1),
-   `C:\Program Files\RemoteHelp\helper.bad.exe` is the renamed
+   `C:\Program Files\NewHelp\helper.bad.exe` is the renamed
    `supporter.exe`, `activity.log` has "Update auf 1.0.2 fehlgeschlagen;
-   RemoteHelp 1.0.1 wurde wiederhergestellt", and the Application event log
-   (source RemoteHelp) says why. Restart the service again and wait 3
+   NewHelp 1.0.1 wurde wiederhergestellt", and the Application event log
+   (source NewHelp) says why. Restart the service again and wait 3
    minutes: 1.0.2 is not tried again (no new `activity.log` line, still
    1.0.1).
-4. Sign a manifest for 1.0.3 with another key (`go run ./cmd/rhsign keygen
-   --out C:\tmp\otherkey`, then `rhsign sign` as in step 3 with
+4. Sign a manifest for 1.0.3 with another key (`go run ./cmd/nhsign keygen
+   --out C:\tmp\otherkey`, then `nhsign sign` as in step 3 with
    `--key C:\tmp\otherkey\release.key --version 1.0.3`) and put it with its
    `helper.exe` in `C:\relay\updates`. Restart the service on B and wait 3
    minutes: nothing happens (still 1.0.1); the event log says the manifest
@@ -814,7 +822,7 @@ folder `C:\relay\updates` and run the relay with
    within 2 minutes, connect to "Test B" and keep the session open for 5
    minutes: B does not update while connected. End the session: within
    about 15 minutes (the 10-minute retry and the swap) `connect` shows
-   1.0.3 and `activity.log` has "RemoteHelp auf 1.0.3 aktualisiert".
+   1.0.3 and `activity.log` has "NewHelp auf 1.0.3 aktualisiert".
 6. Run the one-time `helper.exe` 1.0.0 from step 1 on B and click **Auf diesem
    PC installieren** on the start screen, then **Installieren**: the installed program stays 1.0.3 (Apps &
    features, `connect`).
@@ -854,26 +862,26 @@ Record the results in the PR description.
   relay joins supporter and PC, both prove their long-term keys (pinned at
   setup, inside the code session) in a second handshake, so a relay that
   swaps keys fails it. The PC's key and pairing are in
-  `%ProgramData%\RemoteHelp\device.json`, readable only by SYSTEM and
+  `%ProgramData%\NewHelp\device.json`, readable only by SYSTEM and
   Administrators and wrapped with DPAPI for the machine; the supporter's key
-  is in `%APPDATA%\RemoteHelp\supporter.key`, wrapped with DPAPI for the
+  is in `%APPDATA%\NewHelp\supporter.key`, wrapped with DPAPI for the
   user. Anyone at the PC can turn permanent access off without
   administrator rights; while it is on, every logged-in session has the
   tray icon, a connected session shows the banner, and sessions the client
   may have missed get a summary at the next login.
 - The service talks to each session's tray part over a named pipe whose
   name it makes up each time it serves the session
-  (`\\.\pipe\RemoteHelp.<session ID>.<32 random hex digits>`), so another
+  (`\\.\pipe\NewHelp.<session ID>.<32 random hex digits>`), so another
   user can't take the name before the session exists. The service makes
   the pipe's first instance (never joining one someone else made; if that
   fails it makes up a new name), passes the name to the tray part on its
   command line (`helper.exe agent --pipe NAME`) and publishes it for the
-  Start menu turn-off in `HKLM\SOFTWARE\RemoteHelp\Pipes` (a value per
+  Start menu turn-off in `HKLM\SOFTWARE\NewHelp\Pipes` (a value per
   session; only SYSTEM and Administrators can change the key, Users can
   read it; removed when the service stops). The part still accepts the
-  server only if it is the RemoteHelp service's process. If it can't reach
+  server only if it is the NewHelp service's process. If it can't reach
   the service although the service is installed, it still shows a tray
-  icon, "RemoteHelp: permanent access may be on; the connection to the
+  icon, "NewHelp: permanent access may be on; the connection to the
   service failed.", whose menu explains what that means and offers turning
   off; it keeps trying and becomes the normal icon once the service
   answers. The turn-off then says what failed instead of "not responding".
@@ -885,20 +893,20 @@ Record the results in the PR description.
   before the swap). A relay can withhold updates but not change them or
   bring back an older version. The downloaded and kept programs
   (`helper.new.exe`, `helper.old.exe`, `helper.bad.exe`) are in
-  `C:\Program Files\RemoteHelp`, the update state (`update.json`) in the
+  `C:\Program Files\NewHelp`, the update state (`update.json`) in the
   protected data folder: a standard user can change neither. The
   `update-watch` step runs only as SYSTEM from the program folder. Keep the
   release key offline: with it, anyone can push a program to every
   installed PC.
 - The helper keeps the helpee's own record of each session, in plain
-  language and their language, in `%ProgramData%\RemoteHelp\activity.log`
+  language and their language, in `%ProgramData%\NewHelp\activity.log`
   (rotated to `activity.log.1` at 1 MB). Users can read the folder; only
   SYSTEM and Administrators can change it; what the helper and the service
   make there is owned by Administrators (set explicitly, whatever the
   "default owner" policy says). A log file that is a link or has another
-  owner is not used: nothing is logged for that run. A `RemoteHelp` folder
+  owner is not used: nothing is logged for that run. A `NewHelp` folder
   that is a link or is owned by someone else (a standard user can make one
-  before RemoteHelp ever runs) is not used either, and since it also holds
+  before NewHelp ever runs) is not used either, and since it also holds
   the session lock, the helper and the service then refuse every session
   (fail closed) instead of running one without the lock: the PC shows the
   general error and the agent is told that the data folder is not safe to

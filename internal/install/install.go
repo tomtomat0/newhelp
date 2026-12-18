@@ -16,8 +16,8 @@ import (
 
 const (
 	exeName      = "helper.exe"
-	shortcutName = "RemoteHelp.lnk"
-	productName  = "RemoteHelp"
+	shortcutName = "NewHelp.lnk"
+	productName  = "NewHelp"
 
 	// stopTimeout is how long a stop of the service may take.
 	stopTimeout = 30 * time.Second
@@ -68,7 +68,7 @@ const (
 
 // Install puts self in Program Files (unless the same file is there; a
 // running service is stopped for the copy and started again after), makes
-// the Start menu entry RemoteHelp.lnk and the Apps & features entry. It
+// the Start menu entry NewHelp.lnk and the Apps & features entry. It
 // needs administrator rights. lang is the helpee's language; nothing
 // Install makes depends on it yet. relay, if not "", is the relay the
 // installing helper uses although it is not built in (its command line

@@ -55,7 +55,7 @@ func devicesRemove(ctx context.Context, in io.Reader, out io.Writer, m deviceAPI
 	if !found && err == nil {
 		return fmt.Errorf("no PC with permanent access has the name or ID %q (see `supporter devices`)", target)
 	}
-	fmt.Fprintf(out, "Remove permanent access to %q? The PC keeps RemoteHelp installed but you can no longer connect. [y/N] ", name)
+	fmt.Fprintf(out, "Remove permanent access to %q? The PC keeps NewHelp installed but you can no longer connect. [y/N] ", name)
 	line, _ := readLine(in)
 	if a := strings.ToLower(strings.TrimSpace(string(line))); a != "y" && a != "yes" {
 		fmt.Fprintln(out, "Nothing removed.")

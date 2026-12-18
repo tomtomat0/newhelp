@@ -1,4 +1,4 @@
-// Command supporter is the supporter side of RemoteHelp.
+// Command supporter is the supporter side of NewHelp.
 //
 //	supporter init --relay URL --token TOKEN
 //	supporter mcp [--no-window]
@@ -25,7 +25,7 @@ import (
 	"github.com/tomtomat0/newhelp/internal/supporter/mcpserver"
 )
 
-const usage = `RemoteHelp supporter
+const usage = `NewHelp supporter
 
 Usage:
   supporter init --relay URL --token TOKEN
@@ -33,7 +33,7 @@ Usage:
       key if you have none, and show its fingerprint.
   supporter mcp [--no-window]
       Run the MCP server on stdin/stdout (for Claude Code:
-      claude mcp add remotehelp -- supporter mcp). When a session connects,
+      claude mcp add newhelp -- supporter mcp). When a session connects,
       a window shows what the AI agent does, live, with buttons to stop the
       current command, require approval (Supervised) or end the session;
       --no-window leaves it out.
@@ -43,7 +43,7 @@ Usage:
   supporter devices
       List the PCs with permanent access: name, online or offline, ID.
   supporter devices remove NAME|ID
-      Remove permanent access to a PC (asks first). The PC keeps RemoteHelp
+      Remove permanent access to a PC (asks first). The PC keeps NewHelp
       installed, but you can no longer connect. Only you can do this; the
       AI agent has no tool for it.
   supporter key export FILE

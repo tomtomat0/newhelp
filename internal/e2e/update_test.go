@@ -203,7 +203,7 @@ func TestE2EUpdateApplied(t *testing.T) {
 	if !bytes.Equal(p.file("helper.exe"), updNew) {
 		t.Fatal("helper.exe is not the new version")
 	}
-	if !slices.Equal(p.logs, []string{"Updated RemoteHelp to 1.1.0"}) || !slices.Equal(p.shown, []string{"1.1.0"}) {
+	if !slices.Equal(p.logs, []string{"Updated NewHelp to 1.1.0"}) || !slices.Equal(p.shown, []string{"1.1.0"}) {
 		t.Fatalf("activity log %q, Apps & features %q", p.logs, p.shown)
 	}
 	// Nothing newer now.

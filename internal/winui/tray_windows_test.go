@@ -92,7 +92,7 @@ func TestTrayIconKinds(t *testing.T) {
 		if got := w.trayData(nifIcon, "").Icon; got != appIcon {
 			t.Errorf("idle tray icon %#x, want the application icon %#x", got, appIcon)
 		}
-		if err := w.AddTray("RemoteHelp test"); err != nil {
+		if err := w.AddTray("NewHelp test"); err != nil {
 			skip = "no notification area: " + err.Error()
 			return
 		}
@@ -100,7 +100,7 @@ func TestTrayIconKinds(t *testing.T) {
 		if got := w.trayData(nifIcon, "").Icon; got != infoIcon {
 			t.Errorf("connected tray icon %#x, want %#x", got, infoIcon)
 		}
-		if got := w.TrayTip(); got != "RemoteHelp test" {
+		if got := w.TrayTip(); got != "NewHelp test" {
 			t.Errorf("TrayTip %q", got)
 		}
 		w.RemoveTray()

@@ -165,7 +165,7 @@ func TestSysoRoundTrip(t *testing.T) {
 		{ID: 1, Images: []*image.RGBA{DrawIcon(16, false), DrawIcon(32, false), DrawIcon(256, false)}},
 		{ID: 2, Images: []*image.RGBA{DrawIcon(16, true), DrawIcon(256, true)}},
 	}
-	obj, err := Syso(groups, VersionInfo{Version: "1.2.3", FileDescription: "RemoteHelp", ProductName: "RemoteHelp", OriginalFilename: "helper.exe"})
+	obj, err := Syso(groups, VersionInfo{Version: "1.2.3", FileDescription: "NewHelp", ProductName: "NewHelp", OriginalFilename: "helper.exe"})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -203,7 +203,7 @@ func TestSysoRoundTrip(t *testing.T) {
 	if v == nil {
 		t.Fatal("version resource ID 1 missing")
 	}
-	if got, ok := utf16At(v, "FileDescription"); !ok || got != "RemoteHelp" {
+	if got, ok := utf16At(v, "FileDescription"); !ok || got != "NewHelp" {
 		t.Errorf("FileDescription = %q, %v", got, ok)
 	}
 	if got, ok := utf16At(v, "FileVersion"); !ok || got != "1.2.3.0" {

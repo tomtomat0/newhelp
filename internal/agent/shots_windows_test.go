@@ -19,12 +19,12 @@ import (
 // TestShotsPart writes a picture of the session part's windows (the banner,
 // the activity window with a question, the End session confirmation and the
 // summary), in light, dark and high contrast at 96 and 192 DPI, into
-// $RH_SHOTS_DIR/part-<state>-<palette>-<dpi>.png. It is skipped when
-// RH_SHOTS_DIR is not set.
+// $NH_SHOTS_DIR/part-<state>-<palette>-<dpi>.png. It is skipped when
+// NH_SHOTS_DIR is not set.
 func TestShotsPart(t *testing.T) {
-	dir := os.Getenv("RH_SHOTS_DIR")
+	dir := os.Getenv("NH_SHOTS_DIR")
 	if dir == "" {
-		t.Skip("RH_SHOTS_DIR not set")
+		t.Skip("NH_SHOTS_DIR not set")
 	}
 	if err := os.MkdirAll(dir, 0o755); err != nil {
 		t.Fatal(err)

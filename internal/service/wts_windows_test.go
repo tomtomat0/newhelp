@@ -106,15 +106,15 @@ func TestLauncherNeedsSystem(t *testing.T) {
 }
 
 func TestPartCommandLine(t *testing.T) {
-	const pipe = `\\.\pipe\RemoteHelp.1.0123456789abcdef0123456789abcdef`
-	if got := partCommandLine(`C:\Program Files\RemoteHelp\helper.exe`, pipe); got != `"C:\Program Files\RemoteHelp\helper.exe" agent --pipe `+pipe {
+	const pipe = `\\.\pipe\NewHelp.1.0123456789abcdef0123456789abcdef`
+	if got := partCommandLine(`C:\Program Files\NewHelp\helper.exe`, pipe); got != `"C:\Program Files\NewHelp\helper.exe" agent --pipe `+pipe {
 		t.Errorf("command line %q", got)
 	}
 	// No pipe name for the session yet: Launch fails before doing anything.
 	if _, err := UserLauncher(`C:\x.exe`, func(uint32) (string, bool) { return "", false }).Launch(1); err == nil {
 		t.Error("Launch without a pipe name worked")
 	}
-	if _, err := UserLauncher(`C:\x.exe`, func(uint32) (string, bool) { return `\\.\pipe\RemoteHelp.1`, true }).Launch(1); err == nil {
+	if _, err := UserLauncher(`C:\x.exe`, func(uint32) (string, bool) { return `\\.\pipe\NewHelp.1`, true }).Launch(1); err == nil {
 		t.Error("Launch with an old-style pipe name worked")
 	}
 }
@@ -122,7 +122,7 @@ func TestPartCommandLine(t *testing.T) {
 // userProc's Kill ends a process Wait waits for, and is harmless after.
 func TestUserProcKillWait(t *testing.T) {
 	cmd := exec.Command(os.Args[0], "-test.run=^TestSleeperProcess$")
-	cmd.Env = append(os.Environ(), "REMOTEHELP_SLEEP=1")
+	cmd.Env = append(os.Environ(), "NEWHELP_SLEEP=1")
 	if err := cmd.Start(); err != nil {
 		t.Fatal(err)
 	}
@@ -153,14 +153,14 @@ func TestUserProcKillWait(t *testing.T) {
 }
 
 func TestSleeperProcess(t *testing.T) {
-	if os.Getenv("REMOTEHELP_SLEEP") == "" {
+	if os.Getenv("NEWHELP_SLEEP") == "" {
 		t.Skip("helper process for TestUserProcKillWait")
 	}
 	time.Sleep(time.Minute)
 }
 
 func TestServicePIDOf(t *testing.T) {
-	if _, err := servicePID("RemoteHelp-no-such-service-7f3a"); !errors.Is(err, ErrNoService) {
+	if _, err := servicePID("NewHelp-no-such-service-7f3a"); !errors.Is(err, ErrNoService) {
 		t.Errorf("missing service: %v, want ErrNoService", err)
 	}
 	pid, err := servicePID("EventLog")

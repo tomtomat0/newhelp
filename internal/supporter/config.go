@@ -14,18 +14,18 @@ type Config struct {
 	Token    string `json:"token"`
 }
 
-// ConfigPath returns where the config is kept: %APPDATA%\RemoteHelp\supporter.json
-// on Windows, ~/.config/remotehelp/supporter.json elsewhere.
+// ConfigPath returns where the config is kept: %APPDATA%\NewHelp\supporter.json
+// on Windows, ~/.config/newhelp/supporter.json elsewhere.
 func ConfigPath() string {
 	if runtime.GOOS == "windows" {
 		dir := os.Getenv("APPDATA")
 		if dir == "" {
 			dir, _ = os.UserConfigDir()
 		}
-		return filepath.Join(dir, "RemoteHelp", "supporter.json")
+		return filepath.Join(dir, "NewHelp", "supporter.json")
 	}
 	home, _ := os.UserHomeDir()
-	return filepath.Join(home, ".config", "remotehelp", "supporter.json")
+	return filepath.Join(home, ".config", "newhelp", "supporter.json")
 }
 
 // AuditPath returns where the audit log is kept: audit.log next to the config.

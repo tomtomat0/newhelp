@@ -21,7 +21,7 @@ type DialogApprover struct{}
 
 // ChooseMode asks whether to start in Supervised mode (the default).
 func (DialogApprover) ChooseMode(ctx context.Context) (proto.Mode, error) {
-	yes, err := askTTY(ctx, "RemoteHelp: Start this session in Supervised mode? Yes = Supervised (recommended), No = Auto [Y/n] ", true)
+	yes, err := askTTY(ctx, "NewHelp: Start this session in Supervised mode? Yes = Supervised (recommended), No = Auto [Y/n] ", true)
 	if err != nil || yes {
 		return proto.ModeSupervised, err
 	}
@@ -31,13 +31,13 @@ func (DialogApprover) ChooseMode(ctx context.Context) (proto.Mode, error) {
 // Approve shows the computer, the action, the reason, the agent's note and
 // the script or file; the default is No.
 func (DialogApprover) Approve(ctx context.Context, a Approval) (bool, error) {
-	return askTTY(ctx, "RemoteHelp: "+approvalText(a)+" [y/N] ", false)
+	return askTTY(ctx, "NewHelp: "+approvalText(a)+" [y/N] ", false)
 }
 
 // ConfirmPermanent asks whether to set up permanent access; the default is
 // No.
 func (DialogApprover) ConfirmPermanent(ctx context.Context, r PermanentRequest) (bool, error) {
-	return askTTY(ctx, "RemoteHelp: "+permanentText(r)+" [y/N] ", false)
+	return askTTY(ctx, "NewHelp: "+permanentText(r)+" [y/N] ", false)
 }
 
 func askTTY(ctx context.Context, prompt string, def bool) (bool, error) {

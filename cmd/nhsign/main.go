@@ -1,9 +1,9 @@
-// Command rhsign makes RemoteHelp's release key and signs and checks update
+// Command nhsign makes NewHelp's release key and signs and checks update
 // manifests. Run it only on the owner's own PC:
 //
-//	rhsign keygen --out DIR
-//	rhsign sign   --key FILE --exe FILE --version V [--url /v1/update/helper.exe] --out FILE
-//	rhsign verify --pub BASE64 --manifest FILE [--exe FILE]
+//	nhsign keygen --out DIR
+//	nhsign sign   --key FILE --exe FILE --version V [--url /v1/update/helper.exe] --out FILE
+//	nhsign verify --pub BASE64 --manifest FILE [--exe FILE]
 package main
 
 import (
@@ -30,7 +30,7 @@ func main() {
 
 func run(args []string, stdout, stderr io.Writer) int {
 	if len(args) == 0 {
-		fmt.Fprintln(stderr, "usage: rhsign keygen|sign|verify [flags]")
+		fmt.Fprintln(stderr, "usage: nhsign keygen|sign|verify [flags]")
 		return 2
 	}
 	var err error
@@ -42,7 +42,7 @@ func run(args []string, stdout, stderr io.Writer) int {
 	case "verify":
 		err = verify(args[1:], stdout, stderr)
 	default:
-		fmt.Fprintf(stderr, "rhsign: unknown command %q (want keygen, sign or verify)\n", args[0])
+		fmt.Fprintf(stderr, "nhsign: unknown command %q (want keygen, sign or verify)\n", args[0])
 		return 2
 	}
 	switch {
@@ -51,13 +51,13 @@ func run(args []string, stdout, stderr io.Writer) int {
 	case errors.Is(err, flag.ErrHelp):
 		return 2
 	default:
-		fmt.Fprintln(stderr, "rhsign:", err)
+		fmt.Fprintln(stderr, "nhsign:", err)
 		return 1
 	}
 }
 
 func newFlags(name string, stderr io.Writer) *flag.FlagSet {
-	fs := flag.NewFlagSet("rhsign "+name, flag.ContinueOnError)
+	fs := flag.NewFlagSet("nhsign "+name, flag.ContinueOnError)
 	fs.SetOutput(stderr)
 	return fs
 }

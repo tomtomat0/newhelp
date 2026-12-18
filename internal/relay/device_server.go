@@ -47,13 +47,13 @@ type deviceMsg struct {
 
 // deviceAuthMessage is what a device signs to prove it holds its key.
 func deviceAuthMessage(id string, nonce []byte) []byte {
-	return append([]byte("rh-device-auth-v1\x00"+id+"\x00"), nonce...)
+	return append([]byte("nh-device-auth-v1\x00"+id+"\x00"), nonce...)
 }
 
 // forgetMessage is what a device signs to ask the relay to forget it. ts is
 // the RFC 3339 UTC time as sent.
 func forgetMessage(id, ts string) []byte {
-	return []byte("rh-device-forget-v1\x00" + id + "\x00" + ts)
+	return []byte("nh-device-forget-v1\x00" + id + "\x00" + ts)
 }
 
 // deviceConn is the authenticated control socket of one online device.

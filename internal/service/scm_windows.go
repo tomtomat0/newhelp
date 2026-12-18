@@ -10,11 +10,11 @@ import (
 	"github.com/tomtomat0/newhelp/internal/install"
 )
 
-// ErrNoService means the RemoteHelp service is not installed (permanent
+// ErrNoService means the NewHelp service is not installed (permanent
 // access is not on).
-var ErrNoService = errors.New("service: the RemoteHelp service is not installed")
+var ErrNoService = errors.New("service: the NewHelp service is not installed")
 
-// ServicePID is the process ID of the running RemoteHelp service, for
+// ServicePID is the process ID of the running NewHelp service, for
 // DialPipe. Any user may ask. It returns ErrNoService if there is no such
 // service, and an error if it is not running.
 func ServicePID() (uint32, error) { return servicePID(install.ServiceName) }

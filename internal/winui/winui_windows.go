@@ -292,7 +292,7 @@ type Window struct {
 	gone      chan struct{} // closed once the window is destroyed
 }
 
-const className = "RemoteHelpWindow"
+const className = "NewHelpWindow"
 
 var (
 	classOnce sync.Once

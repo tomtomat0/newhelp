@@ -18,7 +18,7 @@ import (
 // another user before the session exists (the part would then refuse that
 // server and the client would see no tray icon and could not turn off).
 // Each time the service serves a session's pipe it therefore makes up a
-// name nobody can guess, `\\.\pipe\RemoteHelp.<session ID>.<32 random hex>`,
+// name nobody can guess, `\\.\pipe\NewHelp.<session ID>.<32 random hex>`,
 // makes its first instance (FILE_FLAG_FIRST_PIPE_INSTANCE: never joining an
 // instance someone else made), and only then publishes it. The part gets
 // the name on its command line (`agent --pipe NAME`, set by the service with
@@ -31,7 +31,7 @@ import (
 // the session.
 var ErrNoPipe = errors.New("service: no pipe is published for this session")
 
-const pipePrefix = `\\.\pipe\RemoteHelp.`
+const pipePrefix = `\\.\pipe\NewHelp.`
 
 // NewPipeName makes up a pipe name for session sessionID: 128 random bits.
 func NewPipeName(sessionID uint32) (string, error) {
@@ -85,10 +85,10 @@ type RegistryPipes struct {
 	SDDL string
 }
 
-// PipeRegistry is the production directory: HKLM\SOFTWARE\RemoteHelp\Pipes
+// PipeRegistry is the production directory: HKLM\SOFTWARE\NewHelp\Pipes
 // (the 64-bit view), with PipesKeySDDL.
 func PipeRegistry() *RegistryPipes {
-	return &RegistryPipes{Root: registry.LOCAL_MACHINE, Path: `SOFTWARE\RemoteHelp\Pipes`, SDDL: PipesKeySDDL}
+	return &RegistryPipes{Root: registry.LOCAL_MACHINE, Path: `SOFTWARE\NewHelp\Pipes`, SDDL: PipesKeySDDL}
 }
 
 func valueName(sessionID uint32) string { return strconv.FormatUint(uint64(sessionID), 10) }

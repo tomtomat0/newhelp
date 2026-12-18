@@ -2,13 +2,13 @@
 
 > **For agentic workers:** REQUIRED SUB-SKILL: Use superpowers:subagent-driven-development (recommended) or superpowers:executing-plans to implement this plan task-by-task. Steps use checkbox (`- [ ]`) syntax for tracking.
 
-**Goal:** Give every RemoteHelp window a clean, modern look (light/dark/high contrast), a start screen shown before UAC, an install/uninstall wizard, one styled dialog instead of message boxes, and an app icon with version information.
+**Goal:** Give every NewHelp window a clean, modern look (light/dark/high contrast), a start screen shown before UAC, an install/uninstall wizard, one styled dialog instead of message boxes, and an app icon with version information.
 
 **Architecture:** Keep `internal/winui` and real Win32 child windows. Paint them ourselves: palette tokens, GDI+ through `gdiplus.dll`'s flat API for rounded shapes, comctl32 custom draw for check boxes, and owner draw for buttons and the list. Screens in `internal/helper`, `internal/agent` and `internal/supporter` then only change how they build and lay out controls. A standard-library tool writes the icon and version resources into a `.syso` at build time.
 
 **Tech Stack:** Go 1.27, `golang.org/x/sys/windows` (syscall to user32, gdi32, gdiplus, dwmapi, uxtheme, advapi32), standard `image`/`image/png`, PowerShell build script.
 
-**Spec:** `docs/superpowers/specs/2026-11-29-remotehelp-modern-ui-design.md` (read it; the mockup is `docs/superpowers/ui-mockups/light-all-screens.html`).
+**Spec:** `docs/superpowers/specs/2026-11-29-newhelp-modern-ui-design.md` (read it; the mockup is `docs/superpowers/ui-mockups/light-all-screens.html`).
 
 ## Global Constraints
 
@@ -25,7 +25,7 @@
 
 ## Review Focus
 
-1. Windows switches between light, dark or high contrast while a RemoteHelp window is open: the window repaints in the new palette at once (Task 1 test `TestSettingChangeRepaints`).
+1. Windows switches between light, dark or high contrast while a NewHelp window is open: the window repaints in the new palette at once (Task 1 test `TestSettingChangeRepaints`).
 2. Long German texts and long supporter names or notes at 200 % scaling: text wraps inside its card, and no control overlaps another or leaves the window (Tasks 9–11 tests using `winui.Overlaps`).
 3. Allow during its greyed delay, and keyboard focus on owner-drawn buttons: the disabled look differs from the enabled look, and the focus ring is drawn for keyboard focus (Task 2 tests `TestButtonColorsDisabledDiffer`, `TestFocusRingFromKeyboard`).
 4. UAC cancelled on the start screen or on the install/uninstall confirm page: the window stays, shows `admin_needed`, and a second click tries again (Task 8 test `TestStartElevationCancelled`).
@@ -191,20 +191,20 @@
   - `cmd/mkwinres -version X.Y.Z -desc TEXT -orig NAME -connected -out FILE`: groups 1 (app) and, with `-connected`, 2 (connected) at sizes 16, 20, 24, 32, 40, 48, 64, 256.
   - `func appIcon(group uint16, size int) uintptr` (`LoadImageW` from the exe's module; falls back to `IDI_APPLICATION` for group 1 and `IDI_INFORMATION` for group 2). Window classes use group 1 (big and small). Tray: `TrayIdle` → group 1, `TrayConnected` → group 2, at `GetSystemMetricsForDpi(SM_CXSMICON)`.
 - `build.ps1`:
-  - Before building helper, run `go run ./cmd/mkwinres -version $Version -desc RemoteHelp -orig helper.exe -connected -out cmd/helper/rsrc_windows_amd64.syso`. For supporter, run it with `-desc "RemoteHelp Supporter" -orig supporter.exe -out cmd/supporter/rsrc_windows_amd64.syso`.
+  - Before building helper, run `go run ./cmd/mkwinres -version $Version -desc NewHelp -orig helper.exe -connected -out cmd/helper/rsrc_windows_amd64.syso`. For supporter, run it with `-desc "NewHelp Supporter" -orig supporter.exe -out cmd/supporter/rsrc_windows_amd64.syso`.
   - Delete both `.syso` files after the build (they are git-ignored).
-  - After building, copy `bin\helper.exe` to `bin\RemoteHelp.exe` and print its size too. `-Release` keeps `helper.exe` as today.
+  - After building, copy `bin\helper.exe` to `bin\NewHelp.exe` and print its size too. `-Release` keeps `helper.exe` as today.
 - [ ] **Step 1: Write failing tests** (`winres_test.go`, portable):
   - `TestDrawIcon`: size 32 → corner pixel (0,0) transparent; centre of the ring's stroke white; (16, 2) accent blue.
   - `TestDrawIconConnected`: the pixel at (0.78·256, 0.78·256) is green.
   - `TestICORoundTrip`: `ICO` of sizes 16 and 256 → the header count is 2; each directory entry points to bytes that `png.Decode` reads at the right size (256 is stored as 0 in the directory).
-  - `TestSysoRoundTrip`: parse the COFF back (machine 0x8664, one `.rsrc` section, resource directory types 3, 14 and 16). Group 2 exists when given. The version block contains UTF-16 "FileDescription" → "RemoteHelp" and "FileVersion" → "1.2.3.0", and the fixed file info has FileVersionMS 0x00010002 and LS 0x00030000.
+  - `TestSysoRoundTrip`: parse the COFF back (machine 0x8664, one `.rsrc` section, resource directory types 3, 14 and 16). Group 2 exists when given. The version block contains UTF-16 "FileDescription" → "NewHelp" and "FileVersion" → "1.2.3.0", and the fixed file info has FileVersionMS 0x00010002 and LS 0x00030000.
   - `TestSysoBadVersion`: "1.2" → error.
   - `icon_windows_test.go` `TestAppIconFallback`: in the test binary (no resources) `appIcon(1, 32)` and `appIcon(2, 16)` return non-zero handles.
 - [ ] **Step 2: Run** `go test ./internal/winres ./internal/winui -run "Icon|ICO|Syso"`. Expected: FAIL.
 - [ ] **Step 3: Implement.** Resource directory layout follows the PE/COFF spec: three directory levels (type, name, language); data entries' RVAs relocated with `IMAGE_REL_AMD64_ADDR32NB` relocations against the section symbol.
-- [ ] **Step 4: Run** `go test ./internal/winres ./internal/winui`, then `.\scripts\build.ps1 -Version 1.0.0`. Then run `(Get-Item bin\helper.exe).VersionInfo | Format-List FileDescription,FileVersion` and check the icon in Explorer. Expected: tests PASS; "RemoteHelp", "1.0.0.0"; `bin\RemoteHelp.exe` exists; `bin\helper.exe` ≤ 12 MB; `git status` shows no `.syso`.
-- [ ] **Step 5: Commit** `feat: app icon and version resource; RemoteHelp.exe as the client download`
+- [ ] **Step 4: Run** `go test ./internal/winres ./internal/winui`, then `.\scripts\build.ps1 -Version 1.0.0`. Then run `(Get-Item bin\helper.exe).VersionInfo | Format-List FileDescription,FileVersion` and check the icon in Explorer. Expected: tests PASS; "NewHelp", "1.0.0.0"; `bin\NewHelp.exe` exists; `bin\helper.exe` ≤ 12 MB; `git status` shows no `.syso`.
+- [ ] **Step 5: Commit** `feat: app icon and version resource; NewHelp.exe as the client download`
 
 ### Task 6: Install and uninstall report their steps
 
@@ -247,7 +247,7 @@
   - `type SetupOptions struct { Lang, Version string; X, Y int /* top-left in pixels; both 0 = centre */; Hidden bool }`
   - `func NewSetupWindow(o SetupOptions) (*SetupWindow, error)`: 440 × 380 DIPs. Every method is safe from any goroutine (posts to the UI thread).
   - `func (s *SetupWindow) ShowStart(showInstall bool, onHelp, onInstall func())`:
-    - title "RemoteHelp" (StyleTitle), `start_sub` (muted);
+    - title "NewHelp" (StyleTitle), `start_sub` (muted);
     - Choice buttons `start_help`/`start_help_desc` and, if `showInstall`, `start_install`/`start_install_desc`;
     - footer `version` (small, muted). Focus on the first choice; no default.
   - `func (s *SetupWindow) ShowInstallConfirm(dir string, onInstall, onCancel func())`:
@@ -275,26 +275,26 @@
 | `cancel` | Cancel | Abbrechen |
 | `close` | Close | Schließen |
 | `try_again` | Try again | Erneut versuchen |
-| `inst_title` | Install RemoteHelp | RemoteHelp installieren |
-| `inst_text` | RemoteHelp will be installed in Program Files and added to the Start menu. Installing alone gives nobody access to this PC. | RemoteHelp wird unter „Programme“ installiert und im Startmenü eingetragen. Die Installation allein gibt niemandem Zugriff auf diesen PC. |
+| `inst_title` | Install NewHelp | NewHelp installieren |
+| `inst_text` | NewHelp will be installed in Program Files and added to the Start menu. Installing alone gives nobody access to this PC. | NewHelp wird unter „Programme“ installiert und im Startmenü eingetragen. Die Installation allein gibt niemandem Zugriff auf diesen PC. |
 | `inst_location` | Location: %s | Ort: %s |
 | `inst_button` | Install | Installieren |
 | `inst_running` | Installing… | Wird installiert … |
 | `inst_step_copy` | Copy the program | Programm kopieren |
 | `inst_step_shortcut` | Add to the Start menu | Im Startmenü eintragen |
 | `inst_step_entry` | Register in Apps & features | In „Apps & Features“ eintragen |
-| `inst_done_title` | RemoteHelp is installed | RemoteHelp ist installiert |
-| `open_app` | Open RemoteHelp | RemoteHelp öffnen |
+| `inst_done_title` | NewHelp is installed | NewHelp ist installiert |
+| `open_app` | Open NewHelp | NewHelp öffnen |
 | `inst_failed_title` | Installation failed | Installation fehlgeschlagen |
-| `uninst_title` | Remove RemoteHelp | RemoteHelp entfernen |
-| `uninst_text` | RemoteHelp and permanent access will be removed from this PC. The activity log stays. | RemoteHelp und der dauerhafte Zugang werden von diesem PC entfernt. Das Aktivitätsprotokoll bleibt erhalten. |
+| `uninst_title` | Remove NewHelp | NewHelp entfernen |
+| `uninst_text` | NewHelp and permanent access will be removed from this PC. The activity log stays. | NewHelp und der dauerhafte Zugang werden von diesem PC entfernt. Das Aktivitätsprotokoll bleibt erhalten. |
 | `uninst_button` | Remove | Entfernen |
 | `uninst_running` | Removing… | Wird entfernt … |
 | `uninst_step_service` | Stop the background service | Hintergrunddienst beenden |
 | `uninst_step_access` | Turn off permanent access | Dauerhaften Zugang ausschalten |
 | `uninst_step_shortcuts` | Remove Start menu entries | Startmenü-Einträge entfernen |
 | `uninst_step_entry` | Remove from Apps & features | Aus „Apps & Features“ entfernen |
-| `uninst_done_title` | RemoteHelp was removed | RemoteHelp wurde entfernt |
+| `uninst_done_title` | NewHelp was removed | NewHelp wurde entfernt |
 | `uninst_failed_title` | Removal incomplete | Entfernen unvollständig |
 
   If a key with one of these names already exists with a different text, stop and report it (NEEDS_CONTEXT) instead of overwriting it.
@@ -389,13 +389,13 @@
   - Existing tests: update only layout numbers and the removed install link.
 - [ ] **Step 2: Run** `go test ./internal/helper`. Expected: the new tests FAIL.
 - [ ] **Step 3: Implement.**
-- [ ] **Step 4: Add the `uishots` test** `TestShotsHelper`. With `RH_SHOTS_DIR` set, render:
+- [ ] **Step 4: Add the `uishots` test** `TestShotsHelper`. With `NH_SHOTS_DIR` set, render:
   - each state and the setup window's pages (start, install confirm, progress mid-way, done, failed, uninstall confirm);
   - in light, dark and high contrast (`SetPaletteForTest`), at DPI 96 and 192;
-  - into `$RH_SHOTS_DIR/helper-<state>-<palette>-<dpi>.png` via `winui.Capture`.
+  - into `$NH_SHOTS_DIR/helper-<state>-<palette>-<dpi>.png` via `winui.Capture`.
 
   It skips when the variable is unset.
-- [ ] **Step 5: Run** `go test ./internal/helper` and `go test -tags uishots ./internal/helper -run TestShots` with `RH_SHOTS_DIR` set to a temp folder. Look at three of the PNGs (light 96 connected, dark 192 question, high contrast code) and compare them with the mockup. Expected: PASS; the shots match the mockup's layout.
+- [ ] **Step 5: Run** `go test ./internal/helper` and `go test -tags uishots ./internal/helper -run TestShots` with `NH_SHOTS_DIR` set to a temp folder. Look at three of the PNGs (light 96 connected, dark 192 question, high contrast code) and compare them with the mockup. Expected: PASS; the shots match the mockup's layout.
 - [ ] **Step 6: Commit** `feat(helper): modern look for the code and session window`
 
 ### Task 10: Restyle the session part (banner, activity, End, summary, fallback)
@@ -457,10 +457,10 @@
 
 **Interfaces:**
 - Consumes: everything above.
-- [ ] **Step 1: Write** `scripts/shots.ps1`. It sets `RH_SHOTS_DIR` to `docs\superpowers\ui-screenshots`, clears the PNGs there, and runs `go test -tags uishots -count=1 -run TestShots ./internal/helper ./internal/agent ./internal/supporter`.
+- [ ] **Step 1: Write** `scripts/shots.ps1`. It sets `NH_SHOTS_DIR` to `docs\superpowers\ui-screenshots`, clears the PNGs there, and runs `go test -tags uishots -count=1 -run TestShots ./internal/helper ./internal/agent ./internal/supporter`.
 - [ ] **Step 2: Run it.** Expected: PNGs for every state × {light, dark, hc} × {96, 192}.
 - [ ] **Step 3: Update `README.md`:**
-  - The client receives `RemoteHelp.exe` (built with `REMOTEHELP_RELAY`) and double-clicks it: the start screen, then Get help now or Install.
+  - The client receives `NewHelp.exe` (built with `NEWHELP_RELAY`) and double-clicks it: the start screen, then Get help now or Install.
   - Installing: the wizard.
   - Uninstalling: Apps & features → the wizard.
   - Smoke tests:
@@ -468,7 +468,7 @@
     - check light, dark and high contrast once each;
     - add a Narrator pass over the start screen and the code window (every button and check box is announced by name);
     - the icon in Explorer, the taskbar, the tray (idle and connected), the Start menu and Apps & features;
-    - UAC shows "RemoteHelp" as the program name, with "Unknown publisher" until M4.
+    - UAC shows "NewHelp" as the program name, with "Unknown publisher" until M4.
   - Remove the `.cmd` launcher advice. For a test build with no relay built in, use `--relay`.
 - [ ] **Step 4: Update the follow-ups doc** with a section "Modern UI follow-ups":
   - the new texts awaiting sign-off (every key from Tasks 4 and 7, both languages);

@@ -25,21 +25,21 @@ func TestNewPipeName(t *testing.T) {
 	if a == b {
 		t.Fatal("two names are the same")
 	}
-	if !strings.HasPrefix(a, `\\.\pipe\RemoteHelp.3.`) || len(a) != len(`\\.\pipe\RemoteHelp.3.`)+32 {
+	if !strings.HasPrefix(a, `\\.\pipe\NewHelp.3.`) || len(a) != len(`\\.\pipe\NewHelp.3.`)+32 {
 		t.Fatalf("name %q", a)
 	}
 	if !ValidPipeName(3, a) || ValidPipeName(4, a) {
 		t.Fatalf("ValidPipeName(%q) wrong", a)
 	}
 	for _, bad := range []string{
-		`\\.\pipe\RemoteHelp.3`, // the old fixed name
-		`\\.\pipe\RemoteHelp.3.`,
-		`\\.\pipe\RemoteHelp.3.0123456789abcdef0123456789abcdeF`,
-		`\\.\pipe\RemoteHelp.3.0123456789abcdef0123456789abcde`,
-		`\\.\pipe\RemoteHelp.3.0123456789abcdef0123456789abcdef0`,
-		`\\.\pipe\RemoteHelp.33.0123456789abcdef0123456789abcdef`,
+		`\\.\pipe\NewHelp.3`, // the old fixed name
+		`\\.\pipe\NewHelp.3.`,
+		`\\.\pipe\NewHelp.3.0123456789abcdef0123456789abcdeF`,
+		`\\.\pipe\NewHelp.3.0123456789abcdef0123456789abcde`,
+		`\\.\pipe\NewHelp.3.0123456789abcdef0123456789abcdef0`,
+		`\\.\pipe\NewHelp.33.0123456789abcdef0123456789abcdef`,
 		`\\.\pipe\Other.3.0123456789abcdef0123456789abcdef`,
-		`\\.\pipe\RemoteHelp.3.0123456789abcdef 123456789abcdef`,
+		`\\.\pipe\NewHelp.3.0123456789abcdef 123456789abcdef`,
 	} {
 		if ValidPipeName(3, bad) {
 			t.Errorf("ValidPipeName(%q) = true", bad)
@@ -149,7 +149,7 @@ func testRegistry(t *testing.T) *RegistryPipes {
 	t.Helper()
 	b := make([]byte, 8)
 	rand.Read(b)
-	base := `Software\RemoteHelpTest-` + hex.EncodeToString(b)
+	base := `Software\NewHelpTest-` + hex.EncodeToString(b)
 	r := &RegistryPipes{Root: registry.CURRENT_USER, Path: base + `\Pipes`,
 		SDDL: PipesKeySDDL + "(A;OICI;KA;;;" + ownSID(t) + ")"}
 	t.Cleanup(func() {
@@ -160,7 +160,7 @@ func testRegistry(t *testing.T) *RegistryPipes {
 }
 
 func TestRegistryPipes(t *testing.T) {
-	if p := PipeRegistry(); p.Root != registry.LOCAL_MACHINE || p.Path != `SOFTWARE\RemoteHelp\Pipes` || p.SDDL != PipesKeySDDL {
+	if p := PipeRegistry(); p.Root != registry.LOCAL_MACHINE || p.Path != `SOFTWARE\NewHelp\Pipes` || p.SDDL != PipesKeySDDL {
 		t.Fatalf("production directory %+v", p)
 	}
 	if !strings.Contains(PipesKeySDDL, "(A;OICI;KR;;;BU)") || strings.Contains(PipesKeySDDL, "KA;;;BU") || !strings.HasPrefix(PipesKeySDDL, "D:P") {
@@ -210,7 +210,7 @@ func TestRegistryPipes(t *testing.T) {
 		t.Fatalf("after Unpublish: %v", err)
 	}
 	// A value that is not a pipe name of the session is refused.
-	r.Publish(2, `\\.\pipe\RemoteHelp.2`)
+	r.Publish(2, `\\.\pipe\NewHelp.2`)
 	if got, err := r.Lookup(2); err == nil {
 		t.Fatalf("Lookup of an old-style name = %q", got)
 	}
@@ -227,7 +227,7 @@ func TestRegistryPipes(t *testing.T) {
 func squat(t *testing.T, name string) (release func()) {
 	t.Helper()
 	cmd := exec.Command(os.Args[0], "-test.run=^TestSquatterProcess$")
-	cmd.Env = append(os.Environ(), "REMOTEHELP_SQUAT="+name)
+	cmd.Env = append(os.Environ(), "NEWHELP_SQUAT="+name)
 	stdin, err := cmd.StdinPipe()
 	if err != nil {
 		t.Fatal(err)
@@ -265,7 +265,7 @@ func squat(t *testing.T, name string) (release func()) {
 }
 
 // testSessionID is a session ID for pipe names only (the client check uses
-// the real one): no RemoteHelp service on this PC can hold its names.
+// the real one): no NewHelp service on this PC can hold its names.
 func testSessionID() uint32 {
 	b := make([]byte, 2)
 	rand.Read(b)
@@ -273,7 +273,7 @@ func testSessionID() uint32 {
 }
 
 // TestSessionPipeOldNameSquatted (I2): another user holding the old fixed
-// name of a session (`RemoteHelp.<session ID>`), made before the session
+// name of a session (`NewHelp.<session ID>`), made before the session
 // existed, no longer matters: the service serves the session under a new
 // random name, published once its first instance is made, and the part
 // reaches the service there. Each start makes up another name.

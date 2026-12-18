@@ -10,7 +10,7 @@ import (
 )
 
 // FallbackUI is what the session part shows when it cannot reach a
-// verified RemoteHelp service (another program holds the pipe, or there is
+// verified NewHelp service (another program holds the pipe, or there is
 // no pipe) although the service is installed: permanent access may be on,
 // so the client must still see a tray icon, saying so honestly, with a
 // way to read what it means and to try turning permanent access off. It

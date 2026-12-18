@@ -8,14 +8,14 @@ $dir = Join-Path $root 'docs\superpowers\ui-screenshots'
 New-Item -ItemType Directory -Force -Path $dir | Out-Null
 Get-ChildItem -LiteralPath $dir -Filter *.png -File | Remove-Item -Force
 
-$old = $env:RH_SHOTS_DIR
-$env:RH_SHOTS_DIR = $dir
+$old = $env:NH_SHOTS_DIR
+$env:NH_SHOTS_DIR = $dir
 Push-Location $root
 try {
     go test -tags uishots -p 1 -count=1 -run TestShots ./internal/helper ./internal/agent ./internal/supporter
     if ($LASTEXITCODE -ne 0) { throw "go test failed with exit code $LASTEXITCODE" }
 } finally {
     Pop-Location
-    if ($null -eq $old) { Remove-Item Env:RH_SHOTS_DIR -ErrorAction SilentlyContinue } else { $env:RH_SHOTS_DIR = $old }
+    if ($null -eq $old) { Remove-Item Env:NH_SHOTS_DIR -ErrorAction SilentlyContinue } else { $env:NH_SHOTS_DIR = $old }
 }
 (Get-ChildItem -LiteralPath $dir -Filter *.png).Count.ToString() + ' screenshots in ' + $dir

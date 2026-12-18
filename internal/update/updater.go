@@ -68,7 +68,7 @@ type Files interface {
 	Exists(p string) bool
 }
 
-// SCM is the RemoteHelp service, as the watchdog sees it.
+// SCM is the NewHelp service, as the watchdog sees it.
 type SCM interface {
 	// Stop stops the service and waits up to timeout until it has
 	// stopped; not running is not an error.
@@ -349,7 +349,7 @@ func FileMatches(p, sum string, size int64) error {
 // Confirm is the service's Deps.OnRelayReady: the relay answered, so this
 // version works. If it is the version a swap was waiting for, update.json
 // says so (the watchdog stops waiting), the activity log gets "Updated
-// RemoteHelp to X" once, and the Apps & features version is brought up to
+// NewHelp to X" once, and the Apps & features version is brought up to
 // date.
 func (u *Updater) Confirm() {
 	u.mu.Lock()
@@ -394,7 +394,7 @@ func (u *Updater) report() {
 	}
 }
 
-// reportLocked logs "Update to X failed; RemoteHelp Y was restored" once if
+// reportLocked logs "Update to X failed; NewHelp Y was restored" once if
 // p says the watchdog restored this version, clearing Failed and Restored,
 // and returns p as saved (an error if it could not be saved). u.mu is held.
 func (u *Updater) reportLocked(p Pending) (Pending, error) {

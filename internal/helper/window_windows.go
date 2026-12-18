@@ -115,7 +115,7 @@ func NewWindowUI(lang string, noAdmin bool) (*WindowUI, error) {
 func newWindowUI(lang string, noAdmin, hidden bool) (*WindowUI, error) {
 	u := &WindowUI{lang: lang, done: make(chan struct{}), mode: proto.ModeSupervised,
 		allowDelay: allowDelay, permDelay: PermanentAllowDelay}
-	title := "RemoteHelp"
+	title := "NewHelp"
 	if noAdmin {
 		title = u.text("title_no_admin")
 	}

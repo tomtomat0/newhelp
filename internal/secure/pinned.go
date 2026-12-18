@@ -16,13 +16,13 @@ import (
 // supporter (RoleSupporter) each know the other's Ed25519 public key from the
 // pairing, and the supporter knows the device ID. Messages:
 //
-//	M1 supporter->device  37 B:  "RHP1" | 0x01 | eS[32]                  (X25519 ephemeral)
-//	M2 device->supporter 101 B:  "RHP1" | 0x02 | eD[32] | sigD[64]
-//	M3 supporter->device  69 B:  "RHP1" | 0x03 | sigS[64]
+//	M1 supporter->device  37 B:  "NHP1" | 0x01 | eS[32]                  (X25519 ephemeral)
+//	M2 device->supporter 101 B:  "NHP1" | 0x02 | eD[32] | sigD[64]
+//	M3 supporter->device  69 B:  "NHP1" | 0x03 | sigS[64]
 //
-//	TH   = SHA-256("rh-pinned-v1\x00" | deviceID[16] | supporterPub[32] | devicePub[32] | eS | eD)
-//	sigD = Ed25519(deviceKey,    "rh-pinned-v1 device\x00"    | TH)   checked by the supporter before it sends M3
-//	sigS = Ed25519(supporterKey, "rh-pinned-v1 supporter\x00" | TH)   checked by the device before it returns
+//	TH   = SHA-256("nh-pinned-v1\x00" | deviceID[16] | supporterPub[32] | devicePub[32] | eS | eD)
+//	sigD = Ed25519(deviceKey,    "nh-pinned-v1 device\x00"    | TH)   checked by the supporter before it sends M3
+//	sigS = Ed25519(supporterKey, "nh-pinned-v1 supporter\x00" | TH)   checked by the device before it returns
 //	keys = HKDF-SHA256(secret = X25519(own e, peer e), salt = TH, info per direction, 32 B)
 //
 // Each side puts its pinned view of both public keys into TH, so a relay that
@@ -35,16 +35,16 @@ var ErrPeerKey = errors.New("the other side's key does not match the pairing")
 var errBadHandshake = errors.New("secure: bad handshake message")
 
 const (
-	pinnedMagic   = "RHP1"
+	pinnedMagic   = "NHP1"
 	pinnedM1      = 1
 	pinnedM2      = 2
 	pinnedM3      = 3
 	pinnedM1Len   = 4 + 1 + 32
 	pinnedM2Len   = 4 + 1 + 32 + ed25519.SignatureSize
 	pinnedM3Len   = 4 + 1 + ed25519.SignatureSize
-	pinnedTHLabel = "rh-pinned-v1\x00"
-	pinnedDevSig  = "rh-pinned-v1 device\x00"
-	pinnedSupSig  = "rh-pinned-v1 supporter\x00"
+	pinnedTHLabel = "nh-pinned-v1\x00"
+	pinnedDevSig  = "nh-pinned-v1 device\x00"
+	pinnedSupSig  = "nh-pinned-v1 supporter\x00"
 )
 
 // PinnedHandshake authenticates with pinned Ed25519 keys and returns the

@@ -20,14 +20,14 @@ import (
 // Application event log.
 const diagEventID = 1
 
-// runService is the `service` role: the RemoteHelp service, started by the
+// runService is the `service` role: the NewHelp service, started by the
 // service control manager as LocalSystem. Started any other way it does
 // nothing (exit code 2).
 //
 // The client's activity log is activity.log in the data folder, in the
 // language the PC was paired in. The service's own problems (a file in the
 // data folder that could not be read or written, a pipe that could not be
-// made) go to the Application event log under the source "RemoteHelp",
+// made) go to the Application event log under the source "NewHelp",
 // which lies outside the data folder, so a folder that fails is still
 // reported; the source is not registered, so Event Viewer shows each
 // message after a note that its description is missing.

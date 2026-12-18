@@ -25,11 +25,11 @@ import (
 )
 
 // uninstallKey is the Apps & features entry under HKLM.
-const uninstallKey = `SOFTWARE\Microsoft\Windows\CurrentVersion\Uninstall\RemoteHelp`
+const uninstallKey = `SOFTWARE\Microsoft\Windows\CurrentVersion\Uninstall\NewHelp`
 
 // Service settings (Decision 23).
 const (
-	serviceDisplayName = "RemoteHelp"
+	serviceDisplayName = "NewHelp"
 	serviceDescription = "Dauerhafter Zugang für Ihren Helfer / Permanent access for your supporter"
 	serviceArg         = "service"
 	recoveryReset      = 24 * 60 * 60 // seconds: the failure count starts again after a day

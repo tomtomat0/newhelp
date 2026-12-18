@@ -486,9 +486,9 @@ func TestWindowUIFinished(t *testing.T) {
 		{"denied", ErrDenied, "You did not allow the connection."},
 		{"ended", nil, "Session ended."},
 		{"relay down", fmt.Errorf("%w: dial tcp: refused", ErrRelayUnreachable),
-			"RemoteHelp could not reach its server. Please check the internet connection and try again."},
+			"NewHelp could not reach its server. Please check the internet connection and try again."},
 		{"other error", errors.New("helper: first message was not start"),
-			"Something went wrong. Please close RemoteHelp and start it again."},
+			"Something went wrong. Please close NewHelp and start it again."},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			u := newTestWindowUI(t, "en")
@@ -545,7 +545,7 @@ func TestWindowUIFinishedGerman(t *testing.T) {
 	u := newTestWindowUI(t, "de")
 	u.Finished(fmt.Errorf("%w: x", ErrRelayUnreachable))
 	onUI(t, u, func() {
-		if got, want := u.status.Text(), "RemoteHelp konnte seinen Server nicht erreichen. Bitte prüfen Sie die Internetverbindung und versuchen Sie es erneut."; got != want {
+		if got, want := u.status.Text(), "NewHelp konnte seinen Server nicht erreichen. Bitte prüfen Sie die Internetverbindung und versuchen Sie es erneut."; got != want {
 			t.Errorf("status %q, want %q", got, want)
 		}
 		if got := u.end.Text(); got != "Schließen" {

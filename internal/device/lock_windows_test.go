@@ -10,7 +10,7 @@ func testLock(t *testing.T, sddl string) *FileLock {
 	t.Helper()
 	user := currentUserSID(t)
 	return &FileLock{
-		Dir:     filepath.Join(t.TempDir(), "RemoteHelp"),
+		Dir:     filepath.Join(t.TempDir(), "NewHelp"),
 		SDDL:    sddl,
 		DirSDDL: DataDirDACL + "(A;OICI;FA;;;" + user + ")",
 		Trusted: func(sid string) bool { return sid == user || TrustedSID(sid) },

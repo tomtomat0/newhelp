@@ -1,4 +1,4 @@
-// Package winres draws the RemoteHelp icon and writes Windows resources
+// Package winres draws the NewHelp icon and writes Windows resources
 // (icons and version information) as a COFF object that the Go linker picks
 // up as rsrc_windows_amd64.syso. It uses only the standard library and builds
 // on every platform.

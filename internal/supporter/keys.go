@@ -41,7 +41,7 @@ const (
 	exportN  = 32768
 	exportR  = 8
 	exportP  = 1
-	exportAD = "rh-supporter-export-v1"
+	exportAD = "nh-supporter-export-v1"
 )
 
 // KeyPath is where the supporter's long-term key is kept: supporter.key next

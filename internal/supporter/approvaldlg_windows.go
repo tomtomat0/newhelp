@@ -141,7 +141,7 @@ func runApprovalDialog(ctx context.Context, a Approval, delay time.Duration, hid
 func newApprovalDialog(a Approval, hidden bool) (*approvalDialog, error) {
 	d := &approvalDialog{answer: make(chan bool, 1)}
 	w, err := winui.NewWindow(winui.Options{
-		Title:     "RemoteHelp – approve change?",
+		Title:     "NewHelp – approve change?",
 		Width:     dlgWidth,
 		Height:    dlgHeight,
 		TopMost:   true,

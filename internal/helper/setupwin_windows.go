@@ -28,7 +28,7 @@ type SetupOptions struct {
 	// X and Y are the window's top-left corner in pixels; both 0 centres it.
 	X, Y   int
 	Hidden bool
-	// Caption is the window's title bar text; "" is "RemoteHelp". Only the start
+	// Caption is the window's title bar text; "" is "NewHelp". Only the start
 	// page and the confirm pages change it.
 	Caption string
 }
@@ -81,7 +81,7 @@ type setupSpec struct {
 
 // Callbacks run on the UI thread and must not make synchronous winui calls
 // (Window().Call). Page() reflects a Show call only once it has run.
-// SetupWindow is RemoteHelp's start screen and install/uninstall wizard: one
+// SetupWindow is NewHelp's start screen and install/uninstall wizard: one
 // small window whose page is replaced as the flow goes on. Its methods may be
 // called from any goroutine; they hand the work to the UI thread with Post
 // (the callbacks run there, so they must not wait for the window). Create it
@@ -110,7 +110,7 @@ func NewSetupWindow(o SetupOptions) (*SetupWindow, error) {
 	s := &SetupWindow{lang: o.Lang, version: o.Version}
 	caption := o.Caption
 	if caption == "" {
-		caption = "RemoteHelp"
+		caption = "NewHelp"
 	}
 	w, err := winui.NewWindow(winui.Options{
 		Title:      caption,
@@ -385,8 +385,8 @@ func (s *SetupWindow) ShowStart(showInstall bool, onHelp, onInstall func()) {
 		s.choice[1].SetText(s.tr("start_install"))
 		s.choice[1].SetDescription(s.tr("start_install_desc"))
 		s.chAct = [2]func(){onHelp, onInstall}
-		s.w.SetTitle("RemoteHelp")
-		s.show(setupSpec{page: PageStart, heading: "RemoteHelp", body: s.tr("start_sub"),
+		s.w.SetTitle("NewHelp")
+		s.show(setupSpec{page: PageStart, heading: "NewHelp", body: s.tr("start_sub"),
 			choices: n, footer: true, focusBtn: -1, focusChoice: true})
 	})
 }

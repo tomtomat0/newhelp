@@ -173,7 +173,7 @@ func TestWatchdogRollback(t *testing.T) {
 	u := newURig(t, "1.0.0")
 	u.u.State, u.u.Lang, u.u.Pub = r.store, "de", nil
 	u.u.Loop(context.Background(), func() {})
-	want = []string{"Update auf 1.1.0 fehlgeschlagen; RemoteHelp 1.0.0 wurde wiederhergestellt"}
+	want = []string{"Update auf 1.1.0 fehlgeschlagen; NewHelp 1.0.0 wurde wiederhergestellt"}
 	if logs := u.Logs(); !slices.Equal(logs, want) {
 		t.Fatalf("logs %q, want %q", logs, want)
 	}

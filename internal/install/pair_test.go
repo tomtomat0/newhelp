@@ -309,7 +309,7 @@ func TestPairEnableFails(t *testing.T) {
 		if got := callsAfter(f.sys.Calls(), "CreateService"); !equal(got, want) {
 			t.Errorf("rollback calls %q, want %q", got, want)
 		}
-		if len(f.sys.Shortcuts()) != 1 { // RemoteHelp.lnk from Install stays
+		if len(f.sys.Shortcuts()) != 1 { // NewHelp.lnk from Install stays
 			t.Errorf("shortcuts %v", f.sys.Shortcuts())
 		}
 	})
@@ -358,7 +358,7 @@ func TestPairEnableFails(t *testing.T) {
 			t.Errorf("rollback calls %q, want %q", rollback, want)
 		}
 		if sc := f.sys.Shortcuts(); len(sc) != 2 {
-			t.Errorf("shortcuts %v, want RemoteHelp.lnk and the English turn-off entry", sc)
+			t.Errorf("shortcuts %v, want NewHelp.lnk and the English turn-off entry", sc)
 		}
 	})
 
@@ -453,7 +453,7 @@ func TestPairShortcutRelay(t *testing.T) {
 	if _, err := install.Pair(context.Background(), f.deps, "Anna", proto.PairRequest{PCName: "PC", SupporterKey: key}); err != nil {
 		t.Fatal(err)
 	}
-	if sc := f.sys.Shortcuts()[startMenu(f.sys, "RemoteHelp.lnk")]; sc.Args != `--relay "ws://10.0.0.5:8080"` {
+	if sc := f.sys.Shortcuts()[startMenu(f.sys, "NewHelp.lnk")]; sc.Args != `--relay "ws://10.0.0.5:8080"` {
 		t.Fatalf("Start menu entry %+v", sc)
 	}
 }

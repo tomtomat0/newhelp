@@ -1,4 +1,4 @@
-// Package helper implements the helpee side of a RemoteHelp session: it asks
+// Package helper implements the helpee side of a NewHelp session: it asks
 // the helpee to allow the supporter, then executes run requests while
 // enforcing the session mode and time limits.
 package helper

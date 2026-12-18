@@ -159,7 +159,7 @@ func (w *Watchdog) Run(ctx context.Context) error {
 	case err != nil:
 		return err
 	case confirmed:
-		w.logf("update: RemoteHelp %s runs (was %s)", p.To, p.From)
+		w.logf("update: NewHelp %s runs (was %s)", p.To, p.From)
 		return nil
 	}
 	return w.rollback(ctx, p, blame)
@@ -254,7 +254,7 @@ func (w *Watchdog) waitConfirm(ctx context.Context, p Pending, started time.Time
 			// a probe and a poll).
 			return false, false, nil
 		case up:
-			w.logf("update: the relay answers again; RemoteHelp %s gets %v more to reconnect", p.To, relayBackWindow)
+			w.logf("update: the relay answers again; NewHelp %s gets %v more to reconnect", p.To, relayBackWindow)
 			relayDown = false
 			deadline = now.Add(relayBackWindow)
 		default:
@@ -308,7 +308,7 @@ func (w *Watchdog) rollback(ctx context.Context, p Pending, blame bool) error {
 		// It confirmed after all, just before it was stopped (its Confirm
 		// has logged the update and set the Apps & features version): keep
 		// it and start it again.
-		w.logf("update: RemoteHelp %s confirmed just before it was stopped; it stays", p.To)
+		w.logf("update: NewHelp %s confirmed just before it was stopped; it stays", p.To)
 		if installed {
 			if err := w.SCM.Start(); err != nil {
 				w.logf("update: start the service again: %v", err)
@@ -330,7 +330,7 @@ func (w *Watchdog) rollback(ctx context.Context, p Pending, blame bool) error {
 	if err != nil {
 		// The new version stays: started, it may still confirm (update.json
 		// is left as it is for that).
-		err = fmt.Errorf("update: RemoteHelp %s could not be restored: %w", p.From, err)
+		err = fmt.Errorf("update: NewHelp %s could not be restored: %w", p.From, err)
 		w.logf("%v", err)
 		if installed {
 			if serr := w.SCM.Start(); serr != nil {
@@ -346,12 +346,12 @@ func (w *Watchdog) rollback(ctx context.Context, p Pending, blame bool) error {
 	w.save(next)
 	switch {
 	case !installed:
-		w.logf("update: the service was removed meanwhile; RemoteHelp %s is back in place, not started", p.From)
+		w.logf("update: the service was removed meanwhile; NewHelp %s is back in place, not started", p.From)
 		return nil
 	case blame:
-		w.logf("update: RemoteHelp %s did not confirm within %v; %s was restored and %s will not be tried again", p.To, ConfirmWindow, p.From, p.To)
+		w.logf("update: NewHelp %s did not confirm within %v; %s was restored and %s will not be tried again", p.To, ConfirmWindow, p.From, p.To)
 	default:
-		w.logf("update: the relay did not answer for %v; RemoteHelp %s was restored, %s may be tried again", MaxBlameWait, p.From, p.To)
+		w.logf("update: the relay did not answer for %v; NewHelp %s was restored, %s may be tried again", MaxBlameWait, p.From, p.To)
 	}
 	if err := w.SCM.Start(); err != nil {
 		w.logf("update: start the restored version: %v", err)

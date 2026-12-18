@@ -1,4 +1,4 @@
-// Command relay runs the RemoteHelp relay and manages its supporter accounts.
+// Command relay runs the NewHelp relay and manages its supporter accounts.
 //
 //	relay adduser --db accounts.json --name Tom
 //	relay serve --db accounts.json [--devices devices.json] [--updates DIR] --listen :8080 [--tls-cert f --tls-key f]
@@ -17,7 +17,7 @@ import (
 	"github.com/tomtomat0/newhelp/internal/relay"
 )
 
-const usage = `RemoteHelp relay
+const usage = `NewHelp relay
 
 Usage:
   relay adduser --db accounts.json --name Tom

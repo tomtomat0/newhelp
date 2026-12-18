@@ -1,9 +1,9 @@
-// Package update is RemoteHelp's signed automatic update: the manifest
+// Package update is NewHelp's signed automatic update: the manifest
 // format, and its signing and verification with the owner's release key.
 //
-// Format of manifest.json, which the relay serves and rhsign writes:
+// Format of manifest.json, which the relay serves and nhsign writes:
 //
-//	manifest.json = {"payload":"<base64 std of P>","sig":"<base64 std of Ed25519(releaseKey, "rh-update-v1\n" || P)>"}
+//	manifest.json = {"payload":"<base64 std of P>","sig":"<base64 std of Ed25519(releaseKey, "nh-update-v1\n" || P)>"}
 //	P (UTF-8 JSON, the exact signed bytes) =
 //	  {"product":"helper-windows-amd64","version":"1.4.0","sha256":"<64 lowercase hex>","size":<bytes>,"url":"/v1/update/helper.exe"}
 //
@@ -33,7 +33,7 @@ const (
 	Product = "helper-windows-amd64"
 	// SigContext is put in front of the payload before it is signed, so
 	// the key signs nothing else by accident.
-	SigContext = "rh-update-v1\n"
+	SigContext = "nh-update-v1\n"
 	// MaxSize is the largest update file, in bytes.
 	MaxSize = 32 << 20
 	// MaxManifest is the largest manifest.json, in bytes.

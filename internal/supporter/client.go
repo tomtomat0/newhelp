@@ -1,4 +1,4 @@
-// Package supporter is the supporter side of RemoteHelp: it connects to a
+// Package supporter is the supporter side of NewHelp: it connects to a
 // helpee's PC with the code they read out, runs PowerShell there, reads and
 // writes files, and takes screenshots. The decisions an AI agent must not
 // make on its own — the session mode and approving changes — are put to the

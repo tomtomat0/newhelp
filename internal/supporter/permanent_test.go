@@ -37,7 +37,7 @@ func newDeviceRig(t *testing.T) *rig {
 	appdata(t)
 	// Not t.TempDir: the relay may still write a last-seen time while the
 	// test's cleanup runs, which would make removing the folder fail.
-	dir, err := os.MkdirTemp("", "rh-relay-devices-")
+	dir, err := os.MkdirTemp("", "nh-relay-devices-")
 	if err != nil {
 		t.Fatal(err)
 	}

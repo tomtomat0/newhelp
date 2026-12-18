@@ -54,9 +54,9 @@ func newTestFallback(t *testing.T, lang, reason string, turnOff func()) (*Fallba
 // Loop.
 func TestFallbackTray(t *testing.T) {
 	for _, c := range []struct{ lang, tip, details, turnOff, info string }{
-		{"en", "RemoteHelp: permanent access may be on; the connection to the service failed.",
+		{"en", "NewHelp: permanent access may be on; the connection to the service failed.",
 			"What does this mean?", "Turn off permanent access", "your supporter may be able to connect"},
-		{"de", "RemoteHelp: Der dauerhafte Zugang ist vielleicht an; die Verbindung zum Dienst ist fehlgeschlagen.",
+		{"de", "NewHelp: Der dauerhafte Zugang ist vielleicht an; die Verbindung zum Dienst ist fehlgeschlagen.",
 			"Was bedeutet das?", "Dauerhaften Zugang ausschalten", "Ihr Helfer kann sich dann möglicherweise"},
 	} {
 		turnedOff := make(chan struct{}, 1)

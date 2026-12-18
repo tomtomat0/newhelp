@@ -26,7 +26,7 @@ func currentUserSID(t *testing.T) string {
 	return u.User.Sid.String()
 }
 
-// testActivityLog returns a log in base\RemoteHelp whose clock is fixed.
+// testActivityLog returns a log in base\NewHelp whose clock is fixed.
 // The tests run without administrator rights, so the user running them is
 // a trusted owner and, if userFull, also gets full control of the folder
 // (the folder's real access gives Users read only). The folder's access is
@@ -34,7 +34,7 @@ func currentUserSID(t *testing.T) string {
 func testActivityLog(t *testing.T, base string, userFull bool) *ActivityLog {
 	t.Helper()
 	user := currentUserSID(t)
-	l := NewActivityLog(filepath.Join(base, "RemoteHelp"), "de")
+	l := NewActivityLog(filepath.Join(base, "NewHelp"), "de")
 	l.now = func() time.Time { return time.Date(2026, 11, 25, 9, 30, 5, 0, time.Local) }
 	if userFull {
 		l.sddl = device.DataDirDACL + "(A;OICI;FA;;;" + user + ")"
@@ -215,12 +215,12 @@ func TestActivityLogFileOwner(t *testing.T) {
 	}
 }
 
-// TestActivityLogJunctionFolder: a RemoteHelp folder that is a junction
+// TestActivityLogJunctionFolder: a NewHelp folder that is a junction
 // (made by a user before the helper ran) is not written through: nothing is
 // logged for the run.
 func TestActivityLogJunctionFolder(t *testing.T) {
 	base, target := t.TempDir(), t.TempDir()
-	junction(t, filepath.Join(base, "RemoteHelp"), target)
+	junction(t, filepath.Join(base, "NewHelp"), target)
 	l := testActivityLog(t, base, true)
 	logLines(l, "line")
 	logLines(l, "line")
@@ -235,7 +235,7 @@ func TestActivityLogJunctionFolder(t *testing.T) {
 // not used.
 func TestActivityLogExistingFolder(t *testing.T) {
 	base := t.TempDir()
-	if err := os.Mkdir(filepath.Join(base, "RemoteHelp"), 0o755); err != nil {
+	if err := os.Mkdir(filepath.Join(base, "NewHelp"), 0o755); err != nil {
 		t.Fatal(err)
 	}
 	l := testActivityLog(t, base, false)
@@ -249,7 +249,7 @@ func TestActivityLogExistingFolder(t *testing.T) {
 		t.Skip("elevated: folders are owned by Administrators")
 	}
 	base = t.TempDir()
-	if err := os.Mkdir(filepath.Join(base, "RemoteHelp"), 0o755); err != nil {
+	if err := os.Mkdir(filepath.Join(base, "NewHelp"), 0o755); err != nil {
 		t.Fatal(err)
 	}
 	l = testActivityLog(t, base, true)
@@ -347,7 +347,7 @@ func TestActivityLogDirNotFromEnvironment(t *testing.T) {
 	}
 	t.Setenv("ProgramData", t.TempDir())
 	t.Setenv("SystemDrive", "Q:")
-	if got, want := ActivityLogDir(), filepath.VolumeName(win)+`\ProgramData\RemoteHelp`; got != want {
+	if got, want := ActivityLogDir(), filepath.VolumeName(win)+`\ProgramData\NewHelp`; got != want {
 		t.Fatalf("ActivityLogDir = %q, want %q", got, want)
 	}
 }
@@ -443,7 +443,7 @@ func TestActivityLogClose(t *testing.T) {
 		t.Fatalf("a line was written after Close: %q", b2)
 	}
 
-	never := NewActivityLog(filepath.Join(t.TempDir(), "RemoteHelp"), "en")
+	never := NewActivityLog(filepath.Join(t.TempDir(), "NewHelp"), "en")
 	start := time.Now()
 	never.Close(2 * time.Second)
 	never.Close(2 * time.Second)

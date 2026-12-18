@@ -1,4 +1,4 @@
-# Runs RemoteHelp on this PC for testing: builds everything, creates a
+# Runs NewHelp on this PC for testing: builds everything, creates a
 # supporter account, configures `supporter`, and runs the relay in this
 # window (Ctrl+C stops it). The helpee PC must be on the same network.
 #
@@ -37,7 +37,7 @@ if ($SkipBuild -and $haveBins -and $lastUrl -eq $relayUrl) {
     Write-Step 'Skipping build (bin\ is up to date for this address)'
 } else {
     Write-Step 'Building into bin\'
-    $env:REMOTEHELP_RELAY = $relayUrl
+    $env:NEWHELP_RELAY = $relayUrl
     & .\scripts\build.ps1
     Set-Content -Path $builtFor -Value $relayUrl -Encoding ascii
 }
@@ -67,13 +67,13 @@ if ((Test-Path $db) -and (Test-Path $tokenFile)) {
 # 4. Point `supporter` at this relay.
 & $supporterExe init --relay $relayUrl --token $token | Out-Null
 if ($LASTEXITCODE -ne 0) { throw 'supporter init failed' }
-Write-Step "Configured supporter ($env:APPDATA\RemoteHelp\supporter.json)"
+Write-Step "Configured supporter ($env:APPDATA\NewHelp\supporter.json)"
 
 # 5. What to do next.
 $line = '-' * 72
 Write-Host ''
 Write-Host $line
-Write-Host ' RemoteHelp is ready. Keep this window open while you test.' -ForegroundColor Green
+Write-Host ' NewHelp is ready. Keep this window open while you test.' -ForegroundColor Green
 Write-Host $line
 Write-Host ' Helpee PC (same network):'
 Write-Host "   copy $helperExe"
@@ -82,7 +82,7 @@ Write-Host '   and shows an 8-digit code in its window; click Allow there when t
 Write-Host '   supporter connects.'
 Write-Host ''
 Write-Host ' Claude Code on this PC (once):'
-Write-Host "   claude mcp add --scope user remotehelp -- `"$supporterExe`" mcp"
+Write-Host "   claude mcp add --scope user newhelp -- `"$supporterExe`" mcp"
 Write-Host '   then tell Claude: "connect to code 1234 5678"'
 Write-Host ''
 Write-Host ' Without Claude:'

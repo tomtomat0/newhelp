@@ -1,4 +1,4 @@
-# RemoteHelp: modern look and one-file installer (design)
+# NewHelp: modern look and one-file installer (design)
 
 Date: 2026-11-29. Status: approved by the owner's instruction "choose the best one automatically and continue without asking me"; every choice below that the owner did not make is marked **Ruling**.
 
@@ -6,7 +6,7 @@ Mockups: `docs/superpowers/ui-mockups/light-all-screens.html` (the chosen direct
 
 ## Why
 
-The owner stopped the M3a smoke test because RemoteHelp does not feel professional:
+The owner stopped the M3a smoke test because NewHelp does not feel professional:
 
 - "the ui should be clean like googles, githubs, claudes or discords";
 - "the installer step should be cleaner (not just a bat, but an exe. and it should feel professional)".
@@ -20,11 +20,11 @@ Clients are non-technical people who must trust a program that gives someone els
 
 ## Goals
 
-1. Every RemoteHelp window looks like a current, clean app: flat surfaces, generous spacing, one accent colour, rounded corners, a clear type scale and a real app icon.
-2. Starting the file shows a RemoteHelp screen **before** any Windows prompt. Administrator rights are requested only when the client clicks a choice.
-3. Installing is a short, real setup flow in its own window: confirm → progress with the real steps → done, with "Open RemoteHelp". Uninstalling gets the same treatment.
+1. Every NewHelp window looks like a current, clean app: flat surfaces, generous spacing, one accent colour, rounded corners, a clear type scale and a real app icon.
+2. Starting the file shows a NewHelp screen **before** any Windows prompt. Administrator rights are requested only when the client clicks a choice.
+3. Installing is a short, real setup flow in its own window: confirm → progress with the real steps → done, with "Open NewHelp". Uninstalling gets the same treatment.
 4. No Windows message box is left anywhere a client or supporter can see it; one styled dialog replaces them all.
-5. The exe carries an icon and version information, so Explorer, the UAC prompt ("Program name: RemoteHelp"), the taskbar, the tray, the Start menu and Apps & features all show RemoteHelp properly.
+5. The exe carries an icon and version information, so Explorer, the UAC prompt ("Program name: NewHelp"), the taskbar, the tray, the Start menu and Apps & features all show NewHelp properly.
 
 ## Non-goals
 
@@ -85,18 +85,18 @@ Shapes: radius 8 for windows' cards, choices and the code box; 6 for buttons; ch
 
 Buttons: **primary** (accent fill, white text), **secondary** (surface fill, border), **danger** (background fill, danger text and border). Hover darkens by about 6 %, pressed by about 12 %. Disabled: disabled text and border on surface, clearly different from enabled. Keyboard focus: a 2 px accent ring outside the shape, shown whenever the control has focus via keyboard (follows `WM_UPDATEUISTATE`). Consent questions use two **secondary** buttons.
 
-Window frame: standard caption with the RemoteHelp icon. On Windows 11, rounded corners (`DWMWA_WINDOW_CORNER_PREFERENCE`), dark caption in dark mode (`DWMWA_USE_IMMERSIVE_DARK_MODE`) and caption colour = background (`DWMWA_CAPTION_COLOR`); on Windows 10 the attributes that fail are simply skipped.
+Window frame: standard caption with the NewHelp icon. On Windows 11, rounded corners (`DWMWA_WINDOW_CORNER_PREFERENCE`), dark caption in dark mode (`DWMWA_USE_IMMERSIVE_DARK_MODE`) and caption colour = background (`DWMWA_CAPTION_COLOR`); on Windows 10 the attributes that fail are simply skipped.
 
 ## Screens
 
 Every screen is in the mockup; numbers refer to it.
 
-1. **Start screen** (new). Heading "RemoteHelp", subtitle "Was möchten Sie tun?" / "What would you like to do?". Two choice cards: "Jetzt Hilfe bekommen" ("Ihr Helfer verbindet sich einmalig mit diesem PC.") and "Auf diesem PC installieren" ("Für dauerhafte Betreuung."). The mockup's "Hilfe von Tom" cannot be shown here: the supporter's name is only known after the code is used. Choice cards are buttons (keyboard and screen-reader reachable); the first has focus but is not a default button. Footer: version. Shown by the **non-elevated** process.
+1. **Start screen** (new). Heading "NewHelp", subtitle "Was möchten Sie tun?" / "What would you like to do?". Two choice cards: "Jetzt Hilfe bekommen" ("Ihr Helfer verbindet sich einmalig mit diesem PC.") and "Auf diesem PC installieren" ("Für dauerhafte Betreuung."). The mockup's "Hilfe von Tom" cannot be shown here: the supporter's name is only known after the code is used. Choice cards are buttons (keyboard and screen-reader reachable); the first has focus but is not a default button. Footer: version. Shown by the **non-elevated** process.
    - "Get help now" → relaunch elevated as today (`RelaunchElevated` with the original args plus an internal flag that skips the start screen); the new window opens at the same position; this window closes once the elevated copy has started. UAC cancelled → the start screen stays and shows the existing `admin_needed` + `admin_retry` text inline.
    - "Install on this PC" → the install flow (screen 2) in the same window.
-   - Hidden install choice when this exe **is** the installed copy (same check as `installer()` today). **Ruling:** the start screen is still shown with the single "Get help now" choice, so every start shows RemoteHelp before UAC. Cost if wrong: one extra click for Start-menu starts.
+   - Hidden install choice when this exe **is** the installed copy (same check as `installer()` today). **Ruling:** the start screen is still shown with the single "Get help now" choice, so every start shows NewHelp before UAC. Cost if wrong: one extra click for Start-menu starts.
    - `--no-admin` and `--console` skip the start screen (testing paths, unchanged).
-2. **Install** (replaces the install link and its message box). 2a confirm page: what happens, the target folder, Cancel / Install (primary, with the UAC shield via `BCM_SETSHIELD`). Clicking relaunches elevated as `install --wizard` with the relay and language; the elevated copy opens the same window at the same position on 2b, and the first window closes. 2b progress: the real install steps as a checklist, each ticked when `install.Install` reports it done (the install package reports progress through a callback). 2c done: "RemoteHelp ist installiert", Close / Open RemoteHelp (starts the installed copy from Program Files, unelevated, which shows its start screen). Failure: the same page with a danger heading, the existing `install_failed` text and "Try again". The window cannot be closed during 2b.
+2. **Install** (replaces the install link and its message box). 2a confirm page: what happens, the target folder, Cancel / Install (primary, with the UAC shield via `BCM_SETSHIELD`). Clicking relaunches elevated as `install --wizard` with the relay and language; the elevated copy opens the same window at the same position on 2b, and the first window closes. 2b progress: the real install steps as a checklist, each ticked when `install.Install` reports it done (the install package reports progress through a callback). 2c done: "NewHelp ist installiert", Close / Open NewHelp (starts the installed copy from Program Files, unelevated, which shows its start screen). Failure: the same page with a danger heading, the existing `install_failed` text and "Try again". The window cannot be closed during 2b.
    - The in-window install link in the code window goes away; installing is reached from the start screen. `helper.exe install` without `--wizard` keeps working for scripts.
 3. **Code screen.** Title "Ihr Code" style heading using the existing code-screen texts, the code in the code box, a status line with a dot, Close as a secondary button.
 4. **Connected** (helper window). Status pill with the existing connected/mode texts, question card above the activity list when a question is open, owner-drawn activity list (time column in muted text, row dividers), screen-view check box, "End session" as a danger button. Existing texts only.
@@ -111,8 +111,8 @@ Every screen is in the mockup; numbers refer to it.
 ## App icon and exe resources
 
 - **Icon** (**Ruling**: an accent-blue rounded square with a white glyph built only from circles, rings and arcs: a ring with a short "signal" arc, no letters, so no font is needed). Generated by a Go program with a small supersampling rasterizer (standard library only; no image assets checked in as the source of truth), at 16, 20, 24, 32, 40, 48, 64 and 256 px, PNG-compressed for 256. A connected variant (green dot in the corner) for the tray while someone is connected, replacing today's `IDI_INFORMATION` / `IDI_APPLICATION` tray icons.
-- **Resource file**: a small Go tool in the repo (`cmd/mkwinres` or `internal/tools/...`, standard library only) writes `cmd/helper/rsrc_windows_amd64.syso` at build time with the icon group (ID 1), the connected icon, and a version resource (CompanyName "RemoteHelp", FileDescription "RemoteHelp", ProductName "RemoteHelp", FileVersion/ProductVersion from `build.ps1 -Version`, OriginalFilename "helper.exe"). The `.syso` is generated, not committed (git-ignored), so the version is always right; the Linux relay build ignores it by name. **No application manifest is added** (visual styles keep coming from today's activation-context code; DPI awareness stays in `InitDPI`), because the same exe must start unelevated as `agent`.
-- `supporter.exe` gets the same icon and a version resource with FileDescription "RemoteHelp Supporter".
+- **Resource file**: a small Go tool in the repo (`cmd/mkwinres` or `internal/tools/...`, standard library only) writes `cmd/helper/rsrc_windows_amd64.syso` at build time with the icon group (ID 1), the connected icon, and a version resource (CompanyName "NewHelp", FileDescription "NewHelp", ProductName "NewHelp", FileVersion/ProductVersion from `build.ps1 -Version`, OriginalFilename "helper.exe"). The `.syso` is generated, not committed (git-ignored), so the version is always right; the Linux relay build ignores it by name. **No application manifest is added** (visual styles keep coming from today's activation-context code; DPI awareness stays in `InitDPI`), because the same exe must start unelevated as `agent`.
+- `supporter.exe` gets the same icon and a version resource with FileDescription "NewHelp Supporter".
 - Windows and dialogs load the icon from the module (`LoadImageW` with the exe's instance, right size for the DPI); the tray uses the small icon at the tray DPI.
 
 ## Apps & features entry
@@ -121,7 +121,7 @@ Already complete: `SetUninstallEntry` writes `DisplayIcon`, `Publisher`, `Instal
 
 ## Distribution file name
 
-**Ruling:** `build.ps1` also writes `bin\RemoteHelp.exe` (same bytes as `bin\helper.exe`) as the file clients download. Install still copies to `Program Files\RemoteHelp\helper.exe`, and update releases keep `helper.exe`, so M3b is untouched. Cost if wrong: one copy line.
+**Ruling:** `build.ps1` also writes `bin\NewHelp.exe` (same bytes as `bin\helper.exe`) as the file clients download. Install still copies to `Program Files\NewHelp\helper.exe`, and update releases keep `helper.exe`, so M3b is untouched. Cost if wrong: one copy line.
 
 ## Testing
 
@@ -135,7 +135,7 @@ Already complete: `SetUninstallEntry` writes `DisplayIcon`, `Publisher`, `Instal
 2. **Start screen and arguments.** Flag parsing, language detection and the no-relay check run before the start screen, as they run before elevation today. "Get help now" relaunches with `os.Args[1:]` plus the internal skip flag. `--no-admin` and `--console` behave exactly as today and never show the start screen. The Start menu entry runs the one-time helper (not `agent`), so "Get help now" there also elevates.
 3. **Install steps.** A fixed list of three steps with new text keys: copy the program, create the Start menu entry, register in Apps & features. `install.Install` gains a progress callback (`func(step int)`, called after each step). A step that had nothing to do (reinstall) is still ticked. "Try again" re-runs the whole `install.Install`, which must be safe to repeat; a test proves it.
 4. **Dialog threading.** `winui.Dialog` blocks like `MessageBox`. It may be called from any goroutine, before or without a main window, in every role except the service (which shows nothing). It locks its OS thread and runs its own window and message loop. With an owner, it disables the owner while open and centres on it; without one, it centres on the screen and is topmost.
-5. **"Open RemoteHelp" after installing** starts the installed copy as the signed-in user, not as the administrator who answered UAC. It uses the shell's token: `GetShellWindow` → its process → `OpenProcessToken` → `DuplicateTokenEx` → `CreateProcessWithTokenW`. If that fails, the window just closes; the done page already says where to find RemoteHelp.
+5. **"Open NewHelp" after installing** starts the installed copy as the signed-in user, not as the administrator who answered UAC. It uses the shell's token: `GetShellWindow` → its process → `OpenProcessToken` → `DuplicateTokenEx` → `CreateProcessWithTokenW`. If that fails, the window just closes; the done page already says where to find NewHelp.
 6. **Accessibility baseline.** Every control stays a real child window with its text set: button and check-box roles, names, tab order and keyboard handling stay native. Check boxes are painted through comctl32 custom draw, so their state stays native. Owner-drawn list rows keep their text in the list box. A test asserts names and tab order for each screen. A Narrator pass is added to the README smoke test.
 7. **Screenshot matrix:** light, dark and high contrast at 100 % and 200 % (the harness overrides the window DPI), including the supporter windows.
 8. **Size cap** applies to `bin\helper.exe` from `build.ps1`, including the resources.
@@ -144,7 +144,7 @@ Already complete: `SetUninstallEntry` writes `DisplayIcon`, `Publisher`, `Instal
 
 ## Left to the builder
 
-Exact pixel layout of each screen within the mockup's spirit; how hover tracking is done; whether the activity list is a list box or a list view (owner-drawn either way, keeping keyboard scrolling and accessibility); the spinner (a static ring segment advanced by a timer is enough); the internal flag name for "skip the start screen"; how the installed-copy start from "Open RemoteHelp" is launched unelevated from an elevated process (e.g. via the shell's `explorer.exe` handoff or the window station's linked token).
+Exact pixel layout of each screen within the mockup's spirit; how hover tracking is done; whether the activity list is a list box or a list view (owner-drawn either way, keeping keyboard scrolling and accessibility); the spinner (a static ring segment advanced by a timer is enough); the internal flag name for "skip the start screen"; how the installed-copy start from "Open NewHelp" is launched unelevated from an elevated process (e.g. via the shell's `explorer.exe` handoff or the window station's linked token).
 
 ## Owner to-dos created by this work
 

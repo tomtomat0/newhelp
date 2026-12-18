@@ -74,7 +74,7 @@ func runAgent(args []string) int {
 	return runPart(lang, sid, pipe, dir)
 }
 
-// dialService connects to the pipe name if its server is the RemoteHelp
+// dialService connects to the pipe name if its server is the NewHelp
 // service.
 func dialService(ctx context.Context, name string) (transport.MsgConn, error) {
 	return service.DialPipe(ctx, name, service.ServicePID)
@@ -166,7 +166,7 @@ type partDeps struct {
 	retry, retryWait time.Duration // then, with the fallback: every retry, waiting retryWait
 }
 
-// connectPart connects the session part to the RemoteHelp service: the
+// connectPart connects the session part to the NewHelp service: the
 // pipe named on the command line (else the published one), waiting up to
 // firstWait. If that fails while the service is not installed, there is
 // nothing to show: nil. If it is installed, permanent access may be on, so
@@ -248,7 +248,7 @@ type turnOffDeps struct {
 	tell       func(text string, flags uint32) // a message
 }
 
-// turnOffFlow is `agent --turn-off`: no RemoteHelp service means permanent
+// turnOffFlow is `agent --turn-off`: no NewHelp service means permanent
 // access is not on, and there is nothing to do; otherwise it connects to
 // the service over this session's pipe (its published name), asks
 // turn_off_q with the supporter's name, and turns permanent access off.

@@ -27,7 +27,7 @@ function Add-Notice($title, $dir) {
     }
 }
 
-[void]$out.Append("RemoteHelp contains the following third-party software. Each part is under its`nown licence, reproduced below; these licences are not changed by RemoteHelp's own.`n`n")
+[void]$out.Append("NewHelp contains the following third-party software. Each part is under its`nown licence, reproduced below; these licences are not changed by NewHelp's own.`n`n")
 Add-Notice 'Go standard library and runtime' (& go env GOROOT)
 foreach ($m in $mods.Keys | Sort-Object) {
     $dir = & go list -m -f '{{.Dir}}' $m

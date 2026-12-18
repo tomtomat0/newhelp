@@ -66,8 +66,8 @@ const (
 	pakeCurve        = "siec"
 	maxHandshakeMsg  = 4096
 	nonceSize        = chacha20poly1305.NonceSize
-	infoHelperToSupp = "rh helper->supporter"
-	infoSuppToHelper = "rh supporter->helper"
+	infoHelperToSupp = "nh helper->supporter"
+	infoSuppToHelper = "nh supporter->helper"
 )
 
 // Channel is an authenticated, encrypted message channel. Send and Recv may
@@ -177,7 +177,7 @@ func readHandshake(ctx context.Context, c transport.MsgConn) ([]byte, error) {
 
 func confirmMAC(key []byte, r Role) []byte {
 	m := hmac.New(sha256.New, key)
-	m.Write([]byte("rh-confirm-" + r.String()))
+	m.Write([]byte("nh-confirm-" + r.String()))
 	return m.Sum(nil)
 }
 

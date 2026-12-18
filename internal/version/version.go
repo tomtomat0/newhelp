@@ -1,4 +1,4 @@
-// Package version is RemoteHelp's program version, set at build time, and
+// Package version is NewHelp's program version, set at build time, and
 // the major.minor.patch numbers updates compare.
 package version
 

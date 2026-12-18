@@ -94,7 +94,7 @@ type rig struct {
 	code     string
 	m        *supporter.Manager
 	approver *fakeApprover
-	// stopHelper closes the helper, as the helpee closing RemoteHelp does.
+	// stopHelper closes the helper, as the helpee closing NewHelp does.
 	stopHelper func()
 	relayURL   string
 	token      string
@@ -122,7 +122,7 @@ func setupWith(t *testing.T, cfg config) *rig {
 	if cfg.devices {
 		t.Setenv("APPDATA", t.TempDir())
 		t.Setenv("HOME", t.TempDir())
-		dir, err := os.MkdirTemp("", "rh-mcp-devices-")
+		dir, err := os.MkdirTemp("", "nh-mcp-devices-")
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -666,7 +666,7 @@ func TestEndSessionEnded(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	r.stopHelper() // the helpee closes RemoteHelp
+	r.stopHelper() // the helpee closes NewHelp
 	deadline := time.Now().Add(5 * time.Second)
 	for {
 		_, err := s.Run(context.Background(), "Get-Date", time.Second, "")
@@ -679,7 +679,7 @@ func TestEndSessionEnded(t *testing.T) {
 		time.Sleep(20 * time.Millisecond)
 	}
 	res := call(t, r.cs, "end_session", map[string]any{"session": "s1"})
-	if !res.IsError || text(res) != "Session ended (the helpee closed RemoteHelp)." {
+	if !res.IsError || text(res) != "Session ended (the helpee closed NewHelp)." {
 		t.Fatalf("end_session of an ended session = %v %q", res.IsError, text(res))
 	}
 }

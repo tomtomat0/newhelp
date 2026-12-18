@@ -83,7 +83,7 @@ const ErrOnlySupervised = "only supervised can be set"
 // or the lock failed for another reason.
 const (
 	ErrPCBusy           = "someone else is connected to this PC"
-	ErrDataFolderUnsafe = `the RemoteHelp data folder on this PC is not safe to use: %ProgramData%\RemoteHelp`
+	ErrDataFolderUnsafe = `the NewHelp data folder on this PC is not safe to use: %ProgramData%\NewHelp`
 	ErrSessionLock      = "this PC could not check whether another session is running"
 	ErrNobodyLoggedIn   = "nobody is logged in"
 	ErrScreenLocked     = "the screen is locked"

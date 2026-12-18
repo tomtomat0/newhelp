@@ -59,15 +59,15 @@ func exe(sys *installtest.System) string { return sys.Dir + `\helper.exe` }
 func startMenu(sys *installtest.System, name string) string { return sys.StartMenu + `\` + name }
 
 const (
-	turnOffDE = "RemoteHelp – Zugriff beenden"
-	turnOffEN = "RemoteHelp – Turn off access"
+	turnOffDE = "NewHelp – Zugriff beenden"
+	turnOffEN = "NewHelp – Turn off access"
 )
 
 // installCalls are the calls of an Install that copies nothing.
 func installTail(sys *installtest.System) []string {
 	return []string{
 		"FileSize " + exe(sys),
-		"CreateShortcut " + startMenu(sys, "RemoteHelp.lnk") + " " + exe(sys) + "  RemoteHelp",
+		"CreateShortcut " + startMenu(sys, "NewHelp.lnk") + " " + exe(sys) + "  NewHelp",
 		"SetUninstallEntry",
 	}
 }
@@ -108,9 +108,9 @@ func TestInstallFresh(t *testing.T) {
 		"CopyFile " + self + " " + exe(sys),
 	}, installTail(sys)...))
 	want := install.UninstallEntry{
-		DisplayName:     "RemoteHelp",
+		DisplayName:     "NewHelp",
 		DisplayVersion:  "1.2.3",
-		Publisher:       "RemoteHelp",
+		Publisher:       "NewHelp",
 		InstallLocation: sys.Dir,
 		DisplayIcon:     exe(sys),
 		UninstallString: `"` + exe(sys) + `" uninstall`,
@@ -119,7 +119,7 @@ func TestInstallFresh(t *testing.T) {
 	if e := sys.Entry(); e == nil || *e != want {
 		t.Errorf("entry = %+v, want %+v", e, want)
 	}
-	if sc := sys.Shortcuts()[startMenu(sys, "RemoteHelp.lnk")]; sc != (installtest.Shortcut{Target: exe(sys), Desc: "RemoteHelp"}) {
+	if sc := sys.Shortcuts()[startMenu(sys, "NewHelp.lnk")]; sc != (installtest.Shortcut{Target: exe(sys), Desc: "NewHelp"}) {
 		t.Errorf("shortcut = %+v", sc)
 	}
 }
@@ -270,7 +270,7 @@ func uninstallTail(sys *installtest.System) []string {
 		"Store.Remove summaries.json",
 		"Store.Remove session.lock",
 		"Store.Remove update.json",
-		"RemoveFile " + startMenu(sys, "RemoteHelp.lnk"),
+		"RemoveFile " + startMenu(sys, "NewHelp.lnk"),
 		"RemoveFile " + startMenu(sys, turnOffDE+".lnk"),
 		"RemoveFile " + startMenu(sys, turnOffEN+".lnk"),
 		"RemoveUninstallEntry",
@@ -510,15 +510,15 @@ func TestInstallShortcutRelay(t *testing.T) {
 	if err := install.Install(sys, self, "1.2.3", "en", "ws://10.0.0.5:8080", nil); err != nil {
 		t.Fatal(err)
 	}
-	want := installtest.Shortcut{Target: exe(sys), Args: `--relay "ws://10.0.0.5:8080"`, Desc: "RemoteHelp"}
-	if sc := sys.Shortcuts()[startMenu(sys, "RemoteHelp.lnk")]; sc != want {
+	want := installtest.Shortcut{Target: exe(sys), Args: `--relay "ws://10.0.0.5:8080"`, Desc: "NewHelp"}
+	if sc := sys.Shortcuts()[startMenu(sys, "NewHelp.lnk")]; sc != want {
 		t.Errorf("shortcut = %+v, want %+v", sc, want)
 	}
 	// Installing again with the built-in relay drops the argument.
 	if err := install.Install(sys, self, "1.2.3", "en", "", nil); err != nil {
 		t.Fatal(err)
 	}
-	if sc := sys.Shortcuts()[startMenu(sys, "RemoteHelp.lnk")]; sc.Args != "" {
+	if sc := sys.Shortcuts()[startMenu(sys, "NewHelp.lnk")]; sc.Args != "" {
 		t.Errorf("shortcut args %q, want none", sc.Args)
 	}
 	// An address that can't be quoted is refused before anything is done.

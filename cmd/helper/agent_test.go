@@ -33,7 +33,7 @@ type turnOffCase struct {
 }
 
 // testPipeName is the name the fake directory publishes.
-const testPipeName = `\.\pipe\RemoteHelp.1.0123456789abcdef0123456789abcdef`
+const testPipeName = `\.\pipe\NewHelp.1.0123456789abcdef0123456789abcdef`
 
 func (tc *turnOffCase) run(t *testing.T, lang string) int {
 	t.Helper()
@@ -76,10 +76,10 @@ func TestTurnOffNoService(t *testing.T) {
 	if len(tc.told) != 1 || tc.told[0] != "Permanent access is not on." || tc.dialled != "" {
 		t.Errorf("told %q, dialled %v; want turn_off_none only", tc.told, tc.dialled)
 	}
-	// Installed but not running: RemoteHelp is not responding.
-	tc = &turnOffCase{pidErr: errors.New("service: RemoteHelp is not running")}
+	// Installed but not running: NewHelp is not responding.
+	tc = &turnOffCase{pidErr: errors.New("service: NewHelp is not running")}
 	if code := tc.run(t, "de"); code != 1 || len(tc.told) != 1 ||
-		tc.told[0] != "RemoteHelp antwortet nicht. Versuchen Sie es in einer Minute noch einmal." || tc.dialled != "" {
+		tc.told[0] != "NewHelp antwortet nicht. Versuchen Sie es in einer Minute noch einmal." || tc.dialled != "" {
 		t.Errorf("stopped service: exit %d, told %q, dialled %v", code, tc.told, tc.dialled)
 	}
 }
@@ -95,13 +95,13 @@ func TestTurnOffPipeFails(t *testing.T) {
 		want      string
 	}{
 		{"en", nil, fmt.Errorf("%w (process 7, not 42)", service.ErrWrongServer),
-			"Permanent access could not be turned off: the connection to the RemoteHelp service failed (another program answered instead of the service). Another program may be in the way. Restart the PC and try again; if that does not help, an administrator can remove RemoteHelp in Settings > Apps."},
+			"Permanent access could not be turned off: the connection to the NewHelp service failed (another program answered instead of the service). Another program may be in the way. Restart the PC and try again; if that does not help, an administrator can remove NewHelp in Settings > Apps."},
 		{"en", service.ErrNoPipe, nil,
-			"Permanent access could not be turned off: the connection to the RemoteHelp service failed (the service has no connection ready for this session). Another program may be in the way. Restart the PC and try again; if that does not help, an administrator can remove RemoteHelp in Settings > Apps."},
+			"Permanent access could not be turned off: the connection to the NewHelp service failed (the service has no connection ready for this session). Another program may be in the way. Restart the PC and try again; if that does not help, an administrator can remove NewHelp in Settings > Apps."},
 		{"de", nil, context.DeadlineExceeded,
-			"Der dauerhafte Zugang konnte nicht ausgeschaltet werden: Die Verbindung zum RemoteHelp-Dienst ist fehlgeschlagen (der Dienst hat für diese Sitzung keine Verbindung bereit). Möglicherweise ist ein anderes Programm im Weg. Starten Sie den PC neu und versuchen Sie es noch einmal; wenn das nicht hilft, kann ein Administrator RemoteHelp unter Einstellungen > Apps entfernen."},
+			"Der dauerhafte Zugang konnte nicht ausgeschaltet werden: Die Verbindung zum NewHelp-Dienst ist fehlgeschlagen (der Dienst hat für diese Sitzung keine Verbindung bereit). Möglicherweise ist ein anderes Programm im Weg. Starten Sie den PC neu und versuchen Sie es noch einmal; wenn das nicht hilft, kann ein Administrator NewHelp unter Einstellungen > Apps entfernen."},
 		{"de", nil, errors.New("access denied"),
-			"Der dauerhafte Zugang konnte nicht ausgeschaltet werden: Die Verbindung zum RemoteHelp-Dienst ist fehlgeschlagen (der Dienst hat nicht geantwortet). Möglicherweise ist ein anderes Programm im Weg. Starten Sie den PC neu und versuchen Sie es noch einmal; wenn das nicht hilft, kann ein Administrator RemoteHelp unter Einstellungen > Apps entfernen."},
+			"Der dauerhafte Zugang konnte nicht ausgeschaltet werden: Die Verbindung zum NewHelp-Dienst ist fehlgeschlagen (der Dienst hat nicht geantwortet). Möglicherweise ist ein anderes Programm im Weg. Starten Sie den PC neu und versuchen Sie es noch einmal; wenn das nicht hilft, kann ein Administrator NewHelp unter Einstellungen > Apps entfernen."},
 	} {
 		tc := &turnOffCase{lookupErr: c.lookupErr, dialErr: c.dialErr}
 		if code := tc.run(t, c.lang); code != 1 {
@@ -154,7 +154,7 @@ func TestTurnOffServiceError(t *testing.T) {
 	}
 	tc = &turnOffCase{supporter: "Tom", confirm: true, result: link.ErrClosed}
 	tc.run(t, "en")
-	if len(tc.told) != 1 || tc.told[0] != "RemoteHelp is not responding. Try again in a minute." {
+	if len(tc.told) != 1 || tc.told[0] != "NewHelp is not responding. Try again in a minute." {
 		t.Errorf("link closed: told %q", tc.told)
 	}
 }
@@ -255,7 +255,7 @@ func (pc *partCase) names() []string {
 // TestConnectPartDirect: the name from the command line is dialled; without
 // one, the published name. No fallback.
 func TestConnectPartDirect(t *testing.T) {
-	pc := newPartCase(`\.\pipe\RemoteHelp.1.ffffffffffffffffffffffffffffffff`, true, nil)
+	pc := newPartCase(`\.\pipe\NewHelp.1.ffffffffffffffffffffffffffffffff`, true, nil)
 	if c := pc.run(t, "en"); c == nil {
 		t.Fatal("not connected")
 	}
@@ -297,7 +297,7 @@ func TestConnectPartNoService(t *testing.T) {
 // runs with that connection.
 func TestConnectPartFallback(t *testing.T) {
 	wrong := fmt.Errorf("%w (process 7, not 42)", service.ErrWrongServer)
-	pc := newPartCase(`\.\pipe\RemoteHelp.1.ffffffffffffffffffffffffffffffff`, true, wrong, wrong, wrong)
+	pc := newPartCase(`\.\pipe\NewHelp.1.ffffffffffffffffffffffffffffffff`, true, wrong, wrong, wrong)
 	got := make(chan transport.MsgConn, 1)
 	go func() { got <- pc.run(t, "en") }()
 	select {

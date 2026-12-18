@@ -345,7 +345,7 @@ func TestTray(t *testing.T) {
 	w := testWindow(t, Options{Title: "test", Width: 300, Height: 200}, nil)
 	var skip string
 	onUI(t, w, func() {
-		if err := w.AddTray("RemoteHelp test"); err != nil {
+		if err := w.AddTray("NewHelp test"); err != nil {
 			skip = "no notification area: " + err.Error()
 			return
 		}

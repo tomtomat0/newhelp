@@ -20,7 +20,7 @@ import (
 
 // The named pipe between the service and the session part (plan Decision
 // 8): one per session, under a name nobody can guess that the service makes
-// up each time it serves the session (`\.\pipe\RemoteHelp.<session
+// up each time it serves the session (`\.\pipe\NewHelp.<session
 // ID>.<32 random hex>`, see pipename_windows.go), byte mode, frames of
 // link.MaxFrame at most (transport.FromStream). The handles are overlapped
 // and wrapped with os.NewFile, so they go through the Go runtime's poller:
@@ -28,14 +28,14 @@ import (
 //
 // The service accepts a client only if the client process is in the
 // session and runs the installed helper.exe (checkClient); the part accepts
-// the server only if it is the RemoteHelp service's process (DialPipe).
+// the server only if it is the NewHelp service's process (DialPipe).
 // The first instance is made with FILE_FLAG_FIRST_PIPE_INSTANCE, so the
 // service never joins a pipe someone else made; if that fails, a session
 // pipe gets a new name (after 30 s). Only SYSTEM may add instances.
 
 // ErrWrongServer is DialPipe's error when the pipe's server is not the
 // process it should be (someone else holds the name).
-var ErrWrongServer = errors.New("service: the pipe's server is not the RemoteHelp service")
+var ErrWrongServer = errors.New("service: the pipe's server is not the NewHelp service")
 
 // errWrongClient is checkClient's error for a client that is not the
 // session's part.

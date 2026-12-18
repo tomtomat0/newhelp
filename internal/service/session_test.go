@@ -203,7 +203,7 @@ func TestServiceRefusesWhenLockFails(t *testing.T) {
 		err  error
 		want string
 	}{
-		{fmt.Errorf("device: C:\\ProgramData\\RemoteHelp: %w", device.ErrUnsafe), proto.ErrDataFolderUnsafe},
+		{fmt.Errorf("device: C:\\ProgramData\\NewHelp: %w", device.ErrUnsafe), proto.ErrDataFolderUnsafe},
 		{errors.New("disk on fire"), proto.ErrSessionLock},
 	} {
 		r := newRig(t)

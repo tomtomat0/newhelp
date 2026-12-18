@@ -25,7 +25,7 @@ const (
 )
 
 // feedTitle is the feed window's title, also used for its message boxes.
-const feedTitle = "RemoteHelp – activity"
+const feedTitle = "NewHelp – activity"
 
 // feedActionTimeout bounds what a button does.
 const feedActionTimeout = 30 * time.Second

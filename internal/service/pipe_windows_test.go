@@ -44,7 +44,7 @@ func ownSession(t *testing.T) uint32 {
 func testPipe(t *testing.T) string {
 	b := make([]byte, 8)
 	rand.Read(b)
-	return `\\.\pipe\RemoteHelp.test.` + hex.EncodeToString(b)
+	return `\\.\pipe\NewHelp.test.` + hex.EncodeToString(b)
 }
 
 // testSDDL lets the test user make more instances, as SYSTEM can in
@@ -399,7 +399,7 @@ func TestServePipesStopClosesConns(t *testing.T) {
 func TestPipeSquatted(t *testing.T) {
 	name := testPipe(t)
 	cmd := exec.Command(os.Args[0], "-test.run=^TestSquatterProcess$")
-	cmd.Env = append(os.Environ(), "REMOTEHELP_SQUAT="+name)
+	cmd.Env = append(os.Environ(), "NEWHELP_SQUAT="+name)
 	stdin, err := cmd.StdinPipe()
 	if err != nil {
 		t.Fatal(err)
@@ -452,7 +452,7 @@ func TestPipeSquatted(t *testing.T) {
 // TestSquatterProcess is the other process of TestPipeSquatted: it holds
 // the pipe name until its stdin closes.
 func TestSquatterProcess(t *testing.T) {
-	name := os.Getenv("REMOTEHELP_SQUAT")
+	name := os.Getenv("NEWHELP_SQUAT")
 	if name == "" {
 		t.Skip("helper process for TestPipeSquatted")
 	}

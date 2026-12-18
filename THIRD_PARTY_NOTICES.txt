@@ -1,5 +1,5 @@
-RemoteHelp contains the following third-party software. Each part is under its
-own licence, reproduced below; these licences are not changed by RemoteHelp's own.
+NewHelp contains the following third-party software. Each part is under its
+own licence, reproduced below; these licences are not changed by NewHelp's own.
 
 ==============================================================================
 Go standard library and runtime (LICENSE)

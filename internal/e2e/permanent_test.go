@@ -117,7 +117,7 @@ func newPermRig(t *testing.T) *permRig {
 	t.Helper()
 	// Not t.TempDir: the relay may still write a last-seen time while the
 	// test's cleanup runs (removed after the relay is closed).
-	dir, err := os.MkdirTemp("", "rh-e2e-devices-")
+	dir, err := os.MkdirTemp("", "nh-e2e-devices-")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -150,7 +150,7 @@ func newPermRig(t *testing.T) *permRig {
 	p := &permRig{
 		rig: r, t: t, approver: a, client: c, m: supporter.NewManager(c), devices: list,
 		sys: installtest.New(), store: servicetest.NewStore(nil), sessions: servicetest.NewSessions(),
-		svcExec: &countExec{}, lockDir: filepath.Join(t.TempDir(), "RemoteHelp"), userSID: u.User.Sid.String(),
+		svcExec: &countExec{}, lockDir: filepath.Join(t.TempDir(), "NewHelp"), userSID: u.User.Sid.String(),
 		relayErrs: make(chan error, 64), online: make(chan struct{}, 64),
 	}
 	t.Cleanup(func() {

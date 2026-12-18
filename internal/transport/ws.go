@@ -1,5 +1,5 @@
 // Package transport defines the message-oriented connection used by every
-// RemoteHelp component, with a WebSocket implementation and an in-memory one.
+// NewHelp component, with a WebSocket implementation and an in-memory one.
 package transport
 
 import (

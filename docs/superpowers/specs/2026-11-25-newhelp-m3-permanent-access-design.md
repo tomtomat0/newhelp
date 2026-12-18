@@ -1,4 +1,4 @@
-# RemoteHelp M3: install, permanent access and updates (design)
+# NewHelp M3: install, permanent access and updates (design)
 
 Date: 2026-11-25 · Status: approved by the owner to build unattended ("I say yes to everything", 2026-11-25 23:55); rulings marked *(Ruling)* are the builder's, for the owner to check.
 Other builder calls (not costly if wrong): with several logged-in users, every session gets the tray icon and the console (active) session is the one captured; versions are `major.minor.patch` set by the build.
@@ -88,8 +88,8 @@ The one-time helper keeps running scripts elevated as the user, as in M2.
 
 ### 5.3 Pairing, keys and the relay
 
-- **Supporter key:** `supporter init` (and first use of an existing install) creates an Ed25519 key pair, stored in `%APPDATA%\RemoteHelp\` protected with DPAPI (current user). `supporter key export` / `supporter key import` move it to another supporter PC.
-- **Device key:** the service creates an Ed25519 key pair at setup, stored under `%ProgramData%\RemoteHelp\` with the same protected DACL as `activity.log` (SYSTEM and Administrators only), plus DPAPI machine scope.
+- **Supporter key:** `supporter init` (and first use of an existing install) creates an Ed25519 key pair, stored in `%APPDATA%\NewHelp\` protected with DPAPI (current user). `supporter key export` / `supporter key import` move it to another supporter PC.
+- **Device key:** the service creates an Ed25519 key pair at setup, stored under `%ProgramData%\NewHelp\` with the same protected DACL as `activity.log` (SYSTEM and Administrators only), plus DPAPI machine scope.
 - **Exchange:** inside the already encrypted live session, helper and supporter swap public keys and a random 128-bit device ID. The supporter stores `{device ID, device public key, pc_name}`; the device stores `{supporter public key, supporter name}`. The code-based PAKE session already authenticates both sides, so no fingerprint checking by humans is needed.
 - **Relay registration:** the supporter registers the device with its account token (`POST /v1/devices`: device ID, device public key, name). The relay stores the device under that account. The relay never gets a private key.
 - **Device connection:** the service keeps a WebSocket to `GET /v1/device`, proving its identity by signing a relay challenge with the device key. The relay marks the device online, and closes the connection if the device isn't registered.
@@ -101,7 +101,7 @@ The one-time helper keeps running scripts elevated as the user, as in M2.
 ### 5.4 A permanent session
 
 - Starts without any prompt on the PC (that is the point). **Mode:** as in M2, the supporter's human picks Supervised or Auto when connecting (`ChooseMode`, never the agent), and `set_mode` can still only make it stricter. The setup dialog tells the client that Tom may let changes run without approving each one (5.2). *(Builder-check ruling, owner to confirm: Auto is allowed for permanent sessions because the human supporter chooses it; cost if wrong: a third tick box at setup.)*
-- **One session per PC, code-based or permanent.** Whoever connects first holds a lock only SYSTEM and Administrators can take (an exclusive open of a file in the protected `%ProgramData%\RemoteHelp` folder). A permanent reconnect while a code session runs is refused with "someone else is connected to this PC"; a one-time helper shows its code as usual but takes the lock only when a supporter joins that code; if a permanent session is running then, it refuses with "Tom is connected right now. Close RemoteHelp and start it again when that session has ended." (amended at plan review so a window left open never blocks unattended reconnects). The one-time helper keeps running scripts elevated as the user, as in M2, also on an installed PC. *(Ruling.)*
+- **One session per PC, code-based or permanent.** Whoever connects first holds a lock only SYSTEM and Administrators can take (an exclusive open of a file in the protected `%ProgramData%\NewHelp` folder). A permanent reconnect while a code session runs is refused with "someone else is connected to this PC"; a one-time helper shows its code as usual but takes the lock only when a supporter joins that code; if a permanent session is running then, it refuses with "Tom is connected right now. Close NewHelp and start it again when that session has ended." (amended at plan review so a window left open never blocks unattended reconnects). The one-time helper keeps running scripts elevated as the user, as in M2, also on an installed PC. *(Ruling.)*
 - **After the person at the PC clicks End session**, the next reconnect within 60 minutes needs their Allow on the PC (the M2 Allow prompt in the session part; no answer in 2 minutes means Deny) as long as someone is logged in. If nobody is logged in, or after 60 minutes, reconnects are unattended again. The End button's confirmation also offers "Turn off permanent access". The service keeps the time of the last client End. *(Ruling; cost if wrong: one state field and one prompt.)*
 - **If someone is logged in**, the session part shows the M2 connected banner (top of the screen, "Tom is connected") plus the tray icon in its connected state, the activity list, and **End session**. Screen view in this case follows the tick box from setup, and the person at the PC can switch it off for this session; `request_screen_view` asks them as in M2.
 - **If nobody is logged in, or the screen is locked**: screenshots fail with a clear error ("nobody is logged in" / "the screen is locked"). `request_screen_view` answers "nobody is at the PC" at once instead of waiting 2 minutes.
@@ -112,16 +112,16 @@ The one-time helper keeps running scripts elevated as the user, as in M2.
 
 ### 5.5 What the client sees
 
-- **Tray icon whenever permanent access is on**, connected or not. Tooltip: "RemoteHelp: Tom can connect to this PC." Its menu: "Show activity", "Turn off permanent access", "End session" (while connected). It can't be hidden by the product; Windows' own "hide in overflow" is fine.
+- **Tray icon whenever permanent access is on**, connected or not. Tooltip: "NewHelp: Tom can connect to this PC." Its menu: "Show activity", "Turn off permanent access", "End session" (while connected). It can't be hidden by the product; Windows' own "hide in overflow" is fine.
 - **Summary at the next login** after a session the client wasn't there for: a small window with start/end time, supporter name and the plain-language activity lines (the M2 `note` texts), with "OK" and "Turn off permanent access". "Wasn't there" means the summary is shown for every session that ended while the session part wasn't running or the screen was locked for most of it; the builder picks the exact rule, erring towards showing it.
-- **Turning it off:** from the tray, the Start menu entry "RemoteHelp: Zugriff beenden / turn off access", or by uninstalling. Turning off stops and removes the service and the device key and asks the relay to forget the device. The helper stays installed as a normal app unless uninstalled.
+- **Turning it off:** from the tray, the Start menu entry "NewHelp: Zugriff beenden / turn off access", or by uninstalling. Turning off stops and removes the service and the device key and asks the relay to forget the device. The helper stays installed as a normal app unless uninstalled.
 - **Turning it off needs no admin rights.** Any user logged in at the PC can do it: the session part (or the Start menu entry, which runs `helper.exe agent --turn-off` in that user's session) asks the service over the pipe, and the service, running as SYSTEM, removes itself. Anyone at the PC counts, not only the person who accepted the setup: whoever sits at the PC is the client side. *(Builder-check ruling; cost if wrong: a family member can switch it off, and the supporter sets it up again next time.)* Uninstalling still needs admin rights, as for any program.
 
 ### 5.6 Install and uninstall
 
-- `helper.exe install` (elevated): copies itself to `C:\Program Files\RemoteHelp\helper.exe`, adds a Start menu shortcut that runs the one-time helper, adds an "Apps & features" entry (`HKLM\...\Uninstall\RemoteHelp`) with a working uninstall. Installing alone grants nothing.
-- The one-time helper window gets an "Install RemoteHelp on this PC" link. Permanent-access setup installs automatically.
-- `helper.exe uninstall`: stops and deletes the service, removes the device key (and tells the relay), the shortcuts, the uninstall entry and the program folder. Keeps `activity.log` (the client's record). Because a running exe can't delete itself, uninstall copies itself to `%ProgramData%\RemoteHelp\uninstall-<random>.exe` (inside the protected data folder, never a user-writable path such as `%TEMP%`: amended during the build) and finishes from there; that copy is deleted at the next restart.
+- `helper.exe install` (elevated): copies itself to `C:\Program Files\NewHelp\helper.exe`, adds a Start menu shortcut that runs the one-time helper, adds an "Apps & features" entry (`HKLM\...\Uninstall\NewHelp`) with a working uninstall. Installing alone grants nothing.
+- The one-time helper window gets an "Install NewHelp on this PC" link. Permanent-access setup installs automatically.
+- `helper.exe uninstall`: stops and deletes the service, removes the device key (and tells the relay), the shortcuts, the uninstall entry and the program folder. Keeps `activity.log` (the client's record). Because a running exe can't delete itself, uninstall copies itself to `%ProgramData%\NewHelp\uninstall-<random>.exe` (inside the protected data folder, never a user-writable path such as `%TEMP%`: amended during the build) and finishes from there; that copy is deleted at the next restart.
 - The service is configured to restart on failure.
 
 ### 5.7 Updates
@@ -129,7 +129,7 @@ The one-time helper keeps running scripts elevated as the user, as in M2.
 - **Release key:** an Ed25519 key pair the owner creates once with a script (`scripts/release-key.ps1`). The private key stays with the owner, outside the repo; the public key is built into `helper.exe` (via `-ldflags`, like the relay address).
 - **Publishing:** `scripts/build.ps1 -Release` signs a manifest `{version, sha256, size, url}`. The owner uploads the exe and manifest to the relay's update folder (`relay serve --updates <dir>`, served at `GET /v1/update/manifest` and `/v1/update/helper.exe`).
 - **On the PC:** the service checks after start and every 6 hours, never during a session. It verifies the manifest signature against the built-in public key, refuses versions that aren't newer (no downgrade), downloads, checks size and SHA-256, keeps the previous exe, swaps, and restarts the service. If the new service doesn't connect to the relay within 2 minutes, the old exe is restored.
-- The activity log records each update ("Updated RemoteHelp to 1.4.0").
+- The activity log records each update ("Updated NewHelp to 1.4.0").
 - **Compatibility:** helpers and supporters will now run different versions. The `hello` message gets a version and a list of capabilities; the supporter only uses a feature the helper lists (this also closes the M2 follow-up about `cancel`).
 
 ### 5.8 Agent tools (supporter MCP)

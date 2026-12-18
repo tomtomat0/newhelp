@@ -1,5 +1,5 @@
 // Package agent is the session part (`helper.exe agent`): the small program
-// the RemoteHelp service starts in each logged-on user's session while
+// the NewHelp service starts in each logged-on user's session while
 // permanent access is on. Over the session's pipe (internal/link) it shows
 // the client what the service tells it (the tray icon, the connected banner,
 // the activity list, the summary of sessions they missed), answers the

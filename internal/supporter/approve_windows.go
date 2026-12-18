@@ -51,7 +51,7 @@ func messageBox(ctx context.Context, text string, defButton uint32) (bool, error
 	if err != nil {
 		return false, err
 	}
-	title, _ := windows.UTF16PtrFromString("RemoteHelp")
+	title, _ := windows.UTF16PtrFromString("NewHelp")
 	ret, err := windows.MessageBox(0, t, title,
 		windows.MB_YESNO|windows.MB_ICONQUESTION|windows.MB_TOPMOST|windows.MB_SETFOREGROUND|defButton)
 	if ret == 0 {

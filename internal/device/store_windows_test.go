@@ -59,7 +59,7 @@ func testStore(t *testing.T) *FileStore {
 	t.Helper()
 	user := currentUserSID(t)
 	return &FileStore{
-		Dir:     filepath.Join(t.TempDir(), "RemoteHelp"),
+		Dir:     filepath.Join(t.TempDir(), "NewHelp"),
 		Protect: xorProtector{},
 		SDDL:    FileDACL + "(A;;FA;;;" + user + ")",
 		DirSDDL: DataDirDACL + "(A;OICI;FA;;;" + user + ")",

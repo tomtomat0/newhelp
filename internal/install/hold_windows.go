@@ -18,7 +18,7 @@ import (
 )
 
 // DataCopy puts the program copy that finishes an uninstall in the data
-// folder (%ProgramData%\RemoteHelp), the one place outside Program Files
+// folder (%ProgramData%\NewHelp), the one place outside Program Files
 // whose path has no part a user can write or swap: it runs with
 // administrator rights, so it must not come from %TEMP%, which the user's
 // environment names. Zero fields are the production values (Dir =

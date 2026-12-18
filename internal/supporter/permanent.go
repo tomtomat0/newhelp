@@ -26,7 +26,7 @@ var (
 	// ErrPCBusy means someone else is connected to the PC.
 	ErrPCBusy = errors.New(proto.ErrPCBusy)
 	// ErrPCDataFolder means the PC refused the session because its data
-	// folder (%ProgramData%\RemoteHelp) is not safe to use; nobody else is
+	// folder (%ProgramData%\NewHelp) is not safe to use; nobody else is
 	// connected.
 	ErrPCDataFolder = errors.New(proto.ErrDataFolderUnsafe)
 	// ErrPCSessionLock means the PC refused the session because it could

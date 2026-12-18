@@ -1,4 +1,4 @@
-// Package link is the connection between the RemoteHelp service and its
+// Package link is the connection between the NewHelp service and its
 // session part (the agent role in each logged-on user's session): one
 // proto.Envelope per frame on the session's named pipe, at most MaxFrame
 // bytes.

@@ -22,7 +22,7 @@ func TestSessionErrText(t *testing.T) {
 	}{
 		{ended("idle"), "Session ended (idle)."},
 		{ended("time limit"), "Session ended (time limit)."},
-		{ended("helper closed"), "Session ended (the helpee closed RemoteHelp)."},
+		{ended("helper closed"), "Session ended (the helpee closed NewHelp)."},
 		{ended("connection lost"), "Session ended (connection lost)."},
 		{ended("ended by supporter"), "Session ended (ended by the supporter)."},
 		{ended("something the helper made up"), "Session ended."},
@@ -88,7 +88,7 @@ func TestDeviceErrText(t *testing.T) {
 	// A lock that failed on the PC is not "busy", for a PC or a code session.
 	for _, dev := range []string{"Müller", ""} {
 		got := connectErr(fmt.Errorf("start: %w", supporter.ErrPCDataFolder), dev)
-		if !strings.Contains(got, `%ProgramData%\RemoteHelp`) || !strings.Contains(got, "not safe to use") ||
+		if !strings.Contains(got, `%ProgramData%\NewHelp`) || !strings.Contains(got, "not safe to use") ||
 			!strings.Contains(got, "Nobody else is connected") || strings.Contains(got, "Someone else") {
 			t.Errorf("data folder (%q) = %q", dev, got)
 		}

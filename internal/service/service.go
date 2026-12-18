@@ -1,4 +1,4 @@
-// Package service is the RemoteHelp service (LocalSystem) of a PC with
+// Package service is the NewHelp service (LocalSystem) of a PC with
 // permanent access: it keeps the device connection to the relay, runs
 // permanent sessions with the paired supporter through helper.Serve, and
 // talks to the session part (the tray, banner and prompts in each logged-on
