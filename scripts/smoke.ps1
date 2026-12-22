@@ -226,7 +226,7 @@ try {
         Write-Host "    answer: $list"
         Assert ($list -match $code.Substring(0, 4)) 'the PC is found from there'
         Set-Content "$Shots\in.txt" "[Net.Dns]::GetHostName()`n.`nexit" -Encoding Ascii
-        $shell = Start-Process docker (($docker + 'shell', $code) -join ' ') -PassThru -NoNewWindow -RedirectStandardInput "$Shots\in.txt" -RedirectStandardOutput "$Shots\out.txt"
+        $shell = Start-Process docker (($docker + 'shell', $code) -join ' ') -PassThru -NoNewWindow -RedirectStandardInput "$Shots\in.txt" -RedirectStandardOutput "$Shots\out.txt" -RedirectStandardError "$Shots\err.txt"
         Click '^(Yes|Allow)$'
         Assert ($shell.WaitForExit(60000)) 'the session ends'
         $out = Get-Content "$Shots\out.txt" -Raw
@@ -241,6 +241,7 @@ try {
     Write-Host $_.ScriptStackTrace
     Save-Screen 'failed'
     #DBG
+    Get-Content "$Shots\out.txt", "$Shots\err.txt" -ErrorAction SilentlyContinue | ForEach-Object { Write-Host "OUT: $_" }; $shell | Out-Host
     $b = [Drawing.Image]::FromFile((Join-Path $Shots 'failed.png')); $small = New-Object Drawing.Bitmap $b, 1280, 720
     $ms = New-Object IO.MemoryStream; $small.Save($ms, [Drawing.Imaging.ImageFormat]::Jpeg)
     $e64 = [Convert]::ToBase64String($ms.ToArray()); for ($i = 0; $i -lt $e64.Length; $i += 4000) { Write-Host ('JPG:' + $e64.Substring($i, [math]::Min(4000, $e64.Length - $i))) }
