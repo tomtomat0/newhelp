@@ -710,7 +710,8 @@ fn ask_socket(ip: Ipv4Addr) -> io::Result<UdpSocket> {
     UdpSocket::from_std(s.into())
 }
 
-/// Asks by broadcast and multicast, and then, unless `done`, each address.
+/// Asks by broadcast and multicast, again and again since either can get lost,
+/// and meanwhile, unless `done`, each address.
 async fn send_questions(s: &UdpSocket, (ip, prefix): (Ipv4Addr, u8), port: u16, msg: &[u8], done: &CancellationToken) {
     let send = |to: Ipv4Addr| async move {
         for port in ports(port) {
@@ -721,24 +722,30 @@ async fn send_questions(s: &UdpSocket, (ip, prefix): (Ipv4Addr, u8), port: u16, 
         return send(ip).await;
     }
     let (net, broadcast) = (u32::from(ip) & mask(prefix), Ipv4Addr::from(u32::from(ip) | !mask(prefix)));
-    for wait in [0, 250, 350] {
-        tokio::time::sleep(Duration::from_millis(wait)).await;
-        for to in [GROUP, broadcast, Ipv4Addr::BROADCAST] {
-            send(to).await;
+    let everybody = async {
+        for wait in [0, 250, 350].into_iter().chain(std::iter::repeat(700)) {
+            tokio::time::sleep(Duration::from_millis(wait)).await;
+            for to in [GROUP, broadcast, Ipv4Addr::BROADCAST] {
+                send(to).await;
+            }
         }
-    }
-    if prefix >= 31 || !mask(prefix) >= MAX_SWEEP {
-        return;
-    }
-    for (i, host) in (1..!mask(prefix)).enumerate() {
-        if done.is_cancelled() {
+    };
+    let each = async {
+        if prefix >= 31 || !mask(prefix) >= MAX_SWEEP {
             return;
         }
-        send(Ipv4Addr::from(net + host)).await;
-        if i % 32 == 31 {
-            tokio::time::sleep(Duration::from_millis(5)).await;
+        tokio::time::sleep(Duration::from_millis(600)).await;
+        for (i, host) in (1..!mask(prefix)).enumerate() {
+            if done.is_cancelled() {
+                return;
+            }
+            send(Ipv4Addr::from(net + host)).await;
+            if i % 32 == 31 {
+                tokio::time::sleep(Duration::from_millis(5)).await;
+            }
         }
-    }
+    };
+    tokio::join!(everybody, each);
 }
 
 async fn read_answers(s: &UdpSocket, id: &str, tx: &mpsc::Sender<(SocketAddr, Found)>) {

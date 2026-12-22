@@ -136,17 +136,6 @@ try {
         $helper = Start-Process "$Bin\NewHelp.exe" '--lang en' -PassThru
         Click '^Get help now'
         $code = (Wait-Element '^\d{4}\s\d{4}$').Current.Name -replace '\D', ''
-        #DBG
-        Set-Content "$Bin\t.ps1" @"
-`$z = Get-Date
-foreach (`$n in 1..8) {
-  `$a = (Get-NetIPAddress -AddressFamily IPv4 | ForEach-Object { "`$(`$_.IPAddress)/`$(`$_.PrefixLength) `$(`$_.AddressState)" }) -join ', '
-  `$t = [int]((Get-Date) - `$z).TotalMilliseconds
-  "`$t ms: `$a => `$((C:\nh\supporter.exe nearby) -join ' ')"
-}
-"@
-        foreach ($k in 1..4) { Write-Host "container $k"; & docker run --rm -v "${Bin}:C:\nh:ro" $Container cmd /c "C:\nh\supporter.exe nearby & C:\nh\supporter.exe nearby & C:\nh\supporter.exe nearby & powershell -ExecutionPolicy Bypass -File C:\nh\t.ps1" | Out-Host }
-        #/DBG
         $list = (& docker @docker nearby) -join "`n"
         Write-Host "    answer: $list"
         Assert ($list -match $code.Substring(0, 4)) 'the PC is found from there'
@@ -164,6 +153,9 @@ foreach (`$n in 1..8) {
         Stop-Process $helper
 
         Step 'Helping a PC on another host in the network'
+        #DBG
+        & docker run --rm -v "${Bin}:C:\nh:ro" $Container powershell -c 'foreach ($d in ''comctl32'',''dwmapi'',''uxtheme'',''gdi32'',''user32'',''shell32'',''ole32'',''oleaut32'',''crypt32'',''wtsapi32'',''msimg32'',''gdiplus'',''imm32'',''usp10'',''dxgi'',''d3d11'',''userenv'',''netapi32'',''propsys'',''uiautomationcore'',''oleacc'',''shlwapi'',''winhttp'',''secur32'',''bcryptprimitives'',''iphlpapi'',''shcore'') { if (-not (Test-Path C:\Windows\System32\$d.dll)) { ''missing: '' + $d } }; $p = Start-Process C:\nh\NewHelp.exe ''--version'' -PassThru -Wait; ''exit {0:x}'' -f $p.ExitCode;  $p = Start-Process C:\nh\NewHelp.exe ''--console --no-admin --lang en'' -PassThru -RedirectStandardOutput C:\o.txt -RedirectStandardError C:\e.txt; Start-Sleep 8; $p | Out-Host; ''exit {0:x}'' -f $p.ExitCode; gc C:\o.txt, C:\e.txt; Get-WinEvent -LogName Application -MaxEvents 5 | fl Message' 2>&1 | Out-Host
+        #/DBG
         $i = New-Object Diagnostics.ProcessStartInfo 'docker', "run --rm -i -v ${Bin}:C:\nh:ro $Container C:\nh\NewHelp.exe --console --no-admin --lang en"
         $i.UseShellExecute = $false
         $i.RedirectStandardInput = $i.RedirectStandardOutput = $true

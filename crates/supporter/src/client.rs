@@ -42,10 +42,12 @@ const RELAY_DEVICE_TIMEOUT: Duration = Duration::from_secs(45);
 const HANDSHAKE_TIMEOUT: Duration = Duration::from_secs(60);
 /// In the local network the PC answers at once, or it is not the PC.
 const LAN_HANDSHAKE_TIMEOUT: Duration = Duration::from_secs(5);
-/// How long to look in the local network when a relay comes next, and when
-/// there is none.
-const LAN_FIND: Duration = Duration::from_millis(1200);
-const LAN_FIND_ONLY: Duration = Duration::from_secs(3);
+/// How long to look for a PC in the local network when a relay comes next, and
+/// when there is none.
+const LAN_FIND: Duration = Duration::from_secs(2);
+const LAN_FIND_ONLY: Duration = Duration::from_secs(6);
+/// How long to look which PCs there are.
+const LAN_LIST: Duration = Duration::from_secs(3);
 /// Anyone in the network can answer a search: dial this many answers, and the
 /// next one already when one takes this long.
 const LAN_TRIES: usize = 8;
@@ -144,10 +146,15 @@ impl Client {
         self.relay.as_ref().map(|r| relay::Api::new(&r.url, &r.token))
     }
 
-    /// Looks in the local network, if that is on.
+    /// Looks which PCs are in the local network, if that is on.
     pub(crate) fn finder(&self) -> Option<Finder> {
+        self.lan_port.map(|port| Finder { port, timeout: LAN_LIST })
+    }
+
+    /// Looks for one PC there, to connect to it.
+    fn finder_of_one(&self) -> Option<Finder> {
         let timeout = if self.relay.is_some() { LAN_FIND } else { LAN_FIND_ONLY };
-        self.lan_port.map(|port| Finder { port, timeout })
+        self.finder().map(|f| Finder { timeout, ..f })
     }
 
     pub(crate) fn devices(&self) -> DeviceList {
@@ -191,7 +198,7 @@ impl Client {
     /// network without proving to know it.
     async fn reach_code(&self, channel: &str, secret: &str) -> Result<(Channel, Option<IpAddr>)> {
         let code = format!("{channel}{secret}");
-        let missed = match self.finder() {
+        let missed = match self.finder_of_one() {
             None => None,
             Some(_) if self.tried.lock().unwrap().contains(&code) => Some(Missed::Failed(Error::CodeUsed)),
             Some(f) => {
@@ -257,7 +264,7 @@ impl Client {
             }
         };
         let wrong_key = |e: &Error| matches!(e, Error::DeviceHandshake(SecureError::PeerKey));
-        let missed = match self.finder() {
+        let missed = match self.finder_of_one() {
             None => None,
             Some(f) => {
                 let found = f.device(&d.id).await;
