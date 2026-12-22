@@ -126,9 +126,8 @@ try {
     Start-Supporter
     Assert ((Tool 'list_nearby') -match $code.Substring(0, 4)) 'the PC is found'
     Call 'connect' @{ code = $code }
+    Click '^Yes$' # Supervised
     Click '^Allow$'
-    # Supervised?
-    Click '^Yes$'
     $s = Answer
     Assert ($s -match 'Connected as (s\d+)') 'connected'
     $session = $Matches[1]
