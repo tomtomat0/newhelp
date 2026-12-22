@@ -40,7 +40,7 @@ windows-sys = { workspace = true, features = [
 
 [dev-dependencies]
 nh-relay.workspace = true
+tokio = { workspace = true, features = ["test-util"] }
 
 [target.'cfg(windows)'.dev-dependencies]
-tokio = { workspace = true, features = ["test-util"] }
 windows-sys = { workspace = true, features = ["Win32_UI_WindowsAndMessaging"] }

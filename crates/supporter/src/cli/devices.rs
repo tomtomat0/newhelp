@@ -60,6 +60,11 @@ async fn remove(m: &Manager, io: &mut Io<'_>, target: &str) -> Result<()> {
             io.out,
             "{why}, so the PC was not told: it still trusts your key until permanent access is turned off there."
         )?;
+    } else {
+        writeln!(
+            io.out,
+            "If it is offline, it goes on trusting your key in its local network until it is online again."
+        )?;
     }
     Ok(())
 }

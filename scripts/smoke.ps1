@@ -165,10 +165,6 @@ try {
         }
         Write-Host "    answer ($n): $list"
         Assert ($list -match $there.Substring(0, 12)) 'it is found from here'
-        #DBG
-        $uia::RootElement.FindAll('Children', [Windows.Automation.Condition]::TrueCondition) | ForEach-Object { Write-Host "window: $($_.Current.Name) / $($_.Current.ClassName)" }
-        Get-NetFirewallRule -Direction Inbound | Where-Object DisplayName -match 'supporter|newhelp' | ForEach-Object { Write-Host "rule: $($_.DisplayName) $($_.Action)" }
-        #/DBG
         $null = & docker kill $there
         Write-Host 'All good.' -ForegroundColor Green
         return
@@ -266,12 +262,6 @@ try {
     Write-Host $_ -ForegroundColor Red
     Write-Host $_.ScriptStackTrace
     Save-Screen 'failed'
-    #DBG
-    Get-Content "$Shots\out.txt", "$Shots\err.txt" -ErrorAction SilentlyContinue | ForEach-Object { Write-Host "OUT: $_" }; $shell | Out-Host
-    $b = [Drawing.Image]::FromFile((Join-Path $Shots 'failed.png')); $small = New-Object Drawing.Bitmap $b, 1280, 720
-    $ms = New-Object IO.MemoryStream; $small.Save($ms, [Drawing.Imaging.ImageFormat]::Jpeg)
-    $e64 = [Convert]::ToBase64String($ms.ToArray()); for ($i = 0; $i -lt $e64.Length; $i += 4000) { Write-Host ('JPG:' + $e64.Substring($i, [math]::Min(4000, $e64.Length - $i))) }
-    #/DBG
     foreach ($l in "$env:ProgramData\NewHelp\activity.log", "$env:APPDATA\NewHelp\audit.log") {
         if (Test-Path $l) { Write-Host "--- $l"; Get-Content $l -Encoding UTF8 | Select-Object -Last 30 }
     }

@@ -803,9 +803,10 @@ for a test build. PC B is the client, ideally with a standard user.
 CI runs `scripts/smoke.ps1` on a real Windows Server for every push: a code
 session, permanent access, connecting by name, turning it off and
 uninstalling, all in the local network of one PC and with everything clicked
-in the real windows. It can't cover a second PC, several logged-in users, a
-standard user with UAC, locking the screen, and restarts. The owner runs this
-on real hardware.
+in the real windows. With `-Container IMAGE` it checks that two hosts find each
+other through the firewall. It can't cover a whole session between two PCs,
+several logged-in users, a standard user with UAC, locking the screen, and
+restarts. The owner runs this on real hardware.
 
 Setup: PC A (supporter, runs the relay) as in the M2 smoke test, steps 1
 and 2; `relay serve` keeps PCs in `devices.json` next to `accounts.json`

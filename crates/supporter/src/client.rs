@@ -227,8 +227,8 @@ impl Client {
         };
         match through_relay.await {
             Err(e) if !matches!(e, Error::Relay(RelayError::BadToken | RelayError::RateLimited)) => match missed {
-                // Maybe the PC in the local network was the right one: then its
-                // code is used up, so the relay does not know it any more.
+                // What answered in the local network matters more to the person
+                // than that the relay did not get to the PC either.
                 Some(Missed::Failed(m @ Error::NotThePc { .. })) => Err(m),
                 _ => Err(e),
             },
