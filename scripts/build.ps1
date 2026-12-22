@@ -1,6 +1,9 @@
 # Builds NewHelp into bin\. Run from the repo root in Windows PowerShell 5.1:
-#   $env:NEWHELP_RELAY = "wss://relay.example.com"   # baked into helper.exe
+#   .\scripts\build.ps1
+#   $env:NEWHELP_RELAY = "wss://relay.example.com"   # optional, baked into helper.exe
 #   .\scripts\build.ps1 -Version 1.4.0
+# Without NEWHELP_RELAY, helper.exe works in the local network only (or with
+# --relay URL).
 # -Version (or NEWHELP_VERSION) is the program version major.minor.patch
 # built into every binary; without either it is 0.0.0.
 # Optional: NEWHELP_SIGN_CERT (+ NEWHELP_SIGN_PASS) signs helper.exe and
@@ -14,27 +17,23 @@
 # manifest: bin\release\manifest.json and bin\release\helper.exe, to be put in
 # the relay's updates folder. GitHub releases are
 # made by .github\workflows\release.yml.
+# The relay for a Linux server is built on Linux: scripts/build-relay-linux.sh.
 param([string]$Version = $env:NEWHELP_VERSION, [switch]$Release)
 $ErrorActionPreference = 'Stop'
 
 if (-not $Version) { $Version = '0.0.0' }
-# As internal/version.Parse accepts: three numbers 0-99999, nothing else.
+# As nh_core::version::parse accepts: three numbers 0-99999, nothing else.
 if ($Version -cnotmatch '^[0-9]{1,5}\.[0-9]{1,5}\.[0-9]{1,5}$') {
     throw "Invalid version '$Version': want major.minor.patch, three numbers 0-99999, such as 1.4.0."
 }
-$versionFlag = "-X github.com/tomtomat0/newhelp/internal/version.Version=$Version"
 
-# The release public key: base64 of 32 bytes, nothing else (it goes into -ldflags).
-$releaseFlag = ''
+# The release public key: base64 of 32 bytes, nothing else.
 $releasePub = $env:NEWHELP_RELEASE_PUB
 if (-not $releasePub -and $Version -ne '0.0.0' -and (Test-Path release.pub)) {
     $releasePub = (Get-Content release.pub -Raw).Trim()
 }
-if ($releasePub) {
-    if ($releasePub -cnotmatch '^[A-Za-z0-9+/]{43}=$') {
-        throw 'NEWHELP_RELEASE_PUB (or release.pub) is not a release public key (base64 of 32 bytes).'
-    }
-    $releaseFlag = "-X main.releaseKey=$releasePub"
+if ($releasePub -and $releasePub -cnotmatch '^[A-Za-z0-9+/]{43}=$') {
+    throw 'NEWHELP_RELEASE_PUB (or release.pub) is not a release public key (base64 of 32 bytes).'
 }
 if ($Release) {
     if ($Version -eq '0.0.0') { throw '-Release needs -Version (or NEWHELP_VERSION) other than 0.0.0.' }
@@ -43,47 +42,38 @@ if ($Release) {
     if (-not (Test-Path -LiteralPath $env:NEWHELP_RELEASE_KEY -PathType Leaf)) { throw "NEWHELP_RELEASE_KEY: $env:NEWHELP_RELEASE_KEY not found." }
 }
 
-if (-not (Get-Command go -ErrorAction SilentlyContinue)) {
-    $env:Path = "C:\Program Files\Go\bin;$env:Path"
+if (-not (Get-Command cargo -ErrorAction SilentlyContinue)) {
+    $env:Path = "$env:USERPROFILE\.cargo\bin;$env:Path"
 }
-if (-not (Get-Command go -ErrorAction SilentlyContinue)) {
-    throw 'go not found: install Go or add it to PATH.'
+if (-not (Get-Command cargo -ErrorAction SilentlyContinue)) {
+    throw 'cargo not found: install Rust from https://rustup.rs (with the Visual Studio C++ build tools).'
 }
-if (-not (Test-Path 'go.mod')) {
-    throw 'Run this script from the repo root (go.mod not found).'
+if (-not (Test-Path 'Cargo.lock')) {
+    throw 'Run this script from the repo root (Cargo.lock not found).'
 }
-
 if (-not $env:NEWHELP_RELAY) {
-    Write-Warning 'NEWHELP_RELAY is not set: helper.exe is built without a relay address and must be started with --relay URL.'
+    Write-Host 'NEWHELP_RELAY is not set: helper.exe works in the local network, and over the internet only with --relay URL.'
 }
 
-New-Item -ItemType Directory -Force bin | Out-Null
-
-function Invoke-Go {
-    & go @args
-    if ($LASTEXITCODE -ne 0) { throw "go $($args -join ' ') failed (exit $LASTEXITCODE)" }
+function Invoke-Checked($exe) {
+    & $exe @args
+    if ($LASTEXITCODE -ne 0) { throw "$exe $($args -join ' ') failed (exit $LASTEXITCODE)" }
 }
 
-$savedOS = $env:GOOS
-$savedArch = $env:GOARCH
+$target = 'x86_64-pc-windows-msvc'
+$saved = $env:NEWHELP_VERSION, $env:NEWHELP_RELEASE_PUB
 try {
-    $env:GOOS = 'windows'; $env:GOARCH = 'amd64'
-    Invoke-Go build -trimpath -ldflags $versionFlag -o bin\relay.exe ./cmd/relay
-    # Icons and version info: the Go linker picks up the .syso next to main.
-    Invoke-Go run ./cmd/mkwinres -version $Version -desc NewHelp -orig helper.exe -connected -out cmd/helper/rsrc_windows_amd64.syso
-    Invoke-Go run ./cmd/mkwinres -version $Version -desc 'NewHelp Supporter' -orig supporter.exe -out cmd/supporter/rsrc_windows_amd64.syso
-    Invoke-Go build -trimpath -ldflags "-s -w -H windowsgui -X main.defaultRelay=$env:NEWHELP_RELAY $versionFlag $releaseFlag" -o bin\helper.exe ./cmd/helper
-    Invoke-Go build -trimpath -ldflags "-s -w $versionFlag $releaseFlag" -o bin\supporter.exe ./cmd/supporter
-
-    $env:GOOS = 'linux'; $env:GOARCH = 'amd64'
-    Invoke-Go build -trimpath -ldflags "-s -w $versionFlag" -o bin\relay-linux-amd64 ./cmd/relay
+    # The crates read these when they are compiled.
+    $env:NEWHELP_VERSION = $Version
+    $env:NEWHELP_RELEASE_PUB = $releasePub
+    Invoke-Checked cargo build --release --locked --target $target -p nh-relay -p helper -p supporter -p nhsign
 }
 finally {
-    $env:GOOS = $savedOS
-    $env:GOARCH = $savedArch
-    # Generated files, git-ignored; do not leave them in the tree.
-    Remove-Item -Force -ErrorAction SilentlyContinue cmd\helper\rsrc_windows_amd64.syso, cmd\supporter\rsrc_windows_amd64.syso
+    $env:NEWHELP_VERSION, $env:NEWHELP_RELEASE_PUB = $saved
 }
+$out = "target\$target\release"
+New-Item -ItemType Directory -Force bin | Out-Null
+Copy-Item -Force "$out\relay.exe", "$out\helper.exe", "$out\supporter.exe" bin
 
 if ($env:NEWHELP_SIGN_CERT) {
     foreach ($exe in 'bin\helper.exe', 'bin\supporter.exe') {
@@ -103,9 +93,9 @@ if ($Release) {
     if (Test-Path $dir) { Remove-Item -Recurse -Force $dir }
     New-Item -ItemType Directory -Force $dir | Out-Null
     Copy-Item bin\helper.exe "$dir\helper.exe"
-    Invoke-Go run ./cmd/nhsign sign --key $env:NEWHELP_RELEASE_KEY --exe "$dir\helper.exe" --version $Version --out "$dir\manifest.json"
+    Invoke-Checked "$out\nhsign.exe" sign --key $env:NEWHELP_RELEASE_KEY --exe "$dir\helper.exe" --version $Version --out "$dir\manifest.json"
     # Also proves the key matches the public key built into helper.exe.
-    Invoke-Go run ./cmd/nhsign verify --pub $releasePub --manifest "$dir\manifest.json" --exe "$dir\helper.exe"
+    Invoke-Checked "$out\nhsign.exe" verify --pub $releasePub --manifest "$dir\manifest.json" --exe "$dir\helper.exe"
     Write-Host "Release files for the relay's updates folder: $dir (manifest.json, helper.exe)."
 }
 

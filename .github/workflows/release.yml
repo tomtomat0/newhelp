@@ -4,7 +4,7 @@
 # Installed programs update themselves to what this publishes. The release key
 # is a secret of the environment "release", which only the publish job uses:
 # GitHub starts that job, and gives it the key, only after the owner approved
-# it. The build job runs the most code and never sees the key.
+# it. The build jobs run the most code and never see the key.
 name: Release
 run-name: Release ${{ inputs.version }}
 
@@ -47,15 +47,16 @@ jobs:
           foreach ($t in git tag --list 'v*') {
             if ($t -match '^v(\d+\.\d+\.\d+)$' -and [version]$Matches[1] -ge [version]$env:VERSION) { throw "$t is not older than v$env:VERSION." }
           }
-      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
-        with:
-          go-version-file: go.mod
-          cache: false # nothing another run left behind goes into a release
+      # The runner's rustup installs the version named in rust-toolchain.toml.
+      # No cache: nothing another run left behind goes into a release.
+      # The runner's 1024 x 768 is too small for the windows at 200 %.
+      - run: Set-DisplayResolution -Width 1920 -Height 1080 -Force
       - name: Test
         run: |
-          go vet ./...
+          cargo clippy --workspace --all-targets --locked -- -D warnings
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
-          go test ./internal/update ./internal/secure ./internal/proto ./internal/version ./internal/relay ./cmd/nhsign
+          cargo test --workspace --locked
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
       - name: Build
         env:
           VERSION: ${{ inputs.version }}
@@ -63,9 +64,9 @@ jobs:
           .\scripts\build.ps1 -Version $env:VERSION
           .\scripts\notices.ps1
           git diff --exit-code
-          if ($LASTEXITCODE -ne 0) { throw 'THIRD_PARTY_NOTICES.txt is out of date: run scripts\build.ps1 and scripts\notices.ps1, and commit it.' }
+          if ($LASTEXITCODE -ne 0) { throw 'THIRD_PARTY_NOTICES.txt is out of date: run scripts\notices.ps1, and commit it.' }
           New-Item -ItemType Directory bin\github | Out-Null
-          Copy-Item bin\NewHelp.exe, bin\supporter.exe, bin\relay.exe, bin\relay-linux-amd64, LICENSE, THIRD_PARTY_NOTICES.txt bin\github
+          Copy-Item bin\NewHelp.exe, bin\supporter.exe, bin\relay.exe, LICENSE, THIRD_PARTY_NOTICES.txt bin\github
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: programs
@@ -73,8 +74,33 @@ jobs:
           if-no-files-found: error
           retention-days: 7
 
+  relay-linux:
+    if: github.ref == 'refs/heads/main'
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Test
+        run: cargo test --locked -p nh-core -p nh-relay
+      - name: Build
+        env:
+          NEWHELP_VERSION: ${{ inputs.version }}
+        run: |
+          sudo apt-get update && sudo apt-get install -y --no-install-recommends musl-tools
+          ./scripts/build-relay-linux.sh
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: relay-linux
+          path: bin/relay-linux-amd64
+          if-no-files-found: error
+          retention-days: 7
+
   publish:
-    needs: build
+    needs: [build, relay-linux]
     environment: release # waits for the owner's approval
     runs-on: ubuntu-latest
     timeout-minutes: 15
@@ -84,16 +110,14 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
-      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
-        with:
-          go-version-file: go.mod
-          cache: false
       - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
-          name: programs
           path: dist
+          merge-multiple: true
       - name: Build the signing tool
-        run: go build -o "$RUNNER_TEMP/nhsign" ./cmd/nhsign
+        run: |
+          cargo build --release --locked --target-dir "$RUNNER_TEMP/target" -p nhsign
+          cp "$RUNNER_TEMP/target/release/nhsign" "$RUNNER_TEMP/nhsign"
       - name: Sign
         env:
           VERSION: ${{ inputs.version }}

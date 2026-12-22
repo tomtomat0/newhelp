@@ -1,0 +1,43 @@
+[package]
+name = "nh-relay"
+version.workspace = true
+edition.workspace = true
+license-file.workspace = true
+publish = false
+
+[lib]
+name = "nh_relay"
+
+[[bin]]
+name = "relay"
+path = "src/main.rs"
+
+[dependencies]
+anyhow.workspace = true
+axum = { version = "0.8", default-features = false, features = ["http1", "tokio", "json"] }
+base64.workspace = true
+chrono.workspace = true
+ed25519-dalek.workspace = true
+hex.workspace = true
+hyper = { version = "1", features = ["http1", "server"] }
+hyper-util = { version = "0.1", features = ["service", "tokio"] }
+nh-core.workspace = true
+rand.workspace = true
+rustls.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+sha2.workspace = true
+socket2.workspace = true
+subtle.workspace = true
+thiserror.workspace = true
+tokio.workspace = true
+tokio-rustls.workspace = true
+tokio-tungstenite.workspace = true
+tower-http = { version = "0.6", default-features = false, features = ["fs"] }
+url.workspace = true
+
+[dev-dependencies]
+futures-util.workspace = true
+rcgen = { version = "0.14", default-features = false, features = ["pem", "ring"] }
+reqwest.workspace = true
+tempfile.workspace = true
