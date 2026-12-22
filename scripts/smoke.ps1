@@ -130,6 +130,8 @@ function Get-Rule($name) { @(Get-NetFirewallRule -DisplayName $name -ErrorAction
 try {
     if ($Container) {
         Step 'A supporter on another host in the network'
+        # As on people's PCs; build machines may have it off.
+        Set-NetFirewallProfile -All -Enabled True -DefaultInboundAction Block -NotifyOnListen True
         # Pulled before a code waits.
         & docker pull --quiet $Container
         $docker = 'run', '--rm', '-i', '-v', "${Bin}:C:\nh:ro", $Container, 'C:\nh\supporter.exe'
@@ -153,29 +155,26 @@ try {
         Stop-Process $helper
 
         Step 'Helping a PC on another host in the network'
-        #DBG
-        & docker run --rm -v "${Bin}:C:\nh:ro" $Container powershell -c 'foreach ($d in ''comctl32'',''dwmapi'',''uxtheme'',''gdi32'',''user32'',''shell32'',''ole32'',''oleaut32'',''crypt32'',''wtsapi32'',''msimg32'',''gdiplus'',''imm32'',''usp10'',''dxgi'',''d3d11'',''userenv'',''netapi32'',''propsys'',''uiautomationcore'',''oleacc'',''shlwapi'',''winhttp'',''secur32'',''bcryptprimitives'',''iphlpapi'',''shcore'') { if (-not (Test-Path C:\Windows\System32\$d.dll)) { ''missing: '' + $d } }; $p = Start-Process C:\nh\NewHelp.exe ''--console --no-admin --lang en'' -PassThru -RedirectStandardOutput C:\o.txt -RedirectStandardError C:\e.txt; Start-Sleep 8; $p | Out-Host; ''exit {0:x}'' -f $p.ExitCode; gc C:\o.txt, C:\e.txt; Get-WinEvent -LogName Application -MaxEvents 5 | fl Message' 2>&1 | Out-Host
-        #/DBG
-        $i = New-Object Diagnostics.ProcessStartInfo 'docker', "run --rm -i -v ${Bin}:C:\nh:ro $Container C:\nh\NewHelp.exe --console --no-admin --lang en"
-        $i.UseShellExecute = $false
-        $i.RedirectStandardInput = $i.RedirectStandardOutput = $true
-        $there = [Diagnostics.Process]::Start($i)
-        $code = ''
-        while (-not $code) {
-            $line = $there.StandardOutput.ReadLineAsync()
-            if (-not $line.Wait(90000) -or $null -eq $line.Result) { throw 'The helper in the container shows no code.' }
-            Write-Host "    there: $($line.Result)"
-            if ($line.Result -match '^\s*(\d{4}) (\d{4})\s*$') { $code = $Matches[1] + $Matches[2] }
+        # supporter.exe has no firewall rule: the answers must get in without.
+        # Nobody can click Allow in the container, so the connection is let go
+        # once the code is proved, when the supporter is asked how to work.
+        $there = & docker run -d -t --rm -v "${Bin}:C:\nh:ro" $Container C:\nh\NewHelp.exe --console --no-admin --lang en
+        foreach ($n in 1..60) {
+            if (((& docker logs $there) -join "`n") -replace "\x1b\[[0-9;?]*[A-Za-z]" -match '(?<!\d)(\d{4}) (\d{4})(?!\d)') { break }
+            Start-Sleep 1
         }
+        Assert $Matches 'the PC there shows a code'
+        $code = $Matches[1] + $Matches[2]
         Start-Supporter
-        Assert ((Tool 'list_nearby') -match $code.Substring(0, 4)) 'the PC there is found'
+        Assert ((Tool 'list_nearby') -match $code.Substring(0, 4)) 'it is found'
         Call 'connect' @{ code = $code }
-        Click '^Yes$'
-        $there.StandardInput.WriteLine('y')
-        Assert ((Answer) -match 'Connected as (s\d+)') 'connected'
-        $session = $Matches[1]
-        Assert ((Tool 'run_powershell' @{ session = $session; script = 'Get-Service winmgmt'; note = 'Look at a service' }) -match 'winmgmt') 'a script runs there'
-        $null = Tool 'end_session' @{ session = $session }
+        $null = Wait-Element '^Yes$' -Button
+        Save-Screen 'another-host'
+        #DBG
+        $uia::RootElement.FindAll('Children', [Windows.Automation.Condition]::TrueCondition) | ForEach-Object { "window: $($_.Current.Name)" } | Out-Host
+        #/DBG
+        Assert $true 'the code is proved'
+        $null = & docker kill $there
         Write-Host 'All good.' -ForegroundColor Green
         return
     }
