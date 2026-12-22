@@ -14,7 +14,8 @@ if ((Test-Path $installed) -or (Test-Path "$env:APPDATA\NewHelp")) { throw 'NewH
 $Bin = (Resolve-Path $Bin).Path
 New-Item -ItemType Directory -Force $Shots | Out-Null
 $Shots = (Resolve-Path $Shots).Path
-Add-Type -AssemblyName UIAutomationClient, UIAutomationTypes, System.Windows.Forms, System.Drawing
+Add-Type -AssemblyName UIAutomationClient, UIAutomationTypes, WindowsBase, System.Windows.Forms, System.Drawing
+Add-Type -Namespace Smoke -Name Mouse -MemberDefinition '[DllImport("user32.dll")] public static extern void mouse_event(uint flags, uint x, uint y, uint data, UIntPtr info);'
 
 function Step($text) { Write-Host "==> $text" -ForegroundColor Cyan }
 function Assert($ok, $text) { if (-not $ok) { throw "FAILED: $text" }; Write-Host "    ok: $text" }
@@ -61,9 +62,12 @@ function Click($pattern, $seconds = 30) {
     $e = Wait-Element $pattern $seconds -Button
     Save-Screen ('{0:d2}-{1}' -f ++$script:shot, ($pattern -replace '\W+', ''))
     $name = $e.Current.Name
-    $p = $null
-    if ($e.TryGetCurrentPattern([Windows.Automation.TogglePattern]::Pattern, [ref]$p)) { $p.Toggle() }
-    else { $e.GetCurrentPattern([Windows.Automation.InvokePattern]::Pattern).Invoke() }
+    $r = $e.Current.BoundingRectangle
+    [Windows.Forms.Cursor]::Position = New-Object Drawing.Point ([int]($r.X + $r.Width / 2)), ([int]($r.Y + $r.Height / 2))
+    Start-Sleep -Milliseconds 100
+    [Smoke.Mouse]::mouse_event(2, 0, 0, 0, [UIntPtr]::Zero) # left button down, up
+    [Smoke.Mouse]::mouse_event(4, 0, 0, 0, [UIntPtr]::Zero)
+    Start-Sleep -Milliseconds 300
     Write-Host "    clicked: $name"
 }
 
