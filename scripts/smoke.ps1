@@ -15,7 +15,11 @@ $Bin = (Resolve-Path $Bin).Path
 New-Item -ItemType Directory -Force $Shots | Out-Null
 $Shots = (Resolve-Path $Shots).Path
 Add-Type -AssemblyName UIAutomationClient, UIAutomationTypes, WindowsBase, System.Windows.Forms, System.Drawing
-Add-Type -Namespace Smoke -Name Mouse -MemberDefinition '[DllImport("user32.dll")] public static extern void mouse_event(uint flags, uint x, uint y, uint data, UIntPtr info);'
+Add-Type -Namespace Smoke -Name User32 -MemberDefinition @'
+[DllImport("user32.dll")] public static extern void mouse_event(uint flags, uint x, uint y, uint data, UIntPtr info);
+[DllImport("user32.dll")] public static extern IntPtr GetAncestor(IntPtr window, uint flags);
+[DllImport("user32.dll")] public static extern bool SetWindowPos(IntPtr window, IntPtr after, int x, int y, int cx, int cy, uint flags);
+'@
 
 function Step($text) { Write-Host "==> $text" -ForegroundColor Cyan }
 function Assert($ok, $text) { if (-not $ok) { throw "FAILED: $text" }; Write-Host "    ok: $text" }
@@ -62,11 +66,14 @@ function Click($pattern, $seconds = 30) {
     $e = Wait-Element $pattern $seconds -Button
     Save-Screen ('{0:d2}-{1}' -f ++$script:shot, ($pattern -replace '\W+', ''))
     $name = $e.Current.Name
+    # Both sides' windows are on this screen: this one in front of all others.
+    $w = [Smoke.User32]::GetAncestor([IntPtr]$e.Current.NativeWindowHandle, 2)
+    foreach ($after in -1, -2) { $null = [Smoke.User32]::SetWindowPos($w, [IntPtr]$after, 0, 0, 0, 0, 0x13) }
     $r = $e.Current.BoundingRectangle
     [Windows.Forms.Cursor]::Position = New-Object Drawing.Point ([int]($r.X + $r.Width / 2)), ([int]($r.Y + $r.Height / 2))
     Start-Sleep -Milliseconds 100
-    [Smoke.Mouse]::mouse_event(2, 0, 0, 0, [UIntPtr]::Zero) # left button down, up
-    [Smoke.Mouse]::mouse_event(4, 0, 0, 0, [UIntPtr]::Zero)
+    [Smoke.User32]::mouse_event(2, 0, 0, 0, [UIntPtr]::Zero) # left button down, up
+    [Smoke.User32]::mouse_event(4, 0, 0, 0, [UIntPtr]::Zero)
     Start-Sleep -Milliseconds 300
     Write-Host "    clicked: $name"
 }
