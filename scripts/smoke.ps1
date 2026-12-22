@@ -7,8 +7,8 @@
 # for a test PC. CI runs it. In Windows PowerShell 5.1 as administrator:
 #   .\scripts\build.ps1; .\scripts\smoke.ps1 -Force
 # With -Container IMAGE (Docker for Windows containers, an image with this PC's
-# version of Windows) it only checks that a supporter with a network address of
-# its own gets in through this PC's firewall.
+# version of Windows) it only checks helping and being helped between this PC
+# and one with a network address of its own, through this PC's firewall.
 param([switch]$Force, [string]$Container, [string]$Bin = 'bin', [string]$Shots = 'bin\smoke')
 $ErrorActionPreference = 'Stop'
 if (-not $Force) { throw 'This installs and removes NewHelp on this PC. Add -Force on a test PC.' }
@@ -139,19 +139,41 @@ try {
         $list = (& docker @docker nearby) -join "`n"
         Write-Host "    answer: $list"
         Assert ($list -match $code.Substring(0, 4)) 'the PC is found from there'
-        Set-Content "$Shots\in.txt" "[Net.Dns]::GetHostName()`n.`nexit" -Encoding Ascii
-        $shell = Start-Process docker (($docker + 'shell', $code) -join ' ') -PassThru -NoNewWindow -RedirectStandardInput "$Shots\in.txt" -RedirectStandardOutput "$Shots\out.txt" -RedirectStandardError "$Shots\err.txt"
-        #DBG
-        foreach ($i in 1..12) { Start-Sleep 5; Write-Host "T$($i*5): $((Get-Content "$Shots\out.txt", "$Shots\err.txt") -join ' | ')"; netstat -ano | Select-String " $($helper.Id)$" | Out-Host; if ($i -eq 2) { docker ps | Out-Host } }
-        Get-NetFirewallRule -DisplayName $oneTimeRule | Out-Host
-        #/DBG
-        Click '^(Yes|Allow)$' 60
-        Assert ($shell.WaitForExit(60000)) 'the session ends'
-        $out = Get-Content "$Shots\out.txt" -Raw
-        Write-Host "    answer: $out"
-        Assert ($out -match [regex]::Escape([Net.Dns]::GetHostName())) 'a script runs from there'
-        Click '^Close$|^OK$' 10
-        $null = $helper.WaitForExit(15000)
+        # In the container nobody can answer the supporter's own question, so it
+        # stops there: with the code proved, as the helper gives up after 10 s
+        # otherwise.
+        $shell = Start-Process docker (($docker + 'shell', $code) -join ' ') -PassThru -NoNewWindow
+        $from = { @(Get-NetTCPConnection -OwningProcess $helper.Id -State Established -ErrorAction SilentlyContinue |
+            Where-Object { $_.RemoteAddress -ne $_.LocalAddress -and $_.RemoteAddress -ne '127.0.0.1' }) }
+        foreach ($n in 1..60) { if (& $from) { break }; Start-Sleep 1 }
+        Start-Sleep 15
+        Assert (& $from) 'the supporter there gets in with the code'
+        & docker ps -q | ForEach-Object { $null = & docker kill $_ }
+        $null = $shell.WaitForExit(15000)
+        Stop-Process $helper
+
+        Step 'Helping a PC on another host in the network'
+        $i = New-Object Diagnostics.ProcessStartInfo 'docker', "run --rm -i -v ${Bin}:C:\nh:ro $Container C:\nh\NewHelp.exe --console --no-admin --lang en"
+        $i.UseShellExecute = $false
+        $i.RedirectStandardInput = $i.RedirectStandardOutput = $true
+        $there = [Diagnostics.Process]::Start($i)
+        $code = ''
+        while (-not $code) {
+            $line = $there.StandardOutput.ReadLineAsync()
+            if (-not $line.Wait(90000) -or $null -eq $line.Result) { throw 'The helper in the container shows no code.' }
+            Write-Host "    there: $($line.Result)"
+            if ($line.Result -match '^\s*(\d{4}) (\d{4})\s*$') { $code = $Matches[1] + $Matches[2] }
+        }
+        Start-Supporter
+        Assert ((Tool 'list_nearby') -match $code.Substring(0, 4)) 'the PC there is found'
+        Call 'connect' @{ code = $code }
+        Click '^Yes$'
+        $there.StandardInput.WriteLine('y')
+        Assert ((Answer) -match 'Connected as (s\d+)') 'connected'
+        $session = $Matches[1]
+        Assert ((Tool 'run_powershell' @{ session = $session; script = 'Get-Service winmgmt'; note = 'Look at a service' }) -match 'winmgmt') 'a script runs there'
+        $null = Tool 'end_session' @{ session = $session }
+        Write-Host 'All good.' -ForegroundColor Green
         return
     }
 
