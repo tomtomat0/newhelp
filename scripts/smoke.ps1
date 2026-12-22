@@ -164,6 +164,9 @@ try {
             if (((& docker logs $there) -join "`n") -replace '\x1b\[[0-9;?]*[A-Za-z]', ' ' -match '(?<!\d)(\d{4})\s+(\d{4})(?!\d)') { $code = $Matches[1] + $Matches[2]; break }
             Start-Sleep 1
         }
+        #DBG
+        if (-not $code) { Write-Host ('LOG ' + (((& docker logs $there 2>&1) -join '~') -replace '\x1b', '<ESC>')); docker ps -a | Out-Host; & "$Bin\supporter.exe" nearby | Out-Host }
+        #/DBG
         Assert $code 'the PC there shows a code'
         Start-Supporter
         Assert ((Tool 'list_nearby') -match $code.Substring(0, 4)) 'it is found'

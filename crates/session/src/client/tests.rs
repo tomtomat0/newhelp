@@ -67,7 +67,12 @@ impl Relay {
         let Ok(mut ws) = tokio_tungstenite::accept_hdr_async(conn, take_uri).await else { return };
         let Some(channel) = uri.strip_prefix("/v1/supporter?channel=") else {
             assert_eq!(uri, "/v1/helper");
-            let channel = if self.same.load(SeqCst) { "1234".into() } else { code::new_digits() };
+            let free = |c: &String| !self.waiting.lock().unwrap().contains_key(c);
+            let channel = if self.same.load(SeqCst) {
+                "1234".into()
+            } else {
+                std::iter::repeat_with(code::new_digits).find(free).unwrap()
+            };
             ws.send(Message::text(format!(r#"{{"type":"channel","channel":"{channel}"}}"#))).await.unwrap();
             self.waiting.lock().unwrap().insert(channel, ws);
             return;
