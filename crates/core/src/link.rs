@@ -202,7 +202,11 @@ pub struct Conn {
 
 impl Conn {
     pub fn new(c: DynConn) -> Arc<Conn> {
-        Arc::new(Conn { c, state: Mutex::new(State { next_id: 0, waiters: HashMap::new() }), done: CancellationToken::new() })
+        Arc::new(Conn {
+            c,
+            state: Mutex::new(State { next_id: 0, waiters: HashMap::new() }),
+            done: CancellationToken::new(),
+        })
     }
 
     /// Reads until the connection fails or is closed (dropping the future
@@ -303,7 +307,8 @@ impl Conn {
         if self.done.is_cancelled() {
             return Err(LinkError::Closed);
         }
-        let b = serde_json::to_vec(&Envelope { typ: typ.into(), id: id.into(), body }).map_err(|e| LinkError::Failed(e.to_string()))?;
+        let b = serde_json::to_vec(&Envelope { typ: typ.into(), id: id.into(), body })
+            .map_err(|e| LinkError::Failed(e.to_string()))?;
         let err = match tokio::time::timeout(WRITE_TIMEOUT, self.c.write(&b)).await {
             Ok(Ok(())) => return Ok(()),
             Ok(Err(e)) => e.to_string(),

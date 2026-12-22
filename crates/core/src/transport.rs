@@ -77,19 +77,30 @@ macro_rules! each {
 }
 
 impl AsyncRead for ClientStream {
-    fn poll_read(self: std::pin::Pin<&mut Self>, cx: &mut std::task::Context<'_>, buf: &mut tokio::io::ReadBuf<'_>) -> std::task::Poll<io::Result<()>> {
+    fn poll_read(
+        self: std::pin::Pin<&mut Self>,
+        cx: &mut std::task::Context<'_>,
+        buf: &mut tokio::io::ReadBuf<'_>,
+    ) -> std::task::Poll<io::Result<()>> {
         each!(self, s => std::pin::Pin::new(s).poll_read(cx, buf))
     }
 }
 
 impl AsyncWrite for ClientStream {
-    fn poll_write(self: std::pin::Pin<&mut Self>, cx: &mut std::task::Context<'_>, buf: &[u8]) -> std::task::Poll<io::Result<usize>> {
+    fn poll_write(
+        self: std::pin::Pin<&mut Self>,
+        cx: &mut std::task::Context<'_>,
+        buf: &[u8],
+    ) -> std::task::Poll<io::Result<usize>> {
         each!(self, s => std::pin::Pin::new(s).poll_write(cx, buf))
     }
     fn poll_flush(self: std::pin::Pin<&mut Self>, cx: &mut std::task::Context<'_>) -> std::task::Poll<io::Result<()>> {
         each!(self, s => std::pin::Pin::new(s).poll_flush(cx))
     }
-    fn poll_shutdown(self: std::pin::Pin<&mut Self>, cx: &mut std::task::Context<'_>) -> std::task::Poll<io::Result<()>> {
+    fn poll_shutdown(
+        self: std::pin::Pin<&mut Self>,
+        cx: &mut std::task::Context<'_>,
+    ) -> std::task::Poll<io::Result<()>> {
         each!(self, s => std::pin::Pin::new(s).poll_shutdown(cx))
     }
 }
@@ -225,7 +236,8 @@ impl<S: AsyncRead + AsyncWrite + Send> MsgConn for StreamConn<S> {
 
     async fn close(&self) {
         self.closed.cancel(); // before the shutdown, which waits for a blocked write
-        let _ = tokio::time::timeout(CLOSE_WAIT, async { SinkExt::<Bytes>::close(&mut *self.tx.lock().await).await }).await;
+        let _ =
+            tokio::time::timeout(CLOSE_WAIT, async { SinkExt::<Bytes>::close(&mut *self.tx.lock().await).await }).await;
     }
 }
 
@@ -241,7 +253,9 @@ struct PipeEnd {
 pub fn pipe() -> (DynConn, DynConn) {
     let (atx, arx) = mpsc::channel(64);
     let (btx, brx) = mpsc::channel(64);
-    let end = |tx, rx| Arc::new(PipeEnd { tx: std::sync::Mutex::new(Some(tx)), rx: Mutex::new(rx), closed: Default::default() });
+    let end = |tx, rx| {
+        Arc::new(PipeEnd { tx: std::sync::Mutex::new(Some(tx)), rx: Mutex::new(rx), closed: Default::default() })
+    };
     (end(atx, brx), end(btx, arx))
 }
 

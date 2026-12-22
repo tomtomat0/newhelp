@@ -195,7 +195,8 @@ impl Channel {
             return self.fail(SecureError::Protocol("send counter exhausted")).await;
         }
         let nonce = half.nonce();
-        let sealed = half.aead.encrypt(&nonce.into(), plaintext).map_err(|_| SecureError::Protocol("encryption failed"))?;
+        let sealed =
+            half.aead.encrypt(&nonce.into(), plaintext).map_err(|_| SecureError::Protocol("encryption failed"))?;
         let frame = [&nonce[..], &sealed].concat();
         let mut guard = KillOnDrop(self, true);
         half.ctr += 1;
@@ -295,7 +296,11 @@ pub async fn pinned_handshake(
     let shared = |e_peer: [u8; 32]| {
         let s = eph.diffie_hellman(&XPublic::from(e_peer));
         // All zero: a low-order peer value.
-        if s.was_contributory() { Ok(s.to_bytes()) } else { Err(SecureError::PeerKey) }
+        if s.was_contributory() {
+            Ok(s.to_bytes())
+        } else {
+            Err(SecureError::PeerKey)
+        }
     };
     let transcript = |sup: &VerifyingKey, dev: &VerifyingKey, e_s: &[u8], e_d: &[u8]| -> [u8; 32] {
         let mut h = Sha256::new();
@@ -414,8 +419,17 @@ mod tests {
                     r
                 };
                 tokio::join!(
-                    async { close(ca.clone(), pinned_handshake(ca.clone(), Role::Helper, dev_id, &dev, &dev_peer).await).await },
-                    async { close(cb.clone(), pinned_handshake(cb.clone(), Role::Supporter, sup_id, &sup_own, &dev_pub).await).await },
+                    async {
+                        close(ca.clone(), pinned_handshake(ca.clone(), Role::Helper, dev_id, &dev, &dev_peer).await)
+                            .await
+                    },
+                    async {
+                        close(
+                            cb.clone(),
+                            pinned_handshake(cb.clone(), Role::Supporter, sup_id, &sup_own, &dev_pub).await,
+                        )
+                        .await
+                    },
                 )
             }
         };

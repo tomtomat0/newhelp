@@ -355,7 +355,10 @@ mod tests {
 
     #[test]
     fn format_and_fallback() {
-        assert_eq!(tf("de", "allow_prompt", &[&"Tom 100%s", &"x"]), "Tom 100%s möchte sich mit diesem PC verbinden (x). Erlauben?");
+        assert_eq!(
+            tf("de", "allow_prompt", &[&"Tom 100%s", &"x"]),
+            "Tom 100%s möchte sich mit diesem PC verbinden (x). Erlauben?"
+        );
         assert_eq!(t("fr", "yes"), "Yes");
         assert_eq!(t("de", "no such key"), "no such key");
     }

@@ -31,7 +31,14 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
             api.register_device(id, &dev.verifying_key(), "Büro").await?;
             println!("{:?}", api.list_devices().await?);
             tokio::time::sleep(std::time::Duration::from_secs(3)).await;
-            secure::pinned_handshake(rc::dial_supporter_device(&a[1], &a[2], id).await?, secure::Role::Supporter, [7; 16], &sup, &dev.verifying_key()).await?
+            secure::pinned_handshake(
+                rc::dial_supporter_device(&a[1], &a[2], id).await?,
+                secure::Role::Supporter,
+                [7; 16],
+                &sup,
+                &dev.verifying_key(),
+            )
+            .await?
         }
     };
     ch.send(&vec![b'r'; 3_000_000]).await?;

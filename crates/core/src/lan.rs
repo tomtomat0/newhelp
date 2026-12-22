@@ -40,7 +40,10 @@ use std::{
     collections::HashMap,
     io,
     net::{IpAddr, Ipv4Addr, SocketAddr, SocketAddrV4},
-    sync::{Arc, Mutex as StdMutex},
+    sync::{
+        atomic::{AtomicU64, Ordering},
+        Arc, Mutex as StdMutex,
+    },
     time::{Duration, Instant},
 };
 use tokio::{
@@ -84,6 +87,9 @@ const MAX_TAGS: usize = 24;
 /// Networks of up to this many addresses are asked one by one.
 const MAX_SWEEP: u32 = 1024;
 const MAX_NAME: usize = 80;
+/// How long the network may fail without a break before a [`Host`] counts as
+/// failed.
+const FAILED_AFTER: Duration = Duration::from_secs(10);
 
 /// The port in use: [`PORT`] or `NEWHELP_LAN_PORT`.
 pub fn port() -> u16 {
@@ -195,7 +201,8 @@ pub enum Offer {
 struct Shared {
     computer: String,
     tcp_port: u16,
-    offers: StdMutex<HashMap<Offer, mpsc::Sender<Peer>>>,
+    /// With each offer, a number that tells it from an earlier one of the same thing.
+    offers: StdMutex<HashMap<Offer, (u64, mpsc::Sender<Peer>)>>,
 }
 
 /// Answers questions and accepts connections from the local network until it
@@ -203,6 +210,7 @@ struct Shared {
 pub struct Host {
     shared: Arc<Shared>,
     stop: CancellationToken,
+    failed: CancellationToken,
 }
 
 impl Drop for Host {
@@ -214,13 +222,18 @@ impl Drop for Host {
 /// Something a [`Host`] offers, until this is dropped.
 pub struct Offered {
     offer: Offer,
+    number: u64,
     rx: mpsc::Receiver<Peer>,
     shared: Arc<Shared>,
 }
 
 impl Drop for Offered {
     fn drop(&mut self) {
-        self.shared.offers.lock().unwrap().remove(&self.offer);
+        let mut offers = self.shared.offers.lock().unwrap();
+        // The same thing may have been offered anew since.
+        if offers.get(&self.offer).is_some_and(|(number, _)| *number == self.number) {
+            offers.remove(&self.offer);
+        }
     }
 }
 
@@ -248,18 +261,34 @@ impl Host {
             tcp_port: tcp.local_addr()?.port(),
             offers: StdMutex::default(),
         });
-        let stop = CancellationToken::new();
-        tokio::spawn(stop.clone().run_until_cancelled_owned(answer_questions(udp, shared.clone())));
-        tokio::spawn(stop.clone().run_until_cancelled_owned(accept_connections(tcp, shared.clone())));
-        Ok(Host { shared, stop })
+        let (stop, failed) = (CancellationToken::new(), CancellationToken::new());
+        let (udp, tcp) = (answer_questions(udp, shared.clone()), accept_connections(tcp, shared.clone()));
+        let (stopped, tell) = (stop.clone(), failed.clone().drop_guard());
+        tokio::spawn(stopped.run_until_cancelled_owned(async move {
+            let _tell = tell;
+            tokio::select! {
+                _ = udp => {}
+                _ = tcp => {}
+            }
+        }));
+        Ok(Host { shared, stop, failed })
+    }
+
+    /// Returns once the network has kept failing for a while (sockets can
+    /// stop working for good, for example when Windows resets its network):
+    /// nobody can connect any more, and a new `Host` is needed.
+    pub async fn failed(&self) {
+        self.failed.cancelled().await;
     }
 
     /// Offers `offer` until the result is dropped. Offering the same thing
     /// again replaces the earlier offer.
     pub fn offer(&self, offer: Offer) -> Offered {
         let (tx, rx) = mpsc::channel(4);
-        self.shared.offers.lock().unwrap().insert(offer.clone(), tx);
-        Offered { offer, rx, shared: self.shared.clone() }
+        static NUMBERS: AtomicU64 = AtomicU64::new(0);
+        let number = NUMBERS.fetch_add(1, Ordering::Relaxed);
+        self.shared.offers.lock().unwrap().insert(offer.clone(), (number, tx));
+        Offered { offer, number, rx, shared: self.shared.clone() }
     }
 }
 
@@ -272,10 +301,34 @@ fn listen_udp(port: u16) -> io::Result<UdpSocket> {
     UdpSocket::from_std(s.into())
 }
 
+/// Notices a socket that does nothing but fail: when the errors began and when
+/// the last one was.
+#[derive(Default)]
+struct Failing(Option<(Instant, Instant)>);
+
+impl Failing {
+    /// Whether the errors, with this one at `now`, have gone on for
+    /// [`FAILED_AFTER`].
+    fn error(&mut self, now: Instant) -> bool {
+        let began = match self.0 {
+            Some((began, last)) if now - last < Duration::from_secs(1) => began,
+            _ => now,
+        };
+        self.0 = Some((began, now));
+        now - began > FAILED_AFTER
+    }
+
+    fn ok(&mut self) {
+        self.0 = None;
+    }
+}
+
+/// Runs until the socket has failed for good.
 async fn answer_questions(udp: UdpSocket, shared: Arc<Shared>) {
     let mut buf = [0u8; 2048];
     let mut rejoin = tokio::time::interval(Duration::from_secs(30));
     let (mut second, mut answers) = (Instant::now(), 0);
+    let mut failing = Failing::default();
     loop {
         let (n, from) = tokio::select! {
             _ = rejoin.tick() => {
@@ -287,13 +340,17 @@ async fn answer_questions(udp: UdpSocket, shared: Arc<Shared>) {
             }
             r = udp.recv_from(&mut buf) => match r {
                 Ok(x) => x,
-                Err(_) => {
-                    // On Windows also "port unreachable" of an earlier answer.
+                // On Windows a reset is "port unreachable" of an earlier answer.
+                Err(e) => {
+                    if e.kind() != io::ErrorKind::ConnectionReset && failing.error(Instant::now()) {
+                        return;
+                    }
                     tokio::time::sleep(Duration::from_millis(20)).await;
                     continue;
                 }
             },
         };
+        failing.ok();
         let Ok(q) = serde_json::from_slice::<Question>(&buf[..n]) else { continue };
         if q.nh != VERSION || q.id.len() > 64 {
             continue;
@@ -314,7 +371,14 @@ async fn answer_questions(udp: UdpSocket, shared: Arc<Shared>) {
 impl Shared {
     fn answer(&self, q: &Question) -> Option<Found> {
         let offers = self.offers.lock().unwrap();
-        let mut a = Found { nh: VERSION, id: String::new(), port: self.tcp_port, channel: String::new(), tag: String::new(), computer: String::new() };
+        let mut a = Found {
+            nh: VERSION,
+            id: String::new(),
+            port: self.tcp_port,
+            channel: String::new(),
+            tag: String::new(),
+            computer: String::new(),
+        };
         match q.ask.as_str() {
             "code" => {
                 offers.contains_key(&Offer::Code { channel: q.channel.clone() }).then_some(())?;
@@ -339,13 +403,19 @@ impl Shared {
     }
 }
 
+/// Runs until the listener has failed for good.
 async fn accept_connections(tcp: TcpListener, shared: Arc<Shared>) {
     let pending = Arc::new(Semaphore::new(MAX_PENDING));
+    let mut failing = Failing::default();
     loop {
         let Ok((s, addr)) = tcp.accept().await else {
+            if failing.error(Instant::now()) {
+                return;
+            }
             tokio::time::sleep(Duration::from_millis(100)).await;
             continue;
         };
+        failing.ok();
         let Ok(permit) = pending.clone().try_acquire_owned() else { continue };
         if !is_local(addr.ip()) {
             continue;
@@ -369,9 +439,9 @@ async fn greet(s: TcpStream, addr: SocketAddr, shared: Arc<Shared>) -> Option<()
         let mut offers = shared.offers.lock().unwrap();
         if hello.device.is_empty() {
             // The first one takes the code.
-            offers.remove(&Offer::Code { channel: hello.channel }).and_then(|tx| tx.try_reserve_owned().ok())
+            offers.remove(&Offer::Code { channel: hello.channel }).and_then(|(_, tx)| tx.try_reserve_owned().ok())
         } else {
-            offers.get(&Offer::Device { id: hello.device }).and_then(|tx| tx.clone().try_reserve_owned().ok())
+            offers.get(&Offer::Device { id: hello.device }).and_then(|(_, tx)| tx.clone().try_reserve_owned().ok())
         }
     };
     let answer = |ok, error: &str| serde_json::to_vec(&TcpAnswer { ok, error: error.into() }).expect("plain strings");
@@ -441,7 +511,11 @@ impl Finder {
             let mut q = Question { ask: "device".into(), ..self.question() };
             q.tags = ids.iter().map(|id| device_tag(&q.id, id)).collect();
             let found = self.ask(&q, |found| found.len() >= ids.len()).await;
-            ids.iter().zip(&q.tags).filter(|(_, t)| found.iter().any(|(_, f)| f.tag == **t)).map(|(id, _)| id.clone()).collect::<Vec<_>>()
+            ids.iter()
+                .zip(&q.tags)
+                .filter(|(_, t)| found.iter().any(|(_, f)| f.tag == **t))
+                .map(|(id, _)| id.clone())
+                .collect::<Vec<_>>()
         }))
         .await
         .concat()
@@ -517,7 +591,13 @@ fn ask_socket(ip: Ipv4Addr) -> io::Result<UdpSocket> {
     UdpSocket::from_std(s.into())
 }
 
-async fn send_questions(s: &UdpSocket, (ip, prefix): (Ipv4Addr, u8), port: u16, msg: &[u8], answered: &CancellationToken) {
+async fn send_questions(
+    s: &UdpSocket,
+    (ip, prefix): (Ipv4Addr, u8),
+    port: u16,
+    msg: &[u8],
+    answered: &CancellationToken,
+) {
     if ip.is_loopback() {
         let _ = s.send_to(msg, (ip, port)).await;
         return;
@@ -549,7 +629,12 @@ async fn read_answers(s: &UdpSocket, id: &str, tx: &mpsc::Sender<(SocketAddr, Fo
         match s.recv_from(&mut buf).await {
             Ok((n, from)) => {
                 if let Ok(f) = serde_json::from_slice::<Found>(&buf[..n]) {
-                    if f.nh == VERSION && f.id == id && f.port != 0 && is_local(from.ip()) && tx.send((SocketAddr::new(from.ip(), f.port), f)).await.is_err() {
+                    if f.nh == VERSION
+                        && f.id == id
+                        && f.port != 0
+                        && is_local(from.ip())
+                        && tx.send((SocketAddr::new(from.ip(), f.port), f)).await.is_err()
+                    {
                         return;
                     }
                 }
@@ -563,7 +648,8 @@ async fn read_answers(s: &UdpSocket, id: &str, tx: &mpsc::Sender<(SocketAddr, Fo
 /// Connects to a PC found with [`Finder::code`], taking its code. `supporter`
 /// is the name shown to the helpee.
 pub async fn dial_code(addr: SocketAddr, channel: &str, supporter: &str) -> Result<DynConn, LanError> {
-    dial(addr, TcpHello { nh: VERSION, channel: channel.into(), supporter: supporter.into(), ..Default::default() }).await
+    dial(addr, TcpHello { nh: VERSION, channel: channel.into(), supporter: supporter.into(), ..Default::default() })
+        .await
 }
 
 /// Connects to a PC found with [`Finder::device`].
@@ -636,7 +722,8 @@ impl LanConn {
         };
         let pong = Arc::new(Notify::new());
         tokio::spawn({
-            let (max, closed, pong, ended) = (c.max.clone(), c.closed.clone(), pong.clone(), c.ended.clone().drop_guard());
+            let (max, closed, pong, ended) =
+                (c.max.clone(), c.closed.clone(), pong.clone(), c.ended.clone().drop_guard());
             c.stop.clone().run_until_cancelled_owned(async move {
                 let _ended = ended;
                 if let Err(e) = read_frames(FramedRead::new(r, codec), &max, &closed, &pong, &msg_tx).await {
@@ -773,7 +860,10 @@ mod tests {
         let f = Finder { port, timeout: Duration::from_millis(1500) };
 
         let near = f.nearby().await;
-        assert_eq!(near.iter().map(|n| (n.computer.as_str(), n.channel.as_str())).collect::<Vec<_>>(), [("PC-1", "4829")]);
+        assert_eq!(
+            near.iter().map(|n| (n.computer.as_str(), n.channel.as_str())).collect::<Vec<_>>(),
+            [("PC-1", "4829")]
+        );
         assert_eq!(f.devices(&["d0".into(), "d1".into()]).await, ["d1"]);
         assert!(Finder { timeout: Duration::from_millis(300), ..f.clone() }.code("0000").await.is_empty());
 
@@ -804,8 +894,28 @@ mod tests {
             d.write(b"m1").await.unwrap();
             assert_eq!(dev.next().await.conn.read().await.unwrap(), b"m1");
         }
+        // Offered anew: the end of the earlier offer changes nothing.
+        let again = h2.offer(Offer::Device { id: "d1".into() });
         drop(dev);
+        assert_eq!(f.device("d1").await.len(), 1);
+        drop(again);
         assert!(Finder { timeout: Duration::from_millis(300), ..f }.device("d1").await.is_empty());
+    }
+
+    #[test]
+    fn lasting_errors_are_a_failure() {
+        let (mut f, mut now) = (Failing::default(), Instant::now());
+        let mut errors = |f: &mut Failing, n: u32, apart: u64| {
+            (0..n).any(|_| {
+                now += Duration::from_millis(apart);
+                f.error(now)
+            })
+        };
+        assert!(!errors(&mut f, 50, 2000), "single errors far apart");
+        assert!(!errors(&mut f, 90, 100));
+        f.ok();
+        assert!(!errors(&mut f, 90, 100));
+        assert!(errors(&mut f, 20, 100));
     }
 
     #[tokio::test]

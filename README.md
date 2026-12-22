@@ -1031,7 +1031,8 @@ Record the results in the PR description.
   silently went away ends within about 25 seconds.
 
 - Local network: a PC that waits for help answers searches from its own
-  subnet with its computer name, and that it waits; the code is never sent.
+  subnet with its computer name and the first four digits of its code (which
+  only tell sessions apart; the last four are the secret and are never sent).
   PCs with permanent access answer only a search that already knows them (the
   search carries a hash, not the PC's ID). Peers outside the subnet are
   refused. Anyone in the network can try a code, but one wrong try burns it,

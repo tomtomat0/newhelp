@@ -5,8 +5,7 @@
 //! None of the functions bounds its time; callers use `tokio::time::timeout`.
 
 use crate::{
-    gojson,
-    tls,
+    gojson, tls,
     transport::{ClientStream, ConnError, DynConn, MsgConn, WsConn, MAX_MESSAGE},
 };
 use base64::{engine::general_purpose::STANDARD, Engine};
@@ -120,7 +119,11 @@ fn proxy_for(url: &Url) -> Option<String> {
         return None;
     }
     let no = env("no_proxy").unwrap_or_default();
-    if no.split(',').map(|s| s.trim().trim_start_matches('.')).any(|s| s == "*" || (!s.is_empty() && (host == s || host.ends_with(&format!(".{s}"))))) {
+    if no
+        .split(',')
+        .map(|s| s.trim().trim_start_matches('.'))
+        .any(|s| s == "*" || (!s.is_empty() && (host == s || host.ends_with(&format!(".{s}")))))
+    {
         return None;
     }
     let p = env(if url.scheme() == "https" { "https_proxy" } else { "http_proxy" })?;
@@ -153,7 +156,12 @@ async fn connect_tcp(url: &Url) -> Result<TcpStream, RelayError> {
 }
 
 /// Opens a WebSocket to `path` (with the query `query`) on the relay.
-async fn dial(base: &str, path: &str, query: Option<(&str, &str)>, bearer: Option<&str>) -> Result<Arc<WsConn>, RelayError> {
+async fn dial(
+    base: &str,
+    path: &str,
+    query: Option<(&str, &str)>,
+    bearer: Option<&str>,
+) -> Result<Arc<WsConn>, RelayError> {
     let mut url = Url::parse(&(http_url(base) + path)).map_err(|e| conn_err(format!("bad relay address: {e}")))?;
     if let Some((k, v)) = query {
         url.query_pairs_mut().append_pair(k, v);
@@ -166,7 +174,10 @@ async fn dial(base: &str, path: &str, query: Option<(&str, &str)>, bearer: Optio
         s => return Err(conn_err(format!("bad relay address: unknown scheme {s:?}"))),
     };
     let stream = if secure {
-        let name = rustls::pki_types::ServerName::try_from(url.host_str().unwrap_or_default().trim_matches(['[', ']']).to_string()).map_err(conn_err)?;
+        let name = rustls::pki_types::ServerName::try_from(
+            url.host_str().unwrap_or_default().trim_matches(['[', ']']).to_string(),
+        )
+        .map_err(conn_err)?;
         let tls = tokio_rustls::TlsConnector::from(tls::client_config()).connect(name, tcp).await.map_err(conn_err)?;
         ClientStream::Tls(Box::new(tls))
     } else {
@@ -187,7 +198,9 @@ async fn dial(base: &str, path: &str, query: Option<(&str, &str)>, bearer: Optio
 /// errors; `not_found` is the error for 4404.
 async fn read_control(c: &WsConn, not_found: RelayError) -> Result<ControlMsg, RelayError> {
     match c.read_any().await {
-        Ok(Err(text)) => serde_json::from_str(&text).map_err(|e| RelayError::Protocol(format!("bad control message: {e}"))),
+        Ok(Err(text)) => {
+            serde_json::from_str(&text).map_err(|e| RelayError::Protocol(format!("bad control message: {e}")))
+        }
         Ok(Ok(_)) => Err(RelayError::Protocol("expected a text control message".into())),
         Err(ConnError::CloseCode { code, reason }) => Err(match code {
             close_code::BAD_TOKEN => RelayError::BadToken,

@@ -147,7 +147,11 @@ impl Pake {
         };
         let ((uu, uv), (vu, vv), (ou, ov)) = (pair(&c.u), pair(&c.v), pair(&self.own));
         let share = if self.party == Party::A { 'X' } else { 'Y' };
-        format!(r#"{{"Role":{},"Uᵤ":{uu},"Uᵥ":{uv},"Vᵤ":{vu},"Vᵥ":{vv},"{share}ᵤ":{ou},"{share}ᵥ":{ov}}}"#, self.party as u8).into_bytes()
+        format!(
+            r#"{{"Role":{},"Uᵤ":{uu},"Uᵥ":{uv},"Vᵤ":{vu},"Vᵥ":{vv},"{share}ᵤ":{ou},"{share}ᵥ":{ov}}}"#,
+            self.party as u8
+        )
+        .into_bytes()
     }
 
     /// Reads the peer's message and returns the session key.
@@ -171,12 +175,10 @@ impl Pake {
 
         let mut h = Sha256::new();
         h.update(&self.pw);
-        for p in [x_share, y_share, &z] {
-            // Infinity is (0, 0) there, and zero has no bytes.
-            if let Some((x, y)) = p {
-                h.update(x.to_bytes_be());
-                h.update(y.to_bytes_be());
-            }
+        // Infinity (None) is (0, 0) there, and zero has no bytes.
+        for (x, y) in [x_share, y_share, &z].into_iter().flatten() {
+            h.update(x.to_bytes_be());
+            h.update(y.to_bytes_be());
         }
         Ok(h.finalize().into())
     }
@@ -217,7 +219,8 @@ mod tests {
             assert!(CURVE.contains(x, y));
         }
         // The group order times the base point is infinity.
-        let n: BigUint = "28948022309329048855892746252183396360263649053102146073526672701688283398081".parse().unwrap();
+        let n: BigUint =
+            "28948022309329048855892746252183396360263649053102146073526672701688283398081".parse().unwrap();
         assert_eq!(CURVE.mul(&CURVE.g, &n.to_bytes_be()), None);
     }
 }

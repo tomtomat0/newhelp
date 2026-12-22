@@ -1,0 +1,653 @@
+[
+ {
+  "name": "connect",
+  "description": "Connect to a helpee's PC using the 8-digit code they read to you, or to a PC with permanent access by its name or ID (see list_devices; nobody needs to be at the PC). The helpee must allow it in the helper window; the human supporter chooses Supervised or Auto mode. The result gives the helpee's language (lang) to write notes in.",
+  "inputSchema": {
+   "type": "object",
+   "properties": {
+    "code": {
+     "type": "string",
+     "description": "the 8-digit code the helpee read out, or the name or ID of a PC with permanent access (see list_devices)"
+    }
+   },
+   "required": [
+    "code"
+   ],
+   "additionalProperties": false
+  },
+  "outputSchema": {
+   "type": "object",
+   "properties": {
+    "session": {
+     "type": "string"
+    },
+    "computer": {
+     "type": "string"
+    },
+    "user": {
+     "type": "string"
+    },
+    "os_version": {
+     "type": "string"
+    },
+    "lang": {
+     "type": "string"
+    },
+    "mode": {
+     "type": "string"
+    },
+    "permanent": {
+     "type": "boolean"
+    },
+    "console_user": {
+     "type": [
+      "null",
+      "object"
+     ],
+     "properties": {
+      "name": {
+       "type": "string"
+      },
+      "sid": {
+       "type": "string"
+      },
+      "profile": {
+       "type": "string"
+      }
+     },
+     "required": [
+      "name",
+      "sid",
+      "profile"
+     ],
+     "additionalProperties": false
+    },
+    "locked": {
+     "type": "boolean"
+    },
+    "idle_sec": {
+     "type": "integer"
+    },
+    "screen_away": {
+     "type": "boolean"
+    },
+    "version": {
+     "type": "string"
+    },
+    "caps": {
+     "type": [
+      "null",
+      "array"
+     ],
+     "items": {
+      "type": "string"
+     }
+    }
+   },
+   "required": [
+    "session",
+    "computer",
+    "user",
+    "os_version",
+    "lang",
+    "mode",
+    "permanent",
+    "locked",
+    "idle_sec",
+    "screen_away",
+    "version",
+    "caps"
+   ],
+   "additionalProperties": false
+  }
+ },
+ {
+  "name": "end_session",
+  "description": "End a session and disconnect from the helpee's PC.",
+  "inputSchema": {
+   "type": "object",
+   "properties": {
+    "session": {
+     "type": "string",
+     "description": "session ID from connect, such as s1"
+    }
+   },
+   "required": [
+    "session"
+   ],
+   "additionalProperties": false
+  },
+  "outputSchema": {
+   "type": "object",
+   "additionalProperties": false
+  }
+ },
+ {
+  "name": "list_devices",
+  "description": "List the PCs with permanent access: name, whether online, when last seen, and ID. Connect to one with connect(name).",
+  "inputSchema": {
+   "type": "object",
+   "additionalProperties": false
+  },
+  "outputSchema": {
+   "type": "object",
+   "properties": {
+    "devices": {
+     "type": [
+      "null",
+      "array"
+     ],
+     "items": {
+      "type": "object",
+      "properties": {
+       "id": {
+        "type": "string"
+       },
+       "name": {
+        "type": "string"
+       },
+       "online": {
+        "type": "boolean"
+       },
+       "lan": {
+        "type": "boolean",
+        "description": "it is in the same local network"
+       },
+       "last_seen": {
+        "type": "string"
+       },
+       "registered": {
+        "type": "boolean"
+       },
+       "relay_only": {
+        "type": "boolean"
+       }
+      },
+      "required": [
+       "id",
+       "name",
+       "online",
+       "registered"
+      ],
+      "additionalProperties": false
+     }
+    }
+   },
+   "required": [
+    "devices"
+   ],
+   "additionalProperties": false
+  }
+ },
+ {
+  "name": "list_dir",
+  "description": "List a folder on the helpee's PC; no approval needed. One line per entry: D (folder) or F (file), size in bytes, last modified time (RFC 3339), name. Folders come first. At most 2000 entries; truncated is set if there are more.",
+  "inputSchema": {
+   "type": "object",
+   "properties": {
+    "session": {
+     "type": "string",
+     "description": "session ID from connect, such as s1"
+    },
+    "path": {
+     "type": "string",
+     "description": "absolute local path of the folder, such as C:\\Users"
+    },
+    "note": {
+     "type": "string",
+     "description": "optional; a few plain words in the helpee's language (see connect's lang) shown in the helpee's activity list"
+    }
+   },
+   "required": [
+    "session",
+    "path"
+   ],
+   "additionalProperties": false
+  },
+  "outputSchema": {
+   "type": "object",
+   "properties": {
+    "path": {
+     "type": "string"
+    },
+    "entries": {
+     "type": [
+      "null",
+      "array"
+     ],
+     "items": {
+      "type": "object",
+      "properties": {
+       "name": {
+        "type": "string"
+       },
+       "dir": {
+        "type": "boolean"
+       },
+       "size": {
+        "type": "integer"
+       },
+       "modified": {
+        "type": "string"
+       }
+      },
+      "required": [
+       "name",
+       "dir",
+       "size",
+       "modified"
+      ],
+      "additionalProperties": false
+     }
+    },
+    "truncated": {
+     "type": "boolean"
+    }
+   },
+   "required": [
+    "path",
+    "entries",
+    "truncated"
+   ],
+   "additionalProperties": false
+  }
+ },
+ {
+  "name": "list_nearby",
+  "description": "List the PCs in this local network that are waiting with a code right now: computer name and the first four digits of the code. It only shows whether the helpee's PC can be reached without a relay; the helpee must still read out the whole code for connect.",
+  "annotations": {
+   "readOnlyHint": true
+  },
+  "inputSchema": {
+   "type": "object",
+   "additionalProperties": false
+  },
+  "outputSchema": {
+   "type": "object",
+   "properties": {
+    "pcs": {
+     "type": "array",
+     "items": {
+      "type": "object",
+      "properties": {
+       "computer": {
+        "type": "string"
+       },
+       "code_start": {
+        "type": "string"
+       }
+      },
+      "required": [
+       "computer",
+       "code_start"
+      ],
+      "additionalProperties": false
+     }
+    }
+   },
+   "required": [
+    "pcs"
+   ],
+   "additionalProperties": false
+  }
+ },
+ {
+  "name": "list_sessions",
+  "description": "List the open sessions.",
+  "inputSchema": {
+   "type": "object",
+   "additionalProperties": false
+  },
+  "outputSchema": {
+   "type": "object",
+   "properties": {
+    "sessions": {
+     "type": [
+      "null",
+      "array"
+     ],
+     "items": {
+      "type": "object",
+      "properties": {
+       "id": {
+        "type": "string"
+       },
+       "computer": {
+        "type": "string"
+       },
+       "user": {
+        "type": "string"
+       },
+       "mode": {
+        "type": "string"
+       },
+       "started": {
+        "type": "string"
+       }
+      },
+      "required": [
+       "id",
+       "computer",
+       "user",
+       "mode",
+       "started"
+      ],
+      "additionalProperties": false
+     }
+    }
+   },
+   "required": [
+    "sessions"
+   ],
+   "additionalProperties": false
+  }
+ },
+ {
+  "name": "read_file",
+  "description": "Read a file on the helpee's PC; no approval needed. Returns up to max_bytes (default 64 KiB, at most 1 MiB) starting at offset. encoding says how content is given: utf-8 (the chunk is UTF-8 text; a leading BOM is removed), utf-16 (the chunk starts with a UTF-16 BOM; decoded to text), or base64 (anything else, such as binary data or a chunk that cuts a character in two). bytes is the number of file bytes returned: while eof is false, use offset+bytes as the next offset to continue. Paths must be absolute local paths such as C:\\Windows\\win.ini; UNC, device paths and alternate data streams are refused (use run_powershell for those).",
+  "inputSchema": {
+   "type": "object",
+   "properties": {
+    "session": {
+     "type": "string",
+     "description": "session ID from connect, such as s1"
+    },
+    "path": {
+     "type": "string",
+     "description": "absolute local path of the file, such as C:\\Windows\\win.ini"
+    },
+    "offset": {
+     "type": "integer",
+     "description": "byte offset to start reading at (default 0)"
+    },
+    "max_bytes": {
+     "type": "integer",
+     "description": "most bytes to return (default 65536, at most 1048576)"
+    },
+    "note": {
+     "type": "string",
+     "description": "optional; a few plain words in the helpee's language (see connect's lang) shown in the helpee's activity list"
+    }
+   },
+   "required": [
+    "session",
+    "path"
+   ],
+   "additionalProperties": false
+  },
+  "outputSchema": {
+   "type": "object",
+   "properties": {
+    "path": {
+     "type": "string"
+    },
+    "size": {
+     "type": "integer"
+    },
+    "offset": {
+     "type": "integer"
+    },
+    "bytes": {
+     "type": "integer"
+    },
+    "eof": {
+     "type": "boolean"
+    },
+    "encoding": {
+     "type": "string"
+    },
+    "content": {
+     "type": "string"
+    }
+   },
+   "required": [
+    "path",
+    "size",
+    "offset",
+    "bytes",
+    "eof",
+    "encoding",
+    "content"
+   ],
+   "additionalProperties": false
+  }
+ },
+ {
+  "name": "request_permanent_access",
+  "description": "Ask to set up permanent access to this PC, so you can connect later by name with nobody at the PC. The human supporter confirms first, then the helpee must allow it in the helper window (2 min). pc_name is your label for the PC, such as \"Müller office\" (at most 40 characters, unique).",
+  "inputSchema": {
+   "type": "object",
+   "properties": {
+    "session": {
+     "type": "string",
+     "description": "session ID from connect, such as s1"
+    },
+    "pc_name": {
+     "type": "string",
+     "description": "your label for the PC, such as Müller office (at most 40 characters, unique)"
+    },
+    "note": {
+     "type": "string",
+     "description": "optional; a few plain words in the helpee's language (see connect's lang) shown to the helpee"
+    }
+   },
+   "required": [
+    "session",
+    "pc_name"
+   ],
+   "additionalProperties": false
+  },
+  "outputSchema": {
+   "type": "object",
+   "properties": {
+    "id": {
+     "type": "string"
+    },
+    "name": {
+     "type": "string"
+    },
+    "screen_away": {
+     "type": "boolean"
+    }
+   },
+   "required": [
+    "id",
+    "name",
+    "screen_away"
+   ],
+   "additionalProperties": false
+  }
+ },
+ {
+  "name": "request_screen_view",
+  "description": "Ask the helpee to switch screen view on, so that screenshot works. The helpee sees the request with your note and answers Allow or Deny; this waits for the answer. screen_view says whether screen view is now on. The helpee can switch it off again at any time.",
+  "inputSchema": {
+   "type": "object",
+   "properties": {
+    "session": {
+     "type": "string",
+     "description": "session ID from connect, such as s1"
+    },
+    "note": {
+     "type": "string",
+     "description": "optional; a few plain words in the helpee's language (see connect's lang) shown in the helpee's activity list"
+    }
+   },
+   "required": [
+    "session"
+   ],
+   "additionalProperties": false
+  },
+  "outputSchema": {
+   "type": "object",
+   "properties": {
+    "screen_view": {
+     "type": "boolean"
+    }
+   },
+   "required": [
+    "screen_view"
+   ],
+   "additionalProperties": false
+  }
+ },
+ {
+  "name": "run_powershell",
+  "description": "Run a Windows PowerShell 5.1 script as administrator on the helpee's PC. In Supervised mode, scripts that may change the PC wait for the human supporter's approval. Output is UTF-8; each stream is capped at 1 MiB, and both are cut further (truncated is set) if the result would not fit in one message.",
+  "inputSchema": {
+   "type": "object",
+   "properties": {
+    "session": {
+     "type": "string",
+     "description": "session ID from connect, such as s1"
+    },
+    "script": {
+     "type": "string",
+     "description": "the PowerShell script"
+    },
+    "timeout_sec": {
+     "type": "integer",
+     "description": "timeout in seconds (default 120, at most 3600)"
+    },
+    "note": {
+     "type": "string",
+     "description": "optional; a few plain words in the helpee's language (see connect's lang) shown in the helpee's activity list"
+    }
+   },
+   "required": [
+    "session",
+    "script"
+   ],
+   "additionalProperties": false
+  },
+  "outputSchema": {
+   "type": "object",
+   "properties": {
+    "stdout": {
+     "type": "string"
+    },
+    "stderr": {
+     "type": "string"
+    },
+    "exit_code": {
+     "type": "integer"
+    },
+    "truncated": {
+     "type": "boolean"
+    },
+    "timed_out": {
+     "type": "boolean"
+    },
+    "duration_ms": {
+     "type": "integer"
+    }
+   },
+   "required": [
+    "stdout",
+    "stderr",
+    "exit_code",
+    "truncated",
+    "timed_out",
+    "duration_ms"
+   ],
+   "additionalProperties": false
+  }
+ },
+ {
+  "name": "screenshot",
+  "description": "Take a screenshot of the helpee's whole screen (all monitors, scaled so the longer side is at most 1568 px, JPEG); no approval needed. It works only while the helpee has screen view on, which is off by default: if it is off, ask with request_screen_view.",
+  "inputSchema": {
+   "type": "object",
+   "properties": {
+    "session": {
+     "type": "string",
+     "description": "session ID from connect, such as s1"
+    },
+    "note": {
+     "type": "string",
+     "description": "optional; a few plain words in the helpee's language (see connect's lang) shown in the helpee's activity list"
+    }
+   },
+   "required": [
+    "session"
+   ],
+   "additionalProperties": false
+  }
+ },
+ {
+  "name": "system_info",
+  "description": "Get an overview of the helpee's PC as one JSON object: Windows version, hardware, memory, disks, network, devices with problems, Defender and more; no approval needed. It takes a few seconds; a section that could not be read is null and named under errors.",
+  "inputSchema": {
+   "type": "object",
+   "properties": {
+    "session": {
+     "type": "string",
+     "description": "session ID from connect, such as s1"
+    },
+    "note": {
+     "type": "string",
+     "description": "optional; a few plain words in the helpee's language (see connect's lang) shown in the helpee's activity list"
+    }
+   },
+   "required": [
+    "session"
+   ],
+   "additionalProperties": false
+  },
+  "outputSchema": {
+   "type": "object",
+   "additionalProperties": true
+  }
+ },
+ {
+  "name": "write_file",
+  "description": "Create or replace a file on the helpee's PC with content: utf-8 text (default) or base64 for any bytes, at most 2 MiB. The parent folder must exist; the file is replaced in one step. In Supervised mode every write waits for the human supporter's approval. Paths must be absolute local paths such as C:\\Users\\Public\\notes.txt.",
+  "inputSchema": {
+   "type": "object",
+   "properties": {
+    "session": {
+     "type": "string",
+     "description": "session ID from connect, such as s1"
+    },
+    "path": {
+     "type": "string",
+     "description": "absolute local path of the file, such as C:\\Users\\Public\\notes.txt"
+    },
+    "content": {
+     "type": "string",
+     "description": "the new content of the file"
+    },
+    "encoding": {
+     "type": "string",
+     "description": "how content is given: utf-8 (default; written as UTF-8 without a BOM) or base64 (for any bytes)"
+    },
+    "note": {
+     "type": "string",
+     "description": "optional; a few plain words in the helpee's language (see connect's lang) shown in the helpee's activity list"
+    }
+   },
+   "required": [
+    "session",
+    "path",
+    "content"
+   ],
+   "additionalProperties": false
+  },
+  "outputSchema": {
+   "type": "object",
+   "properties": {
+    "path": {
+     "type": "string"
+    },
+    "bytes": {
+     "type": "integer"
+    }
+   },
+   "required": [
+    "path",
+    "bytes"
+   ],
+   "additionalProperties": false
+  }
+ }
+]

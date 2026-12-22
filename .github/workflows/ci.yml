@@ -1,0 +1,54 @@
+# Checks every push and pull request on Windows and Linux. It has no secrets.
+name: CI
+
+on:
+  push:
+  pull_request:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  windows:
+    runs-on: windows-latest
+    timeout-minutes: 45
+    defaults:
+      run:
+        shell: powershell
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Lint
+        run: cargo clippy --workspace --all-targets --locked -- -D warnings
+      - name: Test
+        run: cargo test --workspace --locked --no-fail-fast
+      - name: Build
+        if: ${{ !cancelled() }}
+        run: .\scripts\build.ps1
+      - name: Licence notices
+        if: ${{ !cancelled() }}
+        run: |
+          .\scripts\notices.ps1
+          git diff --exit-code
+          if ($LASTEXITCODE -ne 0) { throw 'THIRD_PARTY_NOTICES.txt is out of date: run scripts\notices.ps1 and commit it.' }
+
+  linux:
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - run: cargo fmt --all --check
+      - run: cargo clippy --workspace --all-targets --locked -- -D warnings
+      - run: cargo test --workspace --locked
+      - name: Static relay
+        run: |
+          sudo apt-get update && sudo apt-get install -y --no-install-recommends musl-tools
+          ./scripts/build-relay-linux.sh
+          ./bin/relay-linux-amd64 version || true

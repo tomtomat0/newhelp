@@ -12,8 +12,9 @@ $old = $env:NH_SHOTS_DIR
 $env:NH_SHOTS_DIR = $dir
 Push-Location $root
 try {
-    go test -tags uishots -p 1 -count=1 -run TestShots ./internal/helper ./internal/agent ./internal/supporter
-    if ($LASTEXITCODE -ne 0) { throw "go test failed with exit code $LASTEXITCODE" }
+    # One after the other: they set the look and the scaling for the whole process.
+    cargo test --locked -p helper -p supporter --lib shots -- --ignored --test-threads=1
+    if ($LASTEXITCODE -ne 0) { throw "cargo test failed with exit code $LASTEXITCODE" }
 } finally {
     Pop-Location
     if ($null -eq $old) { Remove-Item Env:NH_SHOTS_DIR -ErrorAction SilentlyContinue } else { $env:NH_SHOTS_DIR = $old }

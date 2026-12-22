@@ -80,7 +80,8 @@ pub const ERR_PC_BUSY: &str = "someone else is connected to this PC";
 /// Answers start when the PC's session lock could not be taken because the
 /// data folder is not safe to use (a link, or not owned by Administrators or
 /// SYSTEM); the session is refused (fail closed).
-pub const ERR_DATA_FOLDER_UNSAFE: &str = r"the NewHelp data folder on this PC is not safe to use: %ProgramData%\NewHelp";
+pub const ERR_DATA_FOLDER_UNSAFE: &str =
+    r"the NewHelp data folder on this PC is not safe to use: %ProgramData%\NewHelp";
 /// Answers start when the session lock failed for another reason.
 pub const ERR_SESSION_LOCK: &str = "this PC could not check whether another session is running";
 /// Answers a screenshot when nobody is logged in.
@@ -510,10 +511,12 @@ mod tests {
         assert_eq!(encode_empty(typ::CANCEL, "r1"), br#"{"type":"cancel","id":"r1"}"#);
         assert!(decode(b"{}").is_err());
         assert!(decode(br#"{"type":"start","body":{"mode":"yolo"}}"#).unwrap().parse::<Start>().is_err());
-        let h: Hello = decode(br#"{"type":"hello","body":{"computer":"PC","user":"u","os_version":"","lang":"de","mode":"auto"}}"#)
-            .unwrap()
-            .parse()
-            .unwrap();
+        let h: Hello = decode(
+            br#"{"type":"hello","body":{"computer":"PC","user":"u","os_version":"","lang":"de","mode":"auto"}}"#,
+        )
+        .unwrap()
+        .parse()
+        .unwrap();
         assert!(h.has(cap::FILES) && !h.has(cap::PERMANENT_SETUP));
     }
 
