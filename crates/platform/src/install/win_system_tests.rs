@@ -110,6 +110,24 @@ fn copy_replaces_running_program() {
     assert!(!names.iter().any(|n| n.ends_with(".tmp")), "{names:?}");
 }
 
+/// Like a virus scanner that looks at the program there.
+#[test]
+fn copy_waits_for_a_file_in_use() {
+    use std::os::windows::fs::OpenOptionsExt;
+    let tmp = tempfile::tempdir().unwrap();
+    let (new, dst) = (tmp.path().join("new.exe"), tmp.path().join("helper.exe"));
+    fs::write(&new, "new").unwrap();
+    fs::write(&dst, "old").unwrap();
+    let scanner = File::options().read(true).share_mode(1).open(&dst).unwrap(); // others may read
+    let scan = std::thread::spawn(move || {
+        std::thread::sleep(Duration::from_millis(300));
+        drop(scanner);
+    });
+    test_system().copy_file(&new, &dst).unwrap();
+    scan.join().unwrap();
+    assert_eq!(fs::read(&dst).unwrap(), b"new");
+}
+
 #[test]
 fn wait_process() {
     let sys = test_system();

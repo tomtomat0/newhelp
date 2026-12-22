@@ -12,9 +12,9 @@ use windows::core::{Interface, HSTRING};
 use windows::Win32::System::Com::{CoCreateInstance, IPersistFile, CLSCTX_INPROC_SERVER};
 use windows::Win32::UI::Shell::{IShellLinkW, ShellLink};
 use windows_sys::Win32::Foundation::{
-    ERROR_INVALID_PARAMETER, ERROR_SERVICE_ALREADY_RUNNING, ERROR_SERVICE_CANNOT_ACCEPT_CTRL,
-    ERROR_SERVICE_DOES_NOT_EXIST, ERROR_SERVICE_MARKED_FOR_DELETE, ERROR_SERVICE_NOT_ACTIVE, WAIT_OBJECT_0,
-    WAIT_TIMEOUT,
+    ERROR_ACCESS_DENIED, ERROR_INVALID_PARAMETER, ERROR_SERVICE_ALREADY_RUNNING, ERROR_SERVICE_CANNOT_ACCEPT_CTRL,
+    ERROR_SERVICE_DOES_NOT_EXIST, ERROR_SERVICE_MARKED_FOR_DELETE, ERROR_SERVICE_NOT_ACTIVE, ERROR_SHARING_VIOLATION,
+    WAIT_OBJECT_0, WAIT_TIMEOUT,
 };
 use windows_sys::Win32::Storage::FileSystem::{MoveFileExW, DELETE, MOVEFILE_DELAY_UNTIL_REBOOT, SYNCHRONIZE};
 use windows_sys::Win32::System::Com::CoTaskMemFree;
@@ -306,9 +306,28 @@ fn is(e: &io::Error, code: u32) -> bool {
     e.raw_os_error() == Some(code as i32)
 }
 
+/// Whether `e` can mean that another program has the file open.
+fn held(e: &io::Error) -> bool {
+    is(e, ERROR_ACCESS_DENIED) || is(e, ERROR_SHARING_VIOLATION)
+}
+
 impl WinSystem {
-    /// Renames `tmp` over `dst`, which may be a running program.
+    /// [`Self::replace_once`], for up to two seconds: virus scanners open a
+    /// program that was just written, and until they are done it can't be
+    /// renamed.
     fn replace(&self, tmp: &Path, dst: &Path) -> io::Result<()> {
+        let mut tries = 20;
+        loop {
+            match self.replace_once(tmp, dst) {
+                Err(e) if tries > 0 && held(&e) => tries -= 1,
+                r => return r,
+            }
+            std::thread::sleep(Duration::from_millis(100));
+        }
+    }
+
+    /// Renames `tmp` over `dst`, which may be a running program.
+    fn replace_once(&self, tmp: &Path, dst: &Path) -> io::Result<()> {
         let Err(e) = fs::rename(tmp, dst) else {
             return Ok(());
         };
