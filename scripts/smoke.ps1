@@ -135,7 +135,7 @@ try {
     Step 'Tools'
     Assert ((Tool 'run_powershell' @{ session = $session; script = 'Get-Service winmgmt | Select-Object Name, Status'; note = 'Look at a service' }) -match 'Winmgmt\s+Running') 'a read-only script runs without asking'
     $file = "$env:PUBLIC\newhelp-smoke.txt"
-    Call 'run_powershell' @{ session = $session; script = "Set-Content -Path '$file' -Value ('Gr' + [char]252 + 'n ' + [Environment]::UserName); Get-Content '$file'"; note = 'Write a test file' }
+    Call 'run_powershell' @{ session = $session; script = "Set-Content -Encoding UTF8 -Path '$file' -Value ('Gr' + [char]252 + 'n ' + [Environment]::UserName); Get-Content -Encoding UTF8 '$file'"; note = 'Write a test file' }
     Click '^Approve$'
     Assert ((Answer) -match "Gr$([char]252)n $env:USERNAME") 'an approved change runs'
     Call 'write_file' @{ session = $session; path = $file; content = 'written'; note = 'Write a test file' }
