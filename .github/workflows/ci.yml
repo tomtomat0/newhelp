@@ -59,6 +59,36 @@ jobs:
           path: bin/smoke
           retention-days: 7
 
+  tmp-upgrade:
+    runs-on: windows-latest
+    timeout-minutes: 45
+    defaults:
+      run:
+        shell: powershell
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+          ref: main
+          path: old
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
+        with:
+          go-version-file: old/go.mod
+          cache: false
+      - run: Set-DisplayResolution -Width 1920 -Height 1080 -Force
+      - run: |
+          cargo run -q -p nhsign -- keygen --out k
+          $env:NEWHELP_RELEASE_PUB = (Get-Content k\release.pub -Raw).Trim()
+          $env:NEWHELP_RELEASE_KEY = "$pwd\k\release.key"
+          $env:NEWHELP_RELAY = 'ws://127.0.0.1:8080'
+          .\scripts\build.ps1 -Release -Version 1.0.1
+          cd old
+          .\scripts\build.ps1 -Version 1.0.0
+      - run: .\scripts\tmp-upgrade.ps1
+
   linux:
     runs-on: ubuntu-latest
     timeout-minutes: 30
