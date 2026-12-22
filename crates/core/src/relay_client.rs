@@ -5,19 +5,23 @@
 //! None of the functions bounds its time; callers use `tokio::time::timeout`.
 
 use crate::{
-    gojson, tls,
-    transport::{ClientStream, ConnError, DynConn, MsgConn, WsConn, MAX_MESSAGE},
+    connect, gojson, tls,
+    transport::{ConnError, DynConn, MsgConn, WsConn, MAX_MESSAGE},
 };
 use base64::{engine::general_purpose::STANDARD, Engine};
 use chrono::{DateTime, SecondsFormat, Utc};
 use ed25519_dalek::{Signer, SigningKey, VerifyingKey};
 use serde::{Deserialize, Serialize};
 use std::sync::Arc;
-use tokio::{
-    io::{AsyncReadExt, AsyncWriteExt},
-    net::TcpStream,
+use tokio_tungstenite::tungstenite::{
+    client::IntoClientRequest,
+    http::{
+        header::{AUTHORIZATION, LOCATION},
+        HeaderMap, HeaderValue, StatusCode,
+    },
+    protocol::WebSocketConfig,
+    Error as WsError,
 };
-use tokio_tungstenite::tungstenite::{client::IntoClientRequest, http::HeaderValue, protocol::WebSocketConfig};
 use url::Url;
 
 /// WebSocket close codes the relay uses to refuse or end a connection.
@@ -110,49 +114,19 @@ fn conn_err(e: impl std::fmt::Display) -> RelayError {
     RelayError::Conn(e.to_string())
 }
 
-/// The HTTP proxy the environment names for `url` (HTTPS_PROXY, HTTP_PROXY,
-/// NO_PROXY), as host:port.
-fn proxy_for(url: &Url) -> Option<String> {
-    let env = |n: &str| std::env::var(n.to_uppercase()).or_else(|_| std::env::var(n)).ok().filter(|v| !v.is_empty());
-    let host = url.host_str()?;
-    if host == "localhost" || url.host().is_some_and(|h| matches!(h, url::Host::Ipv4(a) if a.is_loopback())) {
-        return None;
-    }
-    let no = env("no_proxy").unwrap_or_default();
-    if no
-        .split(',')
-        .map(|s| s.trim().trim_start_matches('.'))
-        .any(|s| s == "*" || (!s.is_empty() && (host == s || host.ends_with(&format!(".{s}")))))
-    {
-        return None;
-    }
-    let p = env(if url.scheme() == "https" { "https_proxy" } else { "http_proxy" })?;
-    let p = Url::parse(&if p.contains("://") { p } else { format!("http://{p}") }).ok()?;
-    Some(format!("{}:{}", p.host_str()?, p.port_or_known_default()?))
-}
+/// How many redirects are followed.
+const MAX_REDIRECTS: usize = 10;
 
-async fn connect_tcp(url: &Url) -> Result<TcpStream, RelayError> {
-    let host = url.host_str().ok_or_else(|| conn_err("the relay address has no host"))?;
-    let port = url.port_or_known_default().ok_or_else(|| conn_err("the relay address has no port"))?;
-    let target = format!("{host}:{port}");
-    let Some(proxy) = proxy_for(url) else {
-        return TcpStream::connect(target).await.map_err(conn_err);
-    };
-    let mut s = TcpStream::connect(proxy).await.map_err(conn_err)?;
-    s.write_all(format!("CONNECT {target} HTTP/1.1\r\nHost: {target}\r\n\r\n").as_bytes()).await.map_err(conn_err)?;
-    // Byte by byte: what follows the header belongs to the tunnel.
-    let mut head = Vec::new();
-    while !head.ends_with(b"\r\n\r\n") {
-        if head.len() > 8192 {
-            return Err(conn_err("bad answer from the proxy"));
-        }
-        head.push(s.read_u8().await.map_err(conn_err)?);
+/// Where the answer to a request to `from` says that the relay is: a web
+/// server in front of it may send http:// to https://. `None` if it is no
+/// redirect, or one from https to http.
+fn redirected(from: &Url, status: StatusCode, headers: &HeaderMap) -> Option<Url> {
+    if !matches!(status.as_u16(), 301 | 302 | 303 | 307 | 308) {
+        return None;
     }
-    let status = String::from_utf8_lossy(&head).split(' ').nth(1).unwrap_or_default().to_string();
-    if !status.starts_with('2') {
-        return Err(conn_err(format!("the proxy answered {status}")));
-    }
-    Ok(s)
+    let to = from.join(headers.get(LOCATION)?.to_str().ok()?).ok()?;
+    let to = Url::parse(&http_url(to.as_str())).ok()?;
+    (to.scheme() == "https" || (to.scheme() == "http" && from.scheme() == "http")).then_some(to)
 }
 
 /// Opens a WebSocket to `path` (with the query `query`) on the relay.
@@ -160,38 +134,35 @@ async fn dial(
     base: &str,
     path: &str,
     query: Option<(&str, &str)>,
-    bearer: Option<&str>,
+    mut bearer: Option<&str>,
 ) -> Result<Arc<WsConn>, RelayError> {
     let mut url = Url::parse(&(http_url(base) + path)).map_err(|e| conn_err(format!("bad relay address: {e}")))?;
     if let Some((k, v)) = query {
         url.query_pairs_mut().append_pair(k, v);
     }
-    let tcp = connect_tcp(&url).await?;
-    let _ = tcp.set_nodelay(true);
-    let secure = match url.scheme() {
-        "https" => true,
-        "http" => false,
-        s => return Err(conn_err(format!("bad relay address: unknown scheme {s:?}"))),
-    };
-    let stream = if secure {
-        let name = rustls::pki_types::ServerName::try_from(
-            url.host_str().unwrap_or_default().trim_matches(['[', ']']).to_string(),
-        )
-        .map_err(conn_err)?;
-        let tls = tokio_rustls::TlsConnector::from(tls::client_config()).connect(name, tcp).await.map_err(conn_err)?;
-        ClientStream::Tls(Box::new(tls))
-    } else {
-        ClientStream::Plain(tcp)
-    };
-    url.set_scheme("ws").ok(); // only the request line and Host are used from here on
-    let mut req = url.as_str().replacen("https://", "wss://", 1).into_client_request().map_err(conn_err)?;
-    if let Some(t) = bearer {
-        let v = HeaderValue::from_str(&format!("Bearer {t}")).map_err(|_| RelayError::BadToken)?;
-        req.headers_mut().insert("Authorization", v);
-    }
     let config = WebSocketConfig::default().max_message_size(Some(MAX_MESSAGE)).max_frame_size(Some(MAX_MESSAGE));
-    let (ws, _) = tokio_tungstenite::client_async_with_config(req, stream, Some(config)).await.map_err(conn_err)?;
-    Ok(Arc::new(WsConn::new(ws)))
+    for _ in 0..=MAX_REDIRECTS {
+        let stream = connect::open(&url).await.map_err(conn_err)?;
+        let mut req = url.as_str().replacen("http", "ws", 1).into_client_request().map_err(conn_err)?;
+        if let Some(t) = bearer {
+            let v = HeaderValue::from_str(&format!("Bearer {t}")).map_err(|_| RelayError::BadToken)?;
+            req.headers_mut().insert(AUTHORIZATION, v);
+        }
+        let e = match tokio_tungstenite::client_async_with_config(req, stream, Some(config)).await {
+            Ok((ws, _)) => return Ok(Arc::new(WsConn::new(ws))),
+            Err(e) => e,
+        };
+        let next = match &e {
+            WsError::Http(resp) => redirected(&url, resp.status(), resp.headers()),
+            _ => None,
+        };
+        let next = next.ok_or_else(|| conn_err(e))?;
+        if next.host_str() != url.host_str() {
+            bearer = None; // the token is for the relay only
+        }
+        url = next;
+    }
+    Err(conn_err("too many redirects"))
 }
 
 /// Reads one text control message, mapping the relay's close codes to
@@ -345,7 +316,7 @@ pub struct DeviceStatus {
 
 impl Api {
     pub fn new(base: &str, token: &str) -> Api {
-        Api { base: http_url(base), token: token.into(), http: tls::http_client() }
+        Api { base: http_url(base), token: token.into(), http: http() }
     }
 
     /// Registers (or, for the same account, replaces) a device;
@@ -384,7 +355,7 @@ pub async fn forget_device(base: &str, id: &str, key: &SigningKey) -> Result<(),
     let ts = Utc::now().to_rfc3339_opts(SecondsFormat::Secs, true);
     let sig = STANDARD.encode(key.sign(&forget_message(id, &ts)).to_bytes());
     let body = serde_json::json!({"id": id, "time": ts, "sig": sig});
-    match send(tls::http_client().post(format!("{}/v1/device/forget", http_url(base))).json(&body)).await {
+    match send(http().post(format!("{}/v1/device/forget", http_url(base))).json(&body)).await {
         Ok(_) => Ok(()),
         Err(RelayError::NoSuchDevice) => Err(RelayError::UnknownDevice),
         Err(RelayError::BadToken) => Err(RelayError::BadDeviceKey),
@@ -392,10 +363,34 @@ pub async fn forget_device(base: &str, id: &str, key: &SigningKey) -> Result<(),
     }
 }
 
-/// Sends the request; a status that is not 2xx is an error.
+/// The client for the REST calls. [`send`] follows the redirects.
+fn http() -> reqwest::Client {
+    let b = tls::http_client_builder(tls::client_config()).redirect(reqwest::redirect::Policy::none());
+    b.build().expect("an HTTP client")
+}
+
+/// Sends the request; a status that is not 2xx is an error. After a redirect
+/// it is sent again as it was, with the token only to the same host.
 async fn send(req: reqwest::RequestBuilder) -> Result<Vec<u8>, RelayError> {
     const MAX: usize = 1 << 20;
-    let mut resp = req.send().await.map_err(conn_err)?;
+    let (http, req) = req.build_split();
+    let mut req = req.map_err(conn_err)?;
+    let mut redirects = 0;
+    let mut resp = loop {
+        let again = req.try_clone();
+        let resp = http.execute(req).await.map_err(conn_err)?;
+        let next = redirected(resp.url(), resp.status(), resp.headers());
+        let (Some(next), Some(mut again)) = (next, again) else { break resp };
+        redirects += 1;
+        if redirects > MAX_REDIRECTS {
+            return Err(conn_err("too many redirects"));
+        }
+        if next.host_str() != again.url().host_str() {
+            again.headers_mut().remove(AUTHORIZATION);
+        }
+        *again.url_mut() = next;
+        req = again;
+    };
     let status = resp.status();
     let mut body = Vec::new();
     while let Some(c) = resp.chunk().await.map_err(conn_err)? {
@@ -411,5 +406,78 @@ async fn send(req: reqwest::RequestBuilder) -> Result<Vec<u8>, RelayError> {
         409 => Err(RelayError::DeviceTaken),
         429 => Err(RelayError::RateLimited),
         s => Err(RelayError::Http(s, String::from_utf8_lossy(&body).trim().to_string())),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use tokio::{
+        io::{AsyncReadExt, AsyncWriteExt},
+        net::TcpListener,
+    };
+
+    /// Answers one request each with the texts, and returns the requests' heads.
+    async fn serve(l: TcpListener, answers: Vec<String>) -> Vec<String> {
+        let mut heads = Vec::new();
+        for a in answers {
+            let (mut s, _) = l.accept().await.unwrap();
+            let mut head = Vec::new();
+            while !head.ends_with(b"\r\n\r\n") {
+                head.push(s.read_u8().await.unwrap());
+            }
+            let head = String::from_utf8(head).unwrap().to_lowercase();
+            // Closing with the body unread would reset the connection.
+            let body = head.lines().find_map(|l| l.strip_prefix("content-length: ")).map_or(0, |n| n.parse().unwrap());
+            s.read_exact(&mut vec![0; body]).await.unwrap();
+            s.write_all(a.as_bytes()).await.unwrap();
+            heads.push(head);
+        }
+        heads
+    }
+
+    /// A relay whose address leads elsewhere, first on the same host, then on
+    /// another one, which must not get the token.
+    #[tokio::test]
+    async fn follows_redirects() {
+        let (a, b) = (TcpListener::bind("127.0.0.1:0").await.unwrap(), TcpListener::bind("127.0.0.1:0").await.unwrap());
+        let (pa, pb) = (a.local_addr().unwrap().port(), b.local_addr().unwrap().port());
+        let to = |status: u16, url: String| {
+            format!("HTTP/1.1 {status} Moved\r\nLocation: {url}\r\nContent-Length: 0\r\nConnection: close\r\n\r\n")
+        };
+        let first = tokio::spawn(serve(
+            a,
+            vec![
+                to(308, format!("ws://127.0.0.1:{pb}/v1/supporter?channel=1234")),
+                to(301, format!("http://127.0.0.1:{pb}/v1/devices")),
+            ],
+        ));
+        let done = "HTTP/1.1 200 OK\r\nContent-Length: 0\r\nConnection: close\r\n\r\n";
+        let second = tokio::spawn(serve(
+            b,
+            vec![to(302, format!("http://localhost:{pb}/x")), "HTTP/1.1 404 No\r\n\r\n".into(), done.into()],
+        ));
+        let base = format!("ws://127.0.0.1:{pa}/");
+        let e = dial_supporter(&base, "tok", "1234").await.err().unwrap();
+        assert!(matches!(&e, RelayError::Conn(e) if e.contains("404")), "{e}");
+        let key = SigningKey::from_bytes(&[1; 32]).verifying_key();
+        Api::new(&base, "tok").register_device("d1", &key, "PC").await.unwrap();
+        let (first, second) = (first.await.unwrap(), second.await.unwrap());
+        for (head, start, token) in [
+            (&first[0], "get /v1/supporter?channel=1234", true),
+            (&second[0], "get /v1/supporter?channel=1234", true),
+            (&second[1], "get /x", false),
+            (&first[1], "post /v1/devices", true),
+            (&second[2], "post /v1/devices", true),
+        ] {
+            assert!(head.starts_with(start) && head.contains("bearer tok") == token, "{head}");
+        }
+
+        let from = Url::parse("https://relay/v1/helper").unwrap();
+        let go = |to: &'static str| {
+            redirected(&from, StatusCode::FOUND, &[(LOCATION, HeaderValue::from_static(to))].into_iter().collect())
+        };
+        assert_eq!(go("/x").unwrap().as_str(), "https://relay/x");
+        assert!(go("http://relay/x").is_none() && go("ws://relay/x").is_none() && go("ftp://relay/x").is_none());
     }
 }

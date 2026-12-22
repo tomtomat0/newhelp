@@ -14,7 +14,7 @@ mod turn_off;
 use crate::deps::Deps;
 use launcher::PartLauncher;
 use nh_core::CancellationToken;
-use nh_platform::device::{self, State};
+use nh_platform::device::{self, Registration, State};
 use parts::Part;
 use session::Permanent;
 use std::{
@@ -26,7 +26,7 @@ use std::{
     time::Duration,
 };
 use summary::Unwritten;
-use tokio::time::timeout;
+use tokio::time::{timeout, Instant};
 use tokio_util::task::TaskTracker;
 
 /// The device connection's backoff doubles from the first to the second.
@@ -72,6 +72,10 @@ pub enum RunError {
     NotPaired,
     #[error("service: run called twice")]
     RunTwice,
+    /// A bug: what keeps the PC reachable has panicked. The service must be
+    /// started again.
+    #[error("service: the device connection crashed")]
+    Crashed,
 }
 
 /// The permanent-access service.
@@ -98,6 +102,9 @@ struct Inner {
     /// The client's last End, and whether it is not in device.json yet.
     last_end: Option<chrono::DateTime<chrono::Utc>>,
     end_dirty: bool,
+    /// The same if they ended a session since the service started: setting the
+    /// PC's clock does not change how long ago that was.
+    ended: Option<Instant>,
     /// Set once `run` has started: ends its sessions.
     running: Option<CancellationToken>,
     /// Ends the device connection and the local network.
@@ -118,6 +125,14 @@ struct Inner {
     live: HashMap<u64, Arc<PartLauncher>>,
     /// A summary is on screen.
     showing: bool,
+}
+
+impl Inner {
+    /// Whether nobody may connect: permanent access was turned off, or the
+    /// supporter removed the PC at the relay.
+    fn revoked(&self) -> bool {
+        self.off || self.st.as_ref().is_some_and(|st| st.registration == Registration::Removed)
+    }
 }
 
 impl Service {
@@ -177,7 +192,7 @@ impl Service {
         let mut ended = None;
         tokio::select! {
             _ = cancel.cancelled() => {}
-            r = &mut device_loop => ended = Some(r.unwrap_or(Ok(()))),
+            r = &mut device_loop => ended = Some(r.unwrap_or(Err(RunError::Crashed))),
             _ = self.off_done.cancelled() => {}
             _ = self.exit.cancelled() => {}
         }
@@ -253,6 +268,23 @@ impl Service {
         let mut s = self.state();
         s.last_end = s.last_end.max(st.last_client_end);
         s.st = Some(st);
+    }
+
+    /// Changes device.json, unless permanent access has been turned off
+    /// meanwhile. It blocks.
+    fn change_state(&self, change: impl FnOnce(&mut State)) -> device::Result<()> {
+        let _files = self.files();
+        if self.is_off() {
+            return Ok(());
+        }
+        match self.d.store.load() {
+            Err(device::Error::NoState) => Ok(()), // nothing to keep it for
+            Err(e) => Err(e),
+            Ok(mut st) => {
+                change(&mut st);
+                self.d.store.save(&st)
+            }
+        }
     }
 
     fn is_off(&self) -> bool {

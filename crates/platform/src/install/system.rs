@@ -90,4 +90,7 @@ pub trait System: Send + Sync {
     fn firewall_allow(&self, rule: &str, exe: &Path) -> Result<()>;
     /// Removes the firewall rule `rule`; missing is not an error.
     fn firewall_remove(&self, rule: &str) -> Result<()>;
+    /// Removes the rules that ended one-time helpers left behind, see
+    /// [`crate::firewall::remove_leftovers`].
+    fn firewall_clean(&self) -> Result<()>;
 }

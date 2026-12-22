@@ -106,7 +106,7 @@ async fn protocol() {
     }
     a.to.send(b"garbage".to_vec()).unwrap();
     assert_eq!(error(&a.next().await).0, -32700);
-    a.send(json!([{"jsonrpc": "2.0", "id": 1, "method": "ping"}]));
+    a.send(json!([]));
     assert_eq!(error(&a.next().await).0, -32600);
     a.send(json!({"jsonrpc": "2.0", "method": "notifications/nope"}));
     a.to.send(b" \r\n".to_vec()).unwrap();
@@ -119,6 +119,63 @@ async fn protocol() {
     assert_eq!(a.request("initialize", hello("1999-01-01")).await["result"]["protocolVersion"], "2025-11-25");
     a.stop.cancel();
     assert!(matches!(soon(a.server).await.unwrap(), Err(Error::Canceled)));
+}
+
+/// The versions that have arrays of messages get one array of answers, once all
+/// are there; the others refuse it.
+#[tokio::test]
+async fn batches() {
+    let desk = desk(Mode::Auto, true);
+    let (m, _s, mut pc) = desk.session(helpful()).await;
+    let mut a = Agent::raw(m);
+    let ping = |id: u64| json!({"jsonrpc": "2.0", "id": id, "method": "ping"});
+    a.send(json!([ping(1)]));
+    assert_eq!(error(&a.next().await), (-32600, "invalid request: not a single message"));
+    a.request("initialize", json!({"protocolVersion": "2025-03-26", "capabilities": {}})).await;
+    let done = json!({"jsonrpc": "2.0", "method": "notifications/initialized"});
+    a.send(json!([done, done]));
+    let call = |id: u64, script: &str| json!({"jsonrpc": "2.0", "id": id, "method": "tools/call", "params": {"name": "run_powershell", "arguments": {"session": "s1", "script": script}}});
+    a.send(json!([ping(7), call(8, "slow"), 5, done, ping(9)]));
+    let run = pc.expect(typ::RUN).await;
+    // Other messages do not wait for it.
+    assert_eq!(a.request("ping", json!(null)).await["result"], json!({}));
+    pc.send(typ::RESULT, &run.id, json!({"stdout": "late"})).await;
+    let r = a.next().await;
+    let ids: Vec<_> = r.as_array().unwrap().iter().map(|r| r["id"].clone()).collect();
+    assert_eq!(ids, [json!(7), json!(null), json!(9), json!(8)]);
+    assert_eq!(r[3]["result"]["structuredContent"]["stdout"], "late");
+
+    let mut a = Agent::new(desk.manager(Default::default())).await;
+    a.send(json!([ping(1)]));
+    assert_eq!(error(&a.next().await).0, -32600);
+}
+
+/// A call whose text is not all Unicode runs, with U+FFFD in its place; a
+/// message that can't be read is answered under its own ID if it has one.
+#[tokio::test]
+async fn text_that_is_not_unicode() {
+    let desk = desk(Mode::Auto, true);
+    let (m, _s, mut pc) = desk.session(helpful()).await;
+    let mut a = Agent::new(m).await;
+    let mut line = br#"{"jsonrpc":"2.0","id":50,"method":"tools/call","params":{"name":"run_powershell","arguments":{"session":"s1","script":"\\ud83d \ud83d \ud83d\ude00 \ude00\ud83d\n "#.to_vec();
+    line.extend(b"\\ud83d\\\"\xff\"}}}");
+    a.to.send(line).unwrap();
+    assert_eq!(a.next().await["id"], 50);
+    let run: nh_core::proto::Run = pc.expect(typ::RUN).await.parse().unwrap();
+    assert_eq!(run.script, "\\ud83d \u{fffd} 😀 \u{fffd}\u{fffd}\n \u{fffd}\"\u{fffd}");
+
+    a.to.send(br#"{"jsonrpc":"2.0","id":"x","method":"ping","params":{"n":1e999}}"#.to_vec()).unwrap();
+    let r = a.next().await;
+    assert_eq!((&r["id"], error(&r).0), (&json!("x"), -32700));
+    for bad in [
+        &br#"{"id":1,"a":"\u12"}"#[..],
+        br#"{"id":1,"a":"\"#,
+        "{\"id\":1,\"\\ü".as_bytes(),
+        br#"{"id":1,"a":"\ud83d\ud8"#,
+    ] {
+        a.to.send(bad.to_vec()).unwrap();
+        assert_eq!(error(&a.next().await).0, -32700);
+    }
 }
 
 /// Every request says its version; there is no initialize.

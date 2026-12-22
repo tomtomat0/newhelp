@@ -182,9 +182,10 @@ impl Rig {
     /// `label`, and the session runs to its end.
     async fn session(self, code: &str, lan: bool, label: &str) {
         let conn = self.dial(code, lan).await;
-        // The code is used up, over both ways.
+        // The code is used up, but not at the relay by someone in the local
+        // network.
         assert!(self.find(code).await.is_none());
-        if let Some(r) = &self.relay {
+        if let (Some(r), false) = (&self.relay, lan) {
             assert!(dial_supporter(&r.url, "token", &code[..4]).await.is_err());
         }
         let ch = handshake(conn, Role::Supporter, &code[5..]).await.unwrap();
@@ -194,6 +195,13 @@ impl Rig {
         ch.send(&proto::encode_empty(typ::END, "")).await.unwrap();
         self.done.await.unwrap().unwrap();
         assert!(ch.recv().await.is_err()); // closed
+    }
+
+    /// [`Rig::session`] in the local network once the code is offered there.
+    async fn session_when_found(self, code: &str) {
+        let f = Finder { port: self.port, timeout: Duration::from_millis(200) };
+        while f.code(&code[..4]).await.is_empty() {}
+        self.session(code, true, &eve()).await;
     }
 
     fn waits(&self) -> Vec<u64> {
@@ -223,7 +231,7 @@ async fn relay_alone() {
     let fourth = r.code(Reach::Everywhere).await;
     drop(relay.take(&fourth));
     let fifth = r.code(Reach::Everywhere).await;
-    assert_eq!(r.waits(), [1, 2, 4]);
+    assert_eq!(r.waits(), [1, 2, 1]); // the relay has a backoff of its own
     r.session(&fifth, false, "Tom").await;
 }
 
@@ -241,9 +249,14 @@ async fn no_way_to_connect() {
     let r = Rig::new(None, false);
     assert!(matches!(r.done.await.unwrap(), Err(ClientError::NoConnection)));
 
-    // The port is taken by a program that does not share it.
-    let taken = std::net::UdpSocket::bind("0.0.0.0:0").unwrap();
-    let port = taken.local_addr().unwrap().port();
+    // The ports are taken by a program that does not share them.
+    let take = |port| std::net::UdpSocket::bind(("0.0.0.0", port));
+    let (port, taken) = loop {
+        let port = free_port().min(65534);
+        if let (Ok(a), Ok(b)) = (take(port), take(port + 1)) {
+            break (port, (a, b));
+        }
+    };
     let r = Rig::with(None, true, port, |_, _| ());
     match timeout(Duration::from_secs(5), r.done).await {
         Ok(r) => assert!(matches!(r.unwrap(), Err(ClientError::Lan(_)))),
@@ -253,7 +266,10 @@ async fn no_way_to_connect() {
     let mut r = Rig::with(Some(&relay), true, port, |_, _| ());
     let code = r.code(Reach::Everywhere).await;
     r.guess(&code, false).await;
-    r.code(Reach::Everywhere).await;
+    let code = r.code(Reach::Everywhere).await;
+    // Once the network works again, so does the code there.
+    drop(taken);
+    r.session_when_found(&code).await;
 }
 
 #[tokio::test]
@@ -276,24 +292,26 @@ async fn relay_and_lan() {
     }
 }
 
-/// Failed handshakes over both ways count together, and after five the helpee
-/// is asked before there is another code.
+/// After five failed handshakes the helpee is asked before there is another
+/// code.
 #[tokio::test]
 async fn guesses() {
     let relay = Relay::start(false).await;
-    let mut r = Rig::new(Some(&relay), true);
-    for round in 0..2 {
-        for i in 0..5 {
-            let code = r.code(Reach::Everywhere).await;
-            r.guess(&code, i % 2 == round).await;
+    for (relay, reach) in [(Some(&relay), Reach::Everywhere), (None, Reach::LanNoRelay)] {
+        let mut r = Rig::new(relay, true);
+        for round in 0..2 {
+            for _ in 0..5 {
+                let code = r.code(reach).await;
+                r.guess(&code, relay.is_none()).await;
+            }
+            r.asked.notified().await;
+            sleep(Duration::from_millis(100)).await;
+            assert!(r.codes.try_recv().is_err());
+            assert_eq!(r.waits(), [1, 2, 4, 8].repeat(round + 1));
+            r.retry.notify_one();
         }
-        r.asked.notified().await;
-        sleep(Duration::from_millis(100)).await;
-        assert!(r.codes.try_recv().is_err());
-        assert_eq!(r.waits(), [1, 2, 4, 8].repeat(round + 1));
-        r.retry.notify_one();
+        r.code(reach).await;
     }
-    r.code(Reach::Everywhere).await;
 
     let mut r = Rig::with(None, true, free_port(), |d, _| d.wait_retry = None);
     for _ in 0..5 {
@@ -304,7 +322,7 @@ async fn guesses() {
 
     let give_up = |d: &mut Deps, t: &mut Timing| {
         d.wait_retry = Some(Arc::new(|| Box::pin(async { anyhow::bail!("closed") })));
-        t.handshake = Duration::from_millis(100); // supporters stall
+        t.lan_handshake = Duration::from_millis(100); // supporters stall
     };
     let mut r = Rig::with(None, true, free_port(), give_up);
     let mut stalled = Vec::new();
@@ -313,6 +331,80 @@ async fn guesses() {
         stalled.push(r.dial(&code, true).await);
     }
     assert!(matches!(r.done.await.unwrap(), Err(ClientError::Retry(e)) if e.to_string() == "closed"));
+}
+
+/// Someone in the local network who guesses can't keep out the supporter who
+/// was told a code: it goes on working at the relay.
+#[tokio::test]
+async fn strangers_in_the_lan() {
+    let relay = Relay::start(false).await;
+    for told in [0, 2] {
+        let mut r = Rig::new(Some(&relay), true);
+        let mut codes = Vec::new();
+        for _ in 0..5 {
+            codes.push(r.code(Reach::Everywhere).await);
+            r.guess(codes.last().unwrap(), true).await;
+        }
+        assert!(r.find(&codes[4]).await.is_none());
+        // From now on the relay alone; the helpee need not do anything.
+        sleep(Duration::from_millis(100)).await;
+        assert!(r.codes.try_recv().is_err());
+        assert_eq!(r.waits(), [1, 2, 4, 8]);
+        if told > 0 {
+            r.session(&codes[told], false, "Tom").await;
+            continue;
+        }
+        // A new code is for the relay alone too, and without the relay the
+        // helpee is asked.
+        r.guess(&codes[4], false).await;
+        let code = r.code(Reach::Everywhere).await;
+        assert!(r.find(&code).await.is_none());
+        relay.down.store(true, SeqCst);
+        drop(relay.take(&code));
+        r.asked.notified().await;
+        r.retry.notify_one();
+        let code = r.code(Reach::LanRelayDown).await;
+        r.session(&code, true, &eve()).await;
+        relay.down.store(false, SeqCst);
+    }
+}
+
+/// One who only stalls does not hold up the relay's supporter either, and
+/// nor does a relay that does not answer hold up the local network.
+#[tokio::test]
+async fn nobody_holds_up_the_others() {
+    let relay = Relay::start(false).await;
+    let mut r = Rig::new(Some(&relay), true);
+    let code = r.code(Reach::Everywhere).await;
+    let _stalls = r.dial(&code, true).await;
+    timeout(Duration::from_secs(5), r.session(&code, false, "Tom")).await.unwrap();
+
+    let silent = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let relay = Arc::new(Relay {
+        url: format!("http://{}", silent.local_addr().unwrap()),
+        waiting: Default::default(),
+        down: false.into(),
+    });
+    let mut r = Rig::with(Some(&relay), true, free_port(), |_, t| t.patience = Duration::from_millis(300));
+    let code = r.code(Reach::LanRelayDown).await;
+    // It answers late after all.
+    tokio::spawn(relay.clone().handle(silent.accept().await.unwrap().0));
+    let second = r.code(Reach::Everywhere).await;
+    assert!(r.waits().is_empty() && code != second);
+    r.session(&code, true, &eve()).await;
+}
+
+/// A relay connection that says nothing more ends with its code.
+#[tokio::test]
+async fn a_code_never_outlives_its_time() {
+    let relay = Relay::start(false).await;
+    let short =
+        |_: &mut Deps, t: &mut Timing| (t.ttl, t.grace) = (Duration::from_millis(400), Duration::from_millis(400));
+    let mut r = Rig::with(Some(&relay), false, free_port(), short);
+    let first = r.code(Reach::Everywhere).await;
+    let start = Instant::now();
+    assert_ne!(first, r.code(Reach::Everywhere).await);
+    assert!(start.elapsed() > Duration::from_millis(600) && r.waits().is_empty());
 }
 
 /// While the relay is down the code works in the local network; when it

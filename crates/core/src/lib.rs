@@ -3,6 +3,7 @@
 //! the texts and the version.
 
 pub mod code;
+mod connect;
 pub mod flags;
 pub mod gojson;
 pub mod i18n;

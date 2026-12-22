@@ -4,6 +4,7 @@
 
 use std::process::{Child, Command};
 
+use windows::Win32::System::Com::{CoInitializeEx, COINIT_APARTMENTTHREADED};
 use windows_sys::Win32::Foundation::{ERROR_ACCESS_DENIED, ERROR_INVALID_LEVEL};
 
 use super::*;

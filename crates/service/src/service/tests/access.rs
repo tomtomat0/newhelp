@@ -100,6 +100,18 @@ async fn ends_when_not_paired() {
     eventually("device connection", || r.relay.online()).await;
 }
 
+/// Windows starts a service again that ends with an error.
+#[tokio::test(start_paused = true)]
+async fn a_crash_is_an_error() {
+    let mut r = Rig::new();
+    r.sessions.logon(1, alice(), true);
+    r.start().await;
+    r.store.on_call(|call| assert_ne!(call, StoreCall::Load, "a bug"));
+    r.relay.drop_device(NO_ROUTE());
+    assert_eq!(r.ended().await, Err(RunError::Crashed));
+    assert!(!r.removed() && r.launcher.procs().iter().all(|p| p.exited()));
+}
+
 #[tokio::test(start_paused = true)]
 async fn updates_end_the_service() {
     let mut r = Rig::new();

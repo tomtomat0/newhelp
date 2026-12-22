@@ -9,9 +9,7 @@ use std::time::{Duration, Instant};
 use anyhow::{anyhow, bail, Context, Result};
 use sha2::{Digest, Sha256};
 use windows::core::{Interface, HSTRING};
-use windows::Win32::System::Com::{
-    CoCreateInstance, CoInitializeEx, CoUninitialize, IPersistFile, CLSCTX_INPROC_SERVER, COINIT_APARTMENTTHREADED,
-};
+use windows::Win32::System::Com::{CoCreateInstance, IPersistFile, CLSCTX_INPROC_SERVER};
 use windows::Win32::UI::Shell::{IShellLinkW, ShellLink};
 use windows_sys::Win32::Foundation::{
     ERROR_INVALID_PARAMETER, ERROR_SERVICE_ALREADY_RUNNING, ERROR_SERVICE_CANNOT_ACCEPT_CTRL,
@@ -170,11 +168,7 @@ impl System for WinSystem {
     }
 
     fn create_shortcut(&self, lnk: &Path, target: &Path, args: &str, desc: &str) -> Result<()> {
-        // On a thread of its own: COM is set up per thread, and the caller's
-        // may already have it set up differently.
-        std::thread::scope(|s| s.spawn(|| shortcut(lnk, target, args, desc)).join())
-            .unwrap_or_else(|_| Err(anyhow!("panicked")))
-            .with_context(|| format!("shortcut {}", lnk.display()))
+        winutil::with_com(|| shortcut(lnk, target, args, desc)).with_context(|| format!("shortcut {}", lnk.display()))
     }
 
     fn set_uninstall_entry(&self, e: &UninstallEntry) -> Result<()> {
@@ -301,6 +295,10 @@ impl System for WinSystem {
 
     fn firewall_remove(&self, rule: &str) -> Result<()> {
         firewall::remove(rule)
+    }
+
+    fn firewall_clean(&self) -> Result<()> {
+        firewall::remove_leftovers()
     }
 }
 
@@ -430,20 +428,10 @@ fn configure(s: &ScHandle) -> Result<()> {
     }
 }
 
-/// Makes the shortcut `lnk`; the thread must not have COM set up yet.
+/// Makes the shortcut `lnk`; the thread must have COM set up.
 fn shortcut(lnk: &Path, target: &Path, args: &str, desc: &str) -> Result<()> {
-    struct Com;
-    impl Drop for Com {
-        fn drop(&mut self) {
-            // SAFETY: undoes the CoInitializeEx below, on the same thread.
-            unsafe { CoUninitialize() };
-        }
-    }
-    // SAFETY: plain COM calls with strings that outlive them; the objects are
-    // released before Com is dropped.
+    // SAFETY: plain COM calls with strings that outlive them.
     unsafe {
-        CoInitializeEx(None, COINIT_APARTMENTTHREADED).ok()?;
-        let _com = Com;
         let link: IShellLinkW = CoCreateInstance(&ShellLink, None, CLSCTX_INPROC_SERVER)?;
         link.SetPath(&HSTRING::from(target))?;
         link.SetArguments(&HSTRING::from(args))?;

@@ -10,6 +10,8 @@ use tokio::sync::broadcast;
 /// Ops of what is not a request (requests use their audit op).
 pub mod op {
     pub const CONNECT: &str = "connect";
+    /// Something the supporter should know about the connection.
+    pub const WARNING: &str = "warning";
     pub const SET_MODE: &str = "set_mode";
     pub const STOP: &str = "stop";
     /// A call the agent gave up on: the helper is told to cancel it.
@@ -40,7 +42,7 @@ const BUFFER: usize = 1024;
 /// One line of the feed: a request starting ("running"), waiting for the
 /// supporter's approval ("waiting for approval") or its outcome ("ok",
 /// "exit <n>", "declined", "stopped", "error: <message>"); a session
-/// connecting ("connected (<mode>)"); the supporter switching it to Supervised
+/// connecting ("connected (<mode>)"), maybe with a "warning: …"; the supporter switching it to Supervised
 /// ("now supervised", "already supervised") or pressing Stop ("stop sent",
 /// "nothing to stop"); the helper being told to cancel a call the agent gave
 /// up on ("cancel sent (call given up)"); or the session ending ("ended
@@ -152,7 +154,7 @@ impl FeedEvent {
             feed_text(&self.computer, MAX_COMPUTER),
         ];
         // For what is not a request the outcome says it all.
-        if ![op::CONNECT, op::SET_MODE, op::STOP, op::CANCEL, op::END].contains(&self.op) {
+        if ![op::CONNECT, op::WARNING, op::SET_MODE, op::STOP, op::CANCEL, op::END].contains(&self.op) {
             parts.push(self.op.into());
             parts.extend(Some(feed_text(&self.detail, MAX_DETAIL)).filter(|d| !d.is_empty()));
         }

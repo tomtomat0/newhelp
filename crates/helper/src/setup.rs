@@ -57,40 +57,49 @@ pub fn window(lang: &str, caption: &str, at: Option<At>) -> Option<(SetupWindow,
     made.ok()
 }
 
-/// Whether this program is the one in Program Files.
+/// Whether this program is the one in Program Files, or a copy with the same
+/// content.
 pub fn is_installed_copy() -> bool {
     let sys = install::windows();
     env::current_exe().is_ok_and(|exe| sys.same_file(&exe, &exe_path(&*sys)).unwrap_or(false))
 }
 
-fn install_program(sys: &dyn System, relay: &str, progress: &mut dyn FnMut(InstallStep)) -> anyhow::Result<()> {
+fn install_program(
+    sys: &dyn System,
+    relay: &str,
+    lan: bool,
+    progress: &mut dyn FnMut(InstallStep),
+) -> anyhow::Result<()> {
     let this_exe = env::current_exe()?;
     // Not while permanent access is set up, which installs the program too.
     let busy = install::setup_lock();
     let _busy = busy.blocking_lock();
     // Without its firewall rule the program is installed all the same: the
     // relay works, and a one-time session adds a rule of its own.
-    let _ = install::install(sys, &this_exe, VERSION, relay, progress)?.firewall_error;
+    let _ = install::install(sys, &this_exe, VERSION, relay, lan, progress)?.firewall_error;
     Ok(())
 }
 
 /// The install pages in `window`, not started yet. This process must have
 /// administrator rights.
-pub fn install_wizard(window: &SetupWindow, relay: &str, lang: &str) -> Arc<Wizard> {
+pub fn install_wizard(window: &SetupWindow, relay: &str, lan: bool, lang: &str) -> Arc<Wizard> {
     let sys = install::windows();
     let exe = exe_path(&*sys);
-    let args = if relay.is_empty() { vec![] } else { vec!["--relay".to_string(), relay.into()] };
+    let mut args = if relay.is_empty() { vec![] } else { vec!["--relay".to_string(), relay.into()] };
+    if !lan {
+        args.push("--no-lan".into());
+    }
     let relay = relay.to_string();
     Wizard::install(
         window.clone(),
         lang,
-        move |progress| install_program(&*sys, &relay, progress),
+        move |progress| install_program(&*sys, &relay, lan, progress),
         move || drop(start_as_shell_user(&exe, &args)),
     )
 }
 
 /// `helper.exe install`: Program Files, Start menu, Apps & features. The
-/// relay goes into the Start menu entry. With `--wizard` (from the start
+/// relay and --no-lan go into the Start menu entry. With `--wizard` (from the start
 /// screen) it shows the pages, without it a dialog at the end.
 pub fn install(o: Install, args: &[String]) -> i32 {
     if !is_elevated() {
@@ -98,12 +107,12 @@ pub fn install(o: Install, args: &[String]) -> i32 {
     }
     if o.wizard {
         let Some((window, w)) = window(o.lang, t(o.lang, "inst_title"), o.at) else { return 1 };
-        let wizard = install_wizard(&window, &o.relay, o.lang);
+        let wizard = install_wizard(&window, &o.relay, o.lan, o.lang);
         wizard.start();
         w.run();
         return i32::from(!wizard.ok());
     }
-    match install_program(&*install::windows(), &o.relay, &mut |_| ()) {
+    match install_program(&*install::windows(), &o.relay, o.lan, &mut |_| ()) {
         Ok(()) => {
             message(t(o.lang, "installed"), DialogIcon::Info);
             0

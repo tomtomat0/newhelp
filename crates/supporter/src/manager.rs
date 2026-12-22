@@ -152,6 +152,9 @@ impl Manager {
         };
         let hello = s.hello();
         s.publish(hello.mode, op::CONNECT, "", format!("connected ({})", hello.mode), false);
+        if let Some(w) = s.warning() {
+            s.control(op::WARNING, "", &w, hello.mode, None);
+        }
         tokio::spawn(async move {
             s.done().cancelled().await;
             s.publish(s.hello().mode, op::END, "", format!("ended ({})", s.end_reason()), true);

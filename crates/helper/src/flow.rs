@@ -68,6 +68,8 @@ pub struct StartFlow {
     /// This process's arguments.
     pub args: Vec<String>,
     pub relay: String,
+    /// Not started with `--no-lan`.
+    pub lan: bool,
     /// The built-in relay.
     pub builtin: &'static str,
     pub program_dir: PathBuf,
@@ -114,9 +116,9 @@ impl StartFlow {
     fn on_install(self: &Arc<Self>) {
         match &self.install_here {
             Some(install) => install(),
-            None => {
-                self.elevator.relaunch(|at| install_wizard_args(&self.relay, self.builtin, &self.elevator.lang, at))
-            }
+            None => self
+                .elevator
+                .relaunch(|at| install_wizard_args(&self.relay, self.builtin, self.lan, &self.elevator.lang, at)),
         }
     }
 }

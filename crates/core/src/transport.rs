@@ -5,15 +5,14 @@
 //! Dropping a `read` future loses nothing: the next `read` goes on where it
 //! was. A `write` that is dropped may still be sent.
 
+use crate::connect::Stream;
 use async_trait::async_trait;
 use futures_util::{SinkExt, StreamExt};
 use std::{io, sync::Arc, time::Duration};
 use tokio::{
     io::{AsyncRead, AsyncWrite, ReadHalf, WriteHalf},
-    net::TcpStream,
     sync::{mpsc, Mutex},
 };
-use tokio_rustls::client::TlsStream;
 use tokio_tungstenite::{
     tungstenite::{
         protocol::{frame::coding::CloseCode, CloseFrame},
@@ -61,51 +60,7 @@ pub trait MsgConn: Send + Sync {
 
 pub type DynConn = Arc<dyn MsgConn>;
 
-/// A WebSocket client connection's byte stream.
-pub enum ClientStream {
-    Plain(TcpStream),
-    Tls(Box<TlsStream<TcpStream>>),
-}
-
-macro_rules! each {
-    ($self:ident, $s:ident => $e:expr) => {
-        match $self.get_mut() {
-            ClientStream::Plain($s) => $e,
-            ClientStream::Tls($s) => $e,
-        }
-    };
-}
-
-impl AsyncRead for ClientStream {
-    fn poll_read(
-        self: std::pin::Pin<&mut Self>,
-        cx: &mut std::task::Context<'_>,
-        buf: &mut tokio::io::ReadBuf<'_>,
-    ) -> std::task::Poll<io::Result<()>> {
-        each!(self, s => std::pin::Pin::new(s).poll_read(cx, buf))
-    }
-}
-
-impl AsyncWrite for ClientStream {
-    fn poll_write(
-        self: std::pin::Pin<&mut Self>,
-        cx: &mut std::task::Context<'_>,
-        buf: &[u8],
-    ) -> std::task::Poll<io::Result<usize>> {
-        each!(self, s => std::pin::Pin::new(s).poll_write(cx, buf))
-    }
-    fn poll_flush(self: std::pin::Pin<&mut Self>, cx: &mut std::task::Context<'_>) -> std::task::Poll<io::Result<()>> {
-        each!(self, s => std::pin::Pin::new(s).poll_flush(cx))
-    }
-    fn poll_shutdown(
-        self: std::pin::Pin<&mut Self>,
-        cx: &mut std::task::Context<'_>,
-    ) -> std::task::Poll<io::Result<()>> {
-        each!(self, s => std::pin::Pin::new(s).poll_shutdown(cx))
-    }
-}
-
-pub type ClientWs = WebSocketStream<ClientStream>;
+pub type ClientWs = WebSocketStream<Stream>;
 
 /// A [`MsgConn`] of binary WebSocket messages. A read must be pending for the
 /// relay's keepalive pings to be answered.
@@ -312,7 +267,11 @@ mod tests {
         assert_eq!(b.read().await.unwrap(), b"hello");
         assert_eq!(b.read().await.unwrap(), b"");
         // A dropped read loses nothing.
-        let _ = tokio::time::timeout(Duration::from_micros(1), b.read()).await.map(|r| assert_eq!(r.unwrap(), big));
+        let m = match tokio::time::timeout(Duration::from_micros(1), b.read()).await {
+            Ok(m) => m,
+            Err(_) => b.read().await,
+        };
+        assert!(m.unwrap() == big);
         w.await.unwrap();
         a.close().await;
         assert!(matches!(a.write(&vec![0; 2 << 20]).await, Err(ConnError::TooLarge(_))));

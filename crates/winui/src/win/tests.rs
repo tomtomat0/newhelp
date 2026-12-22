@@ -118,6 +118,23 @@ fn post(hwnd: HWND, m: u32, wp: WPARAM, lp: LPARAM) {
     unsafe { PostMessageW(hwnd, m, wp, lp) };
 }
 
+/// Shutting down asks first; only once it is decided the program is told.
+#[test]
+fn end_of_the_windows_session() {
+    let _serial = serial();
+    let t = start(hidden(100, 100), |w| {
+        let ends = Rc::new(Cell::new(0));
+        let n = ends.clone();
+        w.set_on_session_end(move || n.set(n.get() + 1));
+        ends
+    });
+    let asked = unsafe { SendMessageW(t.hwnd(), WM_QUERYENDSESSION, 0, 0) };
+    send(t.hwnd(), WM_ENDSESSION, 0, 0);
+    assert_eq!((asked, t.on(|ends| ends.get())), (1, 0));
+    send(t.hwnd(), WM_ENDSESSION, 1, 0);
+    assert_eq!(t.on(|ends| ends.get()), 1);
+}
+
 /// Presses a key in `hwnd` through its message loop.
 fn key(hwnd: isize, vk: u16) {
     post(hwnd as HWND, WM_KEYDOWN, vk.into(), 0);

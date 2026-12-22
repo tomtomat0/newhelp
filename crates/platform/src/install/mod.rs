@@ -115,6 +115,7 @@ pub struct Installed {
 /// `relay`, if not "", is the relay the installing helper uses: the Start menu
 /// entry passes it on with --relay. A built-in relay goes there too, since an
 /// update from GitHub has none built in and would otherwise no longer know it.
+/// Without `lan` the entry gets --no-lan, and the firewall stays as it is.
 ///
 /// A newer installed program (an automatic update brought it, as the Apps &
 /// features version says) is never replaced by an older `this_exe`: it stays,
@@ -127,10 +128,11 @@ pub fn install(
     this_exe: &Path,
     version: &str,
     relay: &str,
+    lan: bool,
     progress: &mut dyn FnMut(InstallStep),
 ) -> Result<Installed> {
     let exe = exe_path(sys);
-    let args = shortcut_args(relay)?;
+    let args = shortcut_args(relay, lan)?;
     let mut version = version.to_string();
     if !sys.same_file(this_exe, &exe).with_context(|| format!("install: compare {}", exe.display()))? {
         let installed = sys.installed_version().context("install: installed version")?;
@@ -146,7 +148,7 @@ pub fn install(
         .context("install: Start menu entry")?;
     progress(InstallStep::Shortcut);
     sys.set_uninstall_entry(&e).context("install: Apps & features entry")?;
-    let firewall_error = allow_lan(sys).err();
+    let firewall_error = if lan { allow_lan(sys).err() } else { None };
     progress(InstallStep::Entry);
     Ok(Installed { firewall_error })
 }
@@ -155,7 +157,14 @@ pub fn install(
 /// does it; the service does it too when it starts, for a PC that got this
 /// program by an update from one that did not use the local network.
 pub fn allow_lan(sys: &dyn System) -> Result<()> {
+    let _ = sys.firewall_clean(); // rules nobody needs any more; the next time will do too
     sys.firewall_allow(firewall::RULE_INSTALLED, &exe_path(sys))
+}
+
+/// Whether the program `exe` is the installed one, not only a copy with the
+/// same content.
+pub fn is_installed_program(sys: &dyn System, exe: &Path) -> bool {
+    same_path(&exe.to_string_lossy(), &exe_path(sys).to_string_lossy())
 }
 
 /// Whether `installed` is a newer version than `v`; a version that does not
@@ -294,7 +303,7 @@ pub fn remove_permanent(sys: &dyn System) -> Result<()> {
 /// removes once this process has ended) and the activity log: it stops and
 /// deletes the service, asks the relay to forget the device (best effort, with
 /// `forget`; not without a relay), deletes the device state, the other files
-/// in the data folder, the Start menu entries, the firewall rule and the Apps &
+/// in the data folder, the Start menu entries, the firewall rules and the Apps &
 /// features entry. It goes on after a failed step and returns every error.
 ///
 /// `progress` is called after each group, even a failed one.
@@ -336,6 +345,7 @@ pub fn uninstall(
     }
     progress(UninstallStep::Shortcuts);
     check("firewall rule", sys.firewall_remove(firewall::RULE_INSTALLED));
+    check("old firewall rules", sys.firewall_clean());
     check("Apps & features entry", sys.remove_uninstall_entry());
     progress(UninstallStep::Entry);
     join_errors(errs)
@@ -394,16 +404,17 @@ fn same_path(a: &str, b: &str) -> bool {
     clean(a) == clean(b)
 }
 
-/// The Start menu entry's arguments for `relay` ("" for none). The address is
-/// quoted; one with a quote or a control character can't be.
-fn shortcut_args(relay: &str) -> Result<String> {
+/// The Start menu entry's arguments for `relay` ("" for none) and `lan`. The
+/// address is quoted; one with a quote or a control character can't be.
+fn shortcut_args(relay: &str, lan: bool) -> Result<String> {
+    let no_lan = if lan { "" } else { "--no-lan" };
     if relay.is_empty() {
-        return Ok(String::new());
+        return Ok(no_lan.into());
     }
     if relay.contains(|c: char| c == '"' || c.is_ascii_control()) {
         bail!("install: relay address {relay:?} can't go in the Start menu entry");
     }
-    Ok(format!("--relay \"{relay}\""))
+    Ok(format!("--relay \"{relay}\" {no_lan}").trim_end().into())
 }
 
 #[cfg(test)]

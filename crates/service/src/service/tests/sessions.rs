@@ -203,6 +203,38 @@ async fn allow_after_an_end_at_the_pc() {
     r.end(s).await;
 }
 
+/// Windows sets the clock while the service runs. After a restart there is
+/// nothing but the clock.
+#[tokio::test(start_paused = true)]
+async fn allow_when_the_clock_changes() {
+    for hours in [2, -2] {
+        let mut r = Rig::new();
+        let (now, ahead) = (r.d.now.clone(), Arc::new(Mutex::new(chrono::TimeDelta::zero())));
+        let set = ahead.clone();
+        r.d.now = Arc::new(move || now() + *ahead.lock().unwrap());
+        r.sessions.logon(1, alice(), true);
+        r.start().await;
+        let p = r.part(1, PartKind::Part, no).await;
+        r.end_at_pc(&p).await;
+        *set.lock().unwrap() = chrono::TimeDelta::hours(hours);
+        assert_eq!(r.connect(Mode::Supervised).await.recv().await.typ, t::DENIED, "{hours}");
+        r.unlocked().await;
+        sleep(secs(3600)).await;
+        let (s, _) = r.session(Mode::Supervised).await;
+        r.end(s).await;
+    }
+
+    for (minutes, asked) in [(59, true), (61, false), (-5, true)] {
+        let mut r = Rig::new();
+        r.st.last_client_end = Some(t0() - chrono::TimeDelta::minutes(minutes));
+        r.sessions.logon(1, alice(), true);
+        r.start().await;
+        let _p = r.part(1, PartKind::Part, no).await;
+        let answer = r.connect(Mode::Supervised).await.recv().await.typ;
+        assert_eq!(answer, if asked { t::DENIED } else { t::HELLO }, "{minutes}");
+    }
+}
+
 #[tokio::test(start_paused = true)]
 async fn allow_when_nobody_can_answer() {
     let mut r = Rig::new();

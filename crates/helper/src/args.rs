@@ -70,6 +70,8 @@ pub struct Install {
     pub lang: &'static str,
     /// For the Start menu entry, "" for none.
     pub relay: String,
+    /// False: the Start menu entry gets `--no-lan`, the firewall no rule.
+    pub lan: bool,
     pub wizard: bool,
     pub at: Option<At>,
 }
@@ -79,12 +81,14 @@ impl Install {
         let flags = Flags::new("helper install")
             .string("lang", "", LANG_USAGE)
             .string("relay", DEFAULT_RELAY, "relay URL for the Start menu entry")
+            .boolean("no-lan", "the Start menu entry does not use the local network")
             .boolean("wizard", "show the install pages (internal)")
             .string("at", "", AT_USAGE);
         let p = subcommand("install", &flags, args)?;
         Ok(Install {
             lang: language(p.get("lang"))?,
             relay: p.get("relay").into(),
+            lan: !p.is_set("no-lan"),
             wizard: p.is_set("wizard"),
             at: position(p.get("at")).map_err(|_| bad_arguments("install", args))?,
         })
@@ -244,10 +248,13 @@ pub fn started_args(orig: &[String], at: At) -> Vec<String> {
 
 /// The arguments of the install wizard with administrator rights; `--relay`
 /// only when `relay` is not the built-in one.
-pub fn install_wizard_args(relay: &str, builtin: &str, lang: &str, at: At) -> Vec<String> {
+pub fn install_wizard_args(relay: &str, builtin: &str, lan: bool, lang: &str, at: At) -> Vec<String> {
     let mut args = strings(&["install", "--wizard", "--lang", lang, "--at", &at.to_string()]);
     if relay != builtin {
         args.extend(strings(&["--relay", relay]));
+    }
+    if !lan {
+        args.push("--no-lan".into());
     }
     args
 }
@@ -302,7 +309,8 @@ mod tests {
     #[test]
     fn subcommand_flags() {
         let i = Install::parse(&strings(&["--wizard", "-lang", "de", "--at=1,2", "--relay", "ws://r"])).unwrap();
-        assert_eq!(i, Install { lang: "de", relay: "ws://r".into(), wizard: true, at: Some(at(1, 2)) });
+        assert_eq!(i, Install { lang: "de", relay: "ws://r".into(), lan: true, wizard: true, at: Some(at(1, 2)) });
+        assert!(!Install::parse(&strings(&["--no-lan"])).unwrap().lan);
         let u = Uninstall::parse(&strings(&["--lang", "en"])).unwrap();
         assert_eq!(u, Uninstall { lang: "en", wizard: false, at: None });
         let a = Agent::parse(&strings(&["--pipe", "p", "--turn-off", "--lang", "en"])).unwrap();
@@ -352,10 +360,11 @@ mod tests {
         ] {
             assert_eq!(started_args(&strings(orig), at(10, 20)), want);
         }
-        let args = install_wizard_args("wss://b", "wss://b", "de", at(1, -2));
+        let args = install_wizard_args("wss://b", "wss://b", true, "de", at(1, -2));
         assert_eq!(args, ["install", "--wizard", "--lang", "de", "--at", "1,-2"]);
-        let args = install_wizard_args("ws://other", "wss://b", "en", at(1, 2));
-        assert_eq!(args, ["install", "--wizard", "--lang", "en", "--at", "1,2", "--relay", "ws://other"]);
+        let args = install_wizard_args("ws://other", "wss://b", false, "en", at(1, 2));
+        assert_eq!(args[6..], ["--relay", "ws://other", "--no-lan"]);
+        assert!(!Install::parse(&args[1..]).unwrap().lan);
         assert_eq!(uninstall_wizard_args("en", at(5, 6)), ["uninstall", "--wizard", "--lang", "en", "--at", "5,6"]);
     }
 }

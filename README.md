@@ -338,13 +338,19 @@ This is on by default on both sides.
 - **Finding each other.** The PC with a code window (or with permanent access)
   listens in its network; `supporter` asks the network for it with a broadcast
   and a multicast, and asks each address of a small network directly if those
-  get no answer. It tries the local network first and then the relay, if one is
+  do not find it. It tries the local network first and then the relay, if one is
   set up, so the same code works either way. If the relay can't be reached, the
   helper still shows a code that works in the local network and keeps trying
   the relay.
 - **The same protection.** The code, or the keys of permanent access, protect
   and encrypt the connection end to end, exactly as through the relay. A wrong
-  code burns the code. **Allow** is needed as always.
+  code burns the code; a code from the relay still works there for the
+  supporter who was told it. After five wrong codes from the local network the
+  window's codes work through the relay only; without a relay the helpee is
+  asked first, as after five wrong codes there. **Allow** is needed as always.
+  `supporter` tries a code once in the local network. If a device there answers
+  for the code but can't prove that it knows it, `supporter` names its address:
+  if the window still shows the same code, that device may only pose as the PC.
 - **The name is not checked.** Without a relay account nobody vouches for the
   supporter's name, so the window says that the name is not confirmed. Allow
   only the person who asked you for the code.
@@ -353,11 +359,15 @@ This is on by default on both sides.
 - **Same network only.** Only PCs in the same subnet can connect; a guest Wi-Fi
   that isolates its devices blocks it. The helper opens the Windows firewall
   for itself (a rule for its own program and the local subnet, removed when a
-  one-time helper closes); it needs administrator rights for that. The search
-  uses UDP port 47821, the connection a TCP port chosen by Windows. Firewalls
+  one-time helper closes; if that was not possible, the next start or the
+  uninstall removes it); it needs administrator rights for that. The search
+  uses UDP port 47821 (and 47822 for a code window on a PC that has permanent
+  access), the connection a TCP port chosen by Windows. Firewalls
   of other makers may have to be told.
 - **Switching it off.** `helper.exe --no-lan`, `supporter mcp --no-lan`,
-  `supporter shell --no-lan CODE`: relay only.
+  `supporter shell --no-lan CODE`: relay only. A helper started with it passes
+  it on to what it installs: the Start menu entry and permanent access then use
+  the relay only, too.
 
 ## Install NewHelp
 
@@ -377,7 +387,7 @@ normal program:
   ends with **Open NewHelp**. The choice is on the start screen only
   when this copy is not the installed one.
 - Or, from a prompt with administrator rights: `helper.exe install
-  [--lang de|en]` (the same wizard).
+  [--lang de|en] [--relay URL] [--no-lan]` (the same wizard).
 
 Installing copies `helper.exe` to `C:\Program Files\NewHelp\`, adds the
 Start menu entry **NewHelp** (it starts the one-time helper, as before)
@@ -472,7 +482,10 @@ Afterwards:
   forgets the PC at once and ends a session with it. The PC keeps NewHelp
   installed, and its tray icon stays until the client turns permanent access
   off or uninstalls. The client can turn it off on their side too; either
-  side alone stops reconnects.
+  side alone stops reconnects. In the local network yours does so as soon as
+  the PC hears it from the relay: at once if it is online there, else when it
+  next is. A PC that never used the relay can't be told: it trusts your key
+  until permanent access is turned off there.
 
 ### Your supporter key and paired PCs
 
@@ -489,8 +502,9 @@ Afterwards:
   Keep the export file safe: with it, its passphrase and your relay token,
   anyone can connect to your clients' PCs. Delete it once it is imported.
 - A stolen relay token alone is not enough to connect to a PC; a stolen
-  supporter PC (key and token) is. `supporter devices remove` and the
-  client's turn-off both stop it.
+  supporter PC (key and token) is, and in the PC's local network the key is
+  enough. `supporter devices remove` (for a PC that uses the relay, once the
+  PC has heard it from there) and the client's turn-off both stop it.
 
 ## Helpee instructions
 
@@ -660,7 +674,8 @@ relay and no `supporter.json` on A.
 4. Repeat steps 1 and 2 with the network on B set to "Public" in Windows, and
    with the roles swapped.
 5. Close NewHelp on B: `Get-NetFirewallRule -DisplayName "NewHelp (one-time
-   help)"` finds nothing.
+   help)*"` finds nothing. The same after signing out of Windows with the code
+   window open, and with two code windows open only the closed one's rule goes.
 
 ## Manual smoke test
 
@@ -1034,9 +1049,12 @@ Record the results in the PR description.
   subnet with its computer name and the first four digits of its code (which
   only tell sessions apart; the last four are the secret and are never sent).
   PCs with permanent access answer only a search that already knows them (the
-  search carries a hash, not the PC's ID). Peers outside the subnet are
-  refused. Anyone in the network can try a code, but one wrong try burns it,
-  and connecting still needs **Allow** or the pinned key.
+  search carries a hash, not the PC's ID, and so does the connection). Peers
+  outside the subnet are refused. Anyone in the network can try a code, but one
+  wrong try burns it there, and connecting still needs **Allow** or the pinned key. Anyone can also pose
+  as the PC towards the supporter, but gets one guess at the last four digits:
+  `supporter` makes one handshake with each code in the local network, also if
+  it is told to connect with the same code again while it runs.
 
 Known limitations:
 

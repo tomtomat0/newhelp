@@ -14,6 +14,7 @@ use nh_core::{
     i18n::t,
     lan,
     version::{DEFAULT_RELAY, VERSION},
+    CancellationToken,
 };
 use nh_platform::{
     device::{self, FileLock, FileStore, Store},
@@ -40,6 +41,9 @@ pub const MAX_OUTPUT: usize = 1 << 20;
 /// How long closing the window waits for the session to tell the supporter
 /// that it has ended.
 const CLOSE_WAIT: Duration = Duration::from_secs(5);
+/// The same when Windows shuts down: it gives a program some 5 seconds for
+/// everything.
+const SESSION_END_WAIT: Duration = Duration::from_secs(2);
 /// How long the end of the program waits for the setup of permanent access,
 /// which the helpee has allowed, to finish or be undone.
 const SETUP_WAIT: Duration = Duration::from_secs(60);
@@ -84,13 +88,14 @@ fn run_start(o: OneTime, args: &[String]) -> i32 {
     let wizard: Arc<OnceLock<Arc<Wizard>>> = Arc::default(); // the installation here, if chosen
     let install_here = is_elevated().then(|| {
         let (wizard, window, relay) = (wizard.clone(), window.clone(), o.relay.clone());
-        Arc::new(move || wizard.get_or_init(|| setup::install_wizard(&window, &relay, o.lang)).start())
+        Arc::new(move || wizard.get_or_init(|| setup::install_wizard(&window, &relay, o.lan, o.lang)).start())
             as crate::setup_window::Act
     });
     let flow = Arc::new(StartFlow {
         elevator: Elevator::new(window, o.lang, Arc::new(relaunch_elevated)),
         args: args.to_vec(),
         relay: o.relay.clone(),
+        lan: o.lan,
         builtin: DEFAULT_RELAY,
         program_dir: install::windows().program_dir(),
         installed: setup::is_installed_copy(),
@@ -124,17 +129,31 @@ fn show_code(o: OneTime) -> i32 {
         d.lock = Some(lock());
         d.pair = pair(&o, &ui);
     }
-    let cancel = CancelReason::new();
+    let (cancel, over) = (CancelReason::new(), CancellationToken::new());
+    w.set_on_session_end({
+        let (cancel, over, firewall, log) = (cancel.clone(), over.clone(), firewall.clone(), log.clone());
+        let rt = rt.handle().clone();
+        move || {
+            cancel.cancel(); // the supporter is told
+            let _ = rt.block_on(async { timeout(SESSION_END_WAIT, over.cancelled()).await });
+            firewall.close();
+            log.close();
+        }
+    });
     let client = {
         let (ui, cancel, firewall, opts) = (ui.clone(), cancel.clone(), firewall.clone(), client_opts(&o));
         rt.spawn(async move {
+            let over = over.drop_guard();
             firewall.open().await;
             // A session refused because the PC is busy ends the run too (the
             // window says who is connected): no new code.
             let result = run_client(&cancel, opts, d, |code, reach| ui.show_code(code, reach)).await;
+            drop(over);
             if !cancel.is_cancelled() {
                 ui.finished(result); // the window stays until the helpee closes it
             }
+            // Not only then: nothing listens any more.
+            let _ = spawn_blocking(move || firewall.close()).await;
         })
     };
     // End session, Close or closing the window ends the session: the supporter
@@ -199,6 +218,7 @@ fn pair(o: &OneTime, ui: &CodeWindow) -> Option<PairFn> {
         this_exe: std::env::current_exe().ok()?,
         version: VERSION.into(),
         relay_url: o.relay.clone(),
+        lan: o.lan,
         lang: o.lang.into(),
         ask: Arc::new(move |q| {
             let ui = ui.clone();
@@ -216,10 +236,13 @@ fn pair(o: &OneTime, ui: &CodeWindow) -> Option<PairFn> {
 }
 
 /// Lets the local network reach this program while it shows a code or serves a
-/// session. Without administrator rights nothing is changed: Windows may then
-/// ask the user, or block it.
+/// session, with a rule of this process: another helper may run too. Without
+/// administrator rights nothing is changed: Windows may then ask the user, or
+/// block it.
 struct Firewall {
+    elevated: bool,
     exe: Option<PathBuf>,
+    rule: String,
     state: Mutex<FirewallState>,
 }
 
@@ -232,19 +255,27 @@ struct FirewallState {
 
 impl Firewall {
     fn new(o: &OneTime) -> Firewall {
-        let exe = if o.lan && is_elevated() { std::env::current_exe().ok() } else { None };
-        Firewall { exe, state: Mutex::default() }
+        let elevated = is_elevated();
+        let exe = if o.lan && elevated { std::env::current_exe().ok() } else { None };
+        Firewall { elevated, exe, rule: firewall::one_time_rule(), state: Mutex::default() }
     }
 
-    /// Adds the rule. Without it the relay may still work, and the local
-    /// network too if Windows lets it.
+    /// Adds the rule, and removes those of helpers that could not do it
+    /// themselves. Without it the relay may still work, and the local network
+    /// too if Windows lets it.
     async fn open(self: &Arc<Self>) {
         let firewall = self.clone();
         let added = spawn_blocking(move || {
             let mut state = firewall.state.lock().unwrap_or_else(|e| e.into_inner());
-            if let (Some(exe), false) = (&firewall.exe, state.closed) {
+            if state.closed {
+                return;
+            }
+            if let Some(exe) = &firewall.exe {
                 state.open = true;
-                let _ = firewall::allow(firewall::RULE_ONE_TIME, exe);
+                let _ = firewall::allow(&firewall.rule, exe);
+            }
+            if firewall.elevated {
+                let _ = firewall::remove_leftovers();
             }
         });
         let _ = timeout(FIREWALL_WAIT, added).await;
@@ -255,8 +286,8 @@ impl Firewall {
         let mut state = self.state.lock().unwrap_or_else(|e| e.into_inner());
         state.closed = true;
         if std::mem::take(&mut state.open) {
-            // What is left is replaced by the next run.
-            let _ = firewall::remove(firewall::RULE_ONE_TIME);
+            // What is left is removed by the next run or an uninstall.
+            let _ = firewall::remove(&self.rule);
         }
     }
 }
@@ -271,6 +302,7 @@ impl Drop for Firewall {
 /// It is kept only with administrator rights: the folder and its files must be
 /// owned by Administrators, so that a user can't redirect what the helper
 /// writes with them.
+#[derive(Clone)]
 struct Log(Option<Arc<ActivityLog>>);
 
 impl Log {

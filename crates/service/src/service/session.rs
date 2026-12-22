@@ -14,7 +14,6 @@ use nh_core::{
 use nh_platform::device::{Pairing, Release};
 use nh_session::{activity_line, serve, ActivityKind, CancelReason, LockError, Presence, Supporter, Ui};
 use std::{collections::VecDeque, sync::atomic::AtomicBool};
-use tokio::time::Instant;
 
 /// How many lines a session's summary keeps; the oldest make way for a note.
 const MAX_LINES: usize = 200;
@@ -138,7 +137,10 @@ impl Service {
     pub(super) async fn end_at_pc(self: &Arc<Self>) {
         let Some(session) = self.current() else { return };
         let now = (self.d.now)();
-        self.state().last_end = Some(now);
+        {
+            let mut s = self.state();
+            (s.last_end, s.ended) = (Some(now), Some(Instant::now()));
+        }
         session.cancel.cancel_with(REASON_ENDED_AT_PC);
         self.blocking(move |s| s.save_last_end(now)).await;
     }
@@ -148,18 +150,7 @@ impl Service {
     /// writes it on the next change; until then the service keeps it in memory,
     /// so the Allow rule holds as long as the service runs.
     pub(super) fn save_last_end(&self, t: DateTime<Utc>) {
-        let _files = self.files();
-        let saved = match self.is_off() {
-            true => Ok(()),
-            false => match self.d.store.load() {
-                Err(device::Error::NoState) => Ok(()), // nothing to keep it for
-                Err(e) => Err(e),
-                Ok(mut st) => {
-                    st.last_client_end = st.last_client_end.max(Some(t));
-                    self.d.store.save(&st)
-                }
-            },
-        };
+        let saved = self.change_state(|st| st.last_client_end = st.last_client_end.max(Some(t)));
         if let Err(e) = &saved {
             self.diag(format!("service: keeping the client's End ({}): {e:#}", t.to_rfc3339()));
         }
@@ -167,6 +158,20 @@ impl Service {
         // A later End stays dirty.
         if saved.is_err() || s.last_end <= Some(t) {
             s.end_dirty = saved.is_err();
+        }
+    }
+
+    /// Whether the client ended a session less than [`ALLOW_WINDOW`] ago.
+    fn ended_lately(&self) -> bool {
+        let (ended, last_end) = {
+            let s = self.state();
+            (s.ended, s.last_end)
+        };
+        match (ended, last_end) {
+            (Some(t), _) => t.elapsed() < ALLOW_WINDOW,
+            // Before the service started: the PC's clock is all there is.
+            (None, Some(t)) => ((self.d.now)() - t).to_std().map_or(true, |ago| ago < ALLOW_WINDOW),
+            (None, None) => false,
         }
     }
 
@@ -210,9 +215,8 @@ impl Permanent {
         let busy = || LockError::Busy { supporter: String::new() };
         let held = self.s.d.lock.try_lock()?.ok_or_else(busy)?;
         let mut s = self.s.state();
-        if s.off || s.closed {
-            // Refused as busy: the connection goes with the turn-off moments
-            // later.
+        if s.revoked() || s.closed {
+            // Refused as busy: the connection goes moments later.
             drop(s);
             return Err(busy());
         }
@@ -254,9 +258,7 @@ impl Ui for Permanent {
     /// screen locked or no part there it is no at once.
     async fn ask_allow(&self, _supporter: &str, mode: Mode) -> bool {
         self.course().mode = Some(mode);
-        let window = chrono::TimeDelta::from_std(ALLOW_WINDOW).unwrap_or(chrono::TimeDelta::MAX);
-        let last_end = self.s.state().last_end;
-        if last_end.is_none_or(|t| (self.s.d.now)() - t >= window) || !self.s.logged_in() {
+        if !self.s.ended_lately() || !self.s.logged_in() {
             return true;
         }
         let Some(part) = self.s.unlocked_console_part() else { return false };

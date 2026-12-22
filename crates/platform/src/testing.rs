@@ -249,6 +249,9 @@ impl System for FakeSystem {
         s.rules.remove(rule);
         Ok(())
     }
+    fn firewall_clean(&self) -> Result<()> {
+        self.lock().call("FirewallClean", &[])
+    }
 }
 
 /// A [`Store`] and [`JsonStore`] in memory. Its changes are recorded in the

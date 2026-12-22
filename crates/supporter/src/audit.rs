@@ -85,7 +85,8 @@ struct RequestLine<'a> {
 
 /// Something done to a session outside a request: the human supporter
 /// switching it to Supervised or pressing Stop, a cancel sent for a call the
-/// agent gave up on, or a replaced PC's registration removed at the relay.
+/// agent gave up on, a replaced PC's registration removed at the relay, or a
+/// warning about how the PC was reached.
 #[derive(Default, Serialize)]
 pub(crate) struct Control<'a> {
     pub op: &'a str,

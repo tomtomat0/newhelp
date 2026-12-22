@@ -2,17 +2,19 @@
 
 use super::{
     approval_dialog::{self, Dialog, Open},
-    feed_window::{self, Action, Controls, FeedWindow, TestOptions},
+    feed_window::{self, Action, Controls, FeedWindow, TestOptions, Work},
 };
 use crate::{
     approval::{approval_note, approval_title, write_body, Action as Change, Approval, PermanentRequest},
     feed::{op, Feed, FeedEvent},
+    testing::{helpful, Desk, Human},
 };
-use nh_core::{proto::Mode, CancellationToken};
+use nh_core::{
+    proto::{typ, Mode},
+    CancellationToken,
+};
 use nh_winui::{rgb, testing, ButtonKind, Palette, Ui, WindowHandle};
 use std::{
-    future::Future,
-    pin::Pin,
     sync::{Arc, Mutex, MutexGuard},
     time::Duration,
 };
@@ -282,7 +284,7 @@ impl Controls for FakeControls {
         self.open.lock().unwrap().clone()
     }
 
-    fn act(self: Arc<Self>, action: Action, id: String) -> Pin<Box<dyn Future<Output = anyhow::Result<()>> + Send>> {
+    fn act(self: Arc<Self>, _cancel: CancellationToken, action: Action, id: String) -> Work {
         Box::pin(async move {
             let _ = self.calls.send(format!("{action:?} {id}"));
             match (action, *self.stop_error.lock().unwrap()) {
@@ -471,6 +473,20 @@ async fn feed_buttons() {
     // Without its future there is no window.
     t.done.abort();
     timeout(SOON, w.destroyed().cancelled()).await.unwrap();
+}
+
+/// A switch to Supervised that the PC never answers is given up, and the audit
+/// log says so.
+#[tokio::test]
+async fn unanswered_buttons() {
+    let desk = Desk::new(Human::new(Mode::Auto, true));
+    let mut answers = helpful();
+    let (m, s, _pc) = desk.session(move |e| answers(e).filter(|_| e.typ != typ::SET_MODE)).await;
+    tokio::time::pause();
+    let e = feed_window::act(m, Action::Supervise, "s1".into()).await.unwrap_err();
+    assert_eq!(e.to_string(), "timed out");
+    let lines = desk.log.lines("set_mode");
+    assert!(lines.len() == 1 && lines[0]["error"].is_string() && s.hello().mode == Mode::Auto, "{lines:?}");
 }
 
 /// Closing the shown window minimises it, so its buttons stay one click away;

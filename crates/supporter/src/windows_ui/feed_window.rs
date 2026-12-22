@@ -4,6 +4,7 @@
 
 use super::RING;
 use crate::{
+    error::Error,
     feed::{self, feed_text, Feed, FeedEvent, BACKLOG, MAX_OUTCOME},
     manager::Manager,
 };
@@ -33,8 +34,10 @@ const MIN_LIST: i32 = 60;
 
 /// The window's title, also of its messages.
 const TITLE: &str = "NewHelp – activity";
-/// How long what a button does may take.
+/// How long what a button does may take, and then how long it has to end and
+/// record that it failed.
 const ACTION_TIMEOUT: Duration = Duration::from_secs(30);
+const ACTION_END: Duration = Duration::from_secs(5);
 
 /// What the buttons do. None of it is a tool of the agent: only the human
 /// supporter does this from here.
@@ -59,23 +62,42 @@ impl Action {
 pub(super) trait Controls: Send + Sync {
     /// The open sessions' IDs.
     fn open(&self) -> Vec<String>;
-    fn act(self: Arc<Self>, action: Action, id: String) -> Pin<Box<dyn Future<Output = anyhow::Result<()>> + Send>>;
+    /// Gives up soon after `cancel`.
+    fn act(self: Arc<Self>, cancel: CancellationToken, action: Action, id: String) -> Work;
 }
+
+pub(super) type Work = Pin<Box<dyn Future<Output = anyhow::Result<()>> + Send>>;
 
 impl Controls for Manager {
     fn open(&self) -> Vec<String> {
         self.list().into_iter().map(|s| s.id).collect()
     }
 
-    fn act(self: Arc<Self>, action: Action, id: String) -> Pin<Box<dyn Future<Output = anyhow::Result<()>> + Send>> {
+    fn act(self: Arc<Self>, cancel: CancellationToken, action: Action, id: String) -> Work {
         Box::pin(async move {
             match action {
                 Action::Stop => self.stop_current(&id).await?,
-                Action::Supervise => self.set_supervised(&CancellationToken::new(), &id).await?,
+                Action::Supervise => self.set_supervised(&cancel, &id).await?,
                 Action::End => self.end(&id).await?,
             }
             Ok(())
         })
+    }
+}
+
+/// Does `action` to session `id`. After [`ACTION_TIMEOUT`] it is cancelled, not
+/// dropped: the audit log has to say that it was tried and failed.
+pub(super) async fn act(controls: Arc<dyn Controls>, action: Action, id: String) -> anyhow::Result<()> {
+    let cancel = CancellationToken::new();
+    let mut work = controls.act(cancel.clone(), action, id);
+    if let Ok(r) = tokio::time::timeout(ACTION_TIMEOUT, &mut work).await {
+        return r;
+    }
+    cancel.cancel();
+    match tokio::time::timeout(ACTION_END, work).await {
+        Ok(Err(e)) if !matches!(e.downcast_ref(), Some(Error::Canceled)) => Err(e),
+        Ok(Ok(())) => Ok(()),
+        _ => anyhow::bail!("timed out"),
     }
 }
 
@@ -306,10 +328,9 @@ impl FeedWindow {
     fn act(&self, action: Action) {
         let Some(id) = self.target() else { return };
         let Some(ui) = self.ui.borrow().clone() else { return };
-        let work = self.controls.clone().act(action, id.clone());
+        let work = act(self.controls.clone(), action, id.clone());
         self.runtime.spawn(async move {
-            let result = tokio::time::timeout(ACTION_TIMEOUT, work).await;
-            if let Err(e) = result.unwrap_or_else(|_| Err(anyhow::anyhow!("timed out"))) {
+            if let Err(e) = work.await {
                 let now = chrono::Local::now().format("%H:%M:%S");
                 let line =
                     format!("{now}  {id}  {} failed: {}", action.name(), feed_text(&format!("{e:#}"), MAX_OUTCOME));

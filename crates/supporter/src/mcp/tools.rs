@@ -337,6 +337,9 @@ impl Call<'_> {
         if h.permanent {
             msg = format!("{msg} {}", text::permanent_session(&h));
         }
+        if let Some(w) = self.m.get(&id).ok().and_then(|s| s.warning()) {
+            msg = format!("{msg} Tell the human supporter: {w}.");
+        }
         let caps = text::helper_caps(&h);
         let out = ConnectOut {
             session: id,

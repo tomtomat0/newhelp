@@ -6,13 +6,15 @@
 //! outgoing connections.
 //!
 //! **Finding.** The supporter sends a small JSON question over UDP to port
-//! [`PORT`]: by broadcast and multicast, and, if nobody answers, to each
-//! address of small networks (some access points drop the first two; and an
-//! answer to a packet sent straight to a PC always passes the supporter's
-//! firewall). A PC that offers what is asked for answers with its TCP port.
-//! Questions name either a code's channel (its first 4 digits, which are not
-//! secret) or a hash of a device ID with a fresh nonce, so listening on the
-//! network does not reveal which PCs a supporter can reach.
+//! [`PORT`] and the one after it: by broadcast and multicast, and, if that
+//! does not find what is wanted, to each address of small networks (some
+//! access points drop the first two; and an answer to a packet sent straight
+//! to a PC always passes the supporter's firewall). A PC that offers what is
+//! asked for answers with its TCP port. Questions name either a code's channel
+//! (its first 4 digits, which are not secret) or a hash of a device ID with a
+//! fresh nonce, so listening on the network does not reveal which PCs a
+//! supporter can reach. The hello of a connection has such a hash too: anyone
+//! can answer a question.
 //!
 //! **Connecting.** Over TCP, a hello from the supporter says what it wants,
 //! the PC answers, and from then on both exchange the same end-to-end
@@ -59,6 +61,9 @@ use tokio_util::{
 };
 
 /// The UDP port of the questions. `NEWHELP_LAN_PORT` overrides it, for tests.
+/// The next one serves a second program on the same PC (a one-time helper
+/// besides the service): a question sent straight to a PC reaches only one of
+/// the programs that share a port.
 pub const PORT: u16 = 47821;
 
 /// The multicast group of the questions (organization-local scope).
@@ -80,8 +85,13 @@ pub const DEAD_AFTER: Duration = Duration::from_secs(30);
 const CLOSE_WAIT: Duration = Duration::from_secs(5);
 /// Connections that have not said yet what they want, at most.
 const MAX_PENDING: usize = 16;
-/// Answers per second, at most.
-const MAX_ANSWERS: u32 = 100;
+/// Open connections from one address, at most: nobody can take all of the
+/// places, neither the ones above nor those for the handshakes that follow.
+const MAX_PER_ADDRESS: usize = 4;
+/// Answers per second, at most: to one address (a search asks about ten
+/// times), and to all.
+const MAX_ANSWERS_EACH: u32 = 30;
+const MAX_ANSWERS: u32 = 300;
 /// Device tags in one question, at most (so that it fits a datagram).
 const MAX_TAGS: usize = 24;
 /// Networks of up to this many addresses are asked one by one.
@@ -94,6 +104,11 @@ const FAILED_AFTER: Duration = Duration::from_secs(10);
 /// The port in use: [`PORT`] or `NEWHELP_LAN_PORT`.
 pub fn port() -> u16 {
     std::env::var("NEWHELP_LAN_PORT").ok().and_then(|p| p.parse().ok()).unwrap_or(PORT)
+}
+
+/// The two ports that questions go to.
+fn ports(port: u16) -> [u16; 2] {
+    [port, port.checked_add(1).unwrap_or(port - 1)]
 }
 
 #[derive(Debug, Serialize, Deserialize)]
@@ -128,8 +143,11 @@ struct TcpHello {
     nh: u32,
     #[serde(default, skip_serializing_if = "String::is_empty")]
     channel: String,
+    /// The [`device_tag`] of the PC, with a nonce of its own.
     #[serde(default, skip_serializing_if = "String::is_empty")]
-    device: String,
+    tag: String,
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    nonce: String,
     #[serde(default, skip_serializing_if = "String::is_empty")]
     supporter: String,
 }
@@ -141,14 +159,24 @@ struct TcpAnswer {
     error: String,
 }
 
-/// What stands for a device ID in a question with ID `nonce`.
-fn device_tag(nonce: &str, device_id: &str) -> String {
+/// Where a [`device_tag`] is used; one from a question is no use in a hello.
+const QUESTION: &[u8] = b"nh-lan-device-v1\0";
+const HELLO: &[u8] = b"nh-lan-hello-v1\0";
+
+/// What stands for a device ID in a question or a hello with that nonce.
+fn device_tag(what: &[u8], nonce: &str, device_id: &str) -> String {
     let mut h = Sha256::new();
-    h.update(b"nh-lan-device-v1\0");
+    h.update(what);
     h.update(nonce.as_bytes());
     h.update(b"\0");
     h.update(device_id.as_bytes());
     hex::encode(&h.finalize()[..16])
+}
+
+fn new_nonce() -> String {
+    let mut b = [0u8; 16];
+    rand::rng().fill_bytes(&mut b);
+    hex::encode(b)
 }
 
 /// This PC's IPv4 networks: address, prefix length.
@@ -174,9 +202,13 @@ fn in_network(ip: Ipv4Addr, (net, prefix): (Ipv4Addr, u8)) -> bool {
 /// ends talk to nobody else, whatever a firewall lets through.
 fn is_local(ip: IpAddr) -> bool {
     match ip.to_canonical() {
-        IpAddr::V4(ip) => ip.is_loopback() || networks().into_iter().any(|n| in_network(ip, n)),
+        IpAddr::V4(ip) => local_in(ip, &networks()),
         IpAddr::V6(_) => false,
     }
+}
+
+fn local_in(ip: Ipv4Addr, networks: &[(Ipv4Addr, u8)]) -> bool {
+    ip.is_loopback() || networks.iter().any(|n| in_network(ip, *n))
 }
 
 // ---------------------------------------------------------------- the helped PC
@@ -239,7 +271,8 @@ impl Drop for Offered {
 
 impl Offered {
     /// The next supporter to connect for it. A code is taken by the first
-    /// one: further connections for it are refused.
+    /// one, even if they are gone again already (their connection is closed
+    /// then): further connections for it are refused.
     pub async fn next(&mut self) -> Peer {
         match self.rx.recv().await {
             Some(p) => p,
@@ -292,13 +325,18 @@ impl Host {
     }
 }
 
+/// The first program on a PC has the first port; further ones share the
+/// second, and with it only what is broadcast.
 fn listen_udp(port: u16) -> io::Result<UdpSocket> {
-    let s = Socket::new(Domain::IPV4, Type::DGRAM, Some(Protocol::UDP))?;
-    // The service and a one-time helper both listen; each gets broadcasts.
-    s.set_reuse_address(true)?;
-    s.set_nonblocking(true)?;
-    s.bind(&SocketAddrV4::new(Ipv4Addr::UNSPECIFIED, port).into())?;
-    UdpSocket::from_std(s.into())
+    let bind = |port, shared| {
+        let s = Socket::new(Domain::IPV4, Type::DGRAM, Some(Protocol::UDP))?;
+        s.set_reuse_address(shared)?;
+        s.set_nonblocking(true)?;
+        s.bind(&SocketAddrV4::new(Ipv4Addr::UNSPECIFIED, port).into())?;
+        UdpSocket::from_std(s.into())
+    };
+    let [first, second] = ports(port);
+    bind(first, false).or_else(|_| bind(second, true))
 }
 
 /// Notices a socket that does nothing but fail: when the errors began and when
@@ -323,11 +361,45 @@ impl Failing {
     }
 }
 
+/// Counts the answers of one second.
+struct Answers {
+    since: Instant,
+    each: HashMap<Ipv4Addr, u32>,
+    all: u32,
+    /// This PC's networks in that second.
+    networks: Vec<(Ipv4Addr, u8)>,
+}
+
+impl Answers {
+    fn new() -> Answers {
+        Answers { since: Instant::now(), each: HashMap::new(), all: 0, networks: networks() }
+    }
+
+    /// Whether `ip` may have another answer, which then counts. Strangers from
+    /// other networks get none and use up nothing.
+    fn allow(&mut self, ip: IpAddr) -> bool {
+        if self.since.elapsed() >= Duration::from_secs(1) {
+            *self = Answers::new();
+        }
+        let IpAddr::V4(ip) = ip else { return false };
+        if self.all >= MAX_ANSWERS || !local_in(ip, &self.networks) {
+            return false;
+        }
+        let n = self.each.entry(ip).or_default();
+        if *n >= MAX_ANSWERS_EACH {
+            return false;
+        }
+        *n += 1;
+        self.all += 1;
+        true
+    }
+}
+
 /// Runs until the socket has failed for good.
 async fn answer_questions(udp: UdpSocket, shared: Arc<Shared>) {
     let mut buf = [0u8; 2048];
     let mut rejoin = tokio::time::interval(Duration::from_secs(30));
-    let (mut second, mut answers) = (Instant::now(), 0);
+    let mut answers = Answers::new();
     let mut failing = Failing::default();
     loop {
         let (n, from) = tokio::select! {
@@ -356,11 +428,7 @@ async fn answer_questions(udp: UdpSocket, shared: Arc<Shared>) {
             continue;
         }
         let Some(mut a) = shared.answer(&q) else { continue };
-        if second.elapsed() > Duration::from_secs(1) {
-            (second, answers) = (Instant::now(), 0);
-        }
-        answers += 1;
-        if answers > MAX_ANSWERS || !is_local(from.ip()) {
+        if !answers.allow(from.ip()) {
             continue;
         }
         a.id = q.id;
@@ -385,15 +453,17 @@ impl Shared {
                 a.computer = self.computer.clone();
             }
             "nearby" => {
-                a.channel = offers.keys().find_map(|o| match o {
-                    Offer::Code { channel } => Some(channel.clone()),
+                // The newest code: the one on the screen.
+                let codes = offers.iter().filter_map(|(o, (number, _))| match o {
+                    Offer::Code { channel } => Some((number, channel)),
                     Offer::Device { .. } => None,
-                })?;
+                });
+                a.channel = codes.max()?.1.clone();
                 a.computer = self.computer.clone();
             }
             "device" => {
                 a.tag = offers.keys().find_map(|o| match o {
-                    Offer::Device { id } => Some(device_tag(&q.id, id)).filter(|t| q.tags.contains(t)),
+                    Offer::Device { id } => Some(device_tag(QUESTION, &q.id, id)).filter(|t| q.tags.contains(t)),
                     Offer::Code { .. } => None,
                 })?;
             }
@@ -403,9 +473,40 @@ impl Shared {
     }
 }
 
+/// The open connections of each address.
+#[derive(Default)]
+struct Places(StdMutex<HashMap<IpAddr, usize>>);
+
+/// One of an address's connections, until this is dropped.
+struct Place(Arc<Places>, IpAddr);
+
+impl Places {
+    fn take(self: &Arc<Self>, ip: IpAddr) -> Option<Place> {
+        let mut open = self.0.lock().unwrap();
+        let n = open.entry(ip).or_default();
+        if *n >= MAX_PER_ADDRESS {
+            return None;
+        }
+        *n += 1;
+        Some(Place(self.clone(), ip))
+    }
+}
+
+impl Drop for Place {
+    fn drop(&mut self) {
+        let mut open = self.0 .0.lock().unwrap();
+        if let Some(n) = open.get_mut(&self.1) {
+            *n -= 1;
+            if *n == 0 {
+                open.remove(&self.1);
+            }
+        }
+    }
+}
+
 /// Runs until the listener has failed for good.
 async fn accept_connections(tcp: TcpListener, shared: Arc<Shared>) {
-    let pending = Arc::new(Semaphore::new(MAX_PENDING));
+    let (pending, places) = (Arc::new(Semaphore::new(MAX_PENDING)), Arc::new(Places::default()));
     let mut failing = Failing::default();
     loop {
         let Ok((s, addr)) = tcp.accept().await else {
@@ -416,32 +517,37 @@ async fn accept_connections(tcp: TcpListener, shared: Arc<Shared>) {
             continue;
         };
         failing.ok();
-        let Ok(permit) = pending.clone().try_acquire_owned() else { continue };
         if !is_local(addr.ip()) {
             continue;
         }
+        let Some(place) = places.take(addr.ip()) else { continue };
+        let Ok(permit) = pending.clone().try_acquire_owned() else { continue };
         let shared = shared.clone();
         tokio::spawn(async move {
             let _permit = permit;
-            let _ = tokio::time::timeout(HELLO_TIMEOUT, greet(s, addr, shared)).await;
+            greet(LanConn::new(s, MAX_HELLO, Some(place)), addr, shared).await;
         });
     }
 }
 
 /// Reads the hello and hands the connection to whoever offers what it asks for.
-async fn greet(s: TcpStream, addr: SocketAddr, shared: Arc<Shared>) -> Option<()> {
-    let conn = LanConn::new(s, MAX_HELLO);
-    let hello: TcpHello = serde_json::from_slice(&conn.read().await.ok()?).ok()?;
-    if hello.nh != VERSION {
+async fn greet(conn: LanConn, addr: SocketAddr, shared: Arc<Shared>) -> Option<()> {
+    let hello = tokio::time::timeout(HELLO_TIMEOUT, conn.read()).await.ok()?.ok()?;
+    let hello: TcpHello = serde_json::from_slice(&hello).ok()?;
+    if hello.nh != VERSION || hello.nonce.len() > 64 {
         return None;
     }
     let slot = {
         let mut offers = shared.offers.lock().unwrap();
-        if hello.device.is_empty() {
+        if hello.tag.is_empty() {
             // The first one takes the code.
             offers.remove(&Offer::Code { channel: hello.channel }).and_then(|(_, tx)| tx.try_reserve_owned().ok())
         } else {
-            offers.get(&Offer::Device { id: hello.device }).and_then(|(_, tx)| tx.clone().try_reserve_owned().ok())
+            let asked = |o: &Offer| match o {
+                Offer::Device { id } => device_tag(HELLO, &hello.nonce, id) == hello.tag,
+                Offer::Code { .. } => false,
+            };
+            offers.iter().find(|(o, _)| asked(o)).and_then(|(_, (_, tx))| tx.clone().try_reserve_owned().ok())
         }
     };
     let answer = |ok, error: &str| serde_json::to_vec(&TcpAnswer { ok, error: error.into() }).expect("plain strings");
@@ -450,7 +556,9 @@ async fn greet(s: TcpStream, addr: SocketAddr, shared: Arc<Shared>) -> Option<()
         conn.close().await;
         return None;
     };
-    conn.write(&answer(true, "")).await.ok()?;
+    // From here on the code is used up, and whoever offered it must hear of it
+    // even if the supporter is gone: then the handshake fails.
+    let _ = tokio::time::timeout(HELLO_TIMEOUT, conn.write(&answer(true, ""))).await;
     conn.max.store(crate::transport::MAX_MESSAGE, std::sync::atomic::Ordering::Relaxed);
     slot.send(Peer { conn: Arc::new(conn), supporter: textsafe::cut(&hello.supporter, MAX_NAME), addr });
     Some(())
@@ -489,6 +597,17 @@ impl Default for Finder {
     }
 }
 
+impl Question {
+    /// Whether `f` answers it.
+    fn fits(&self, f: &Found) -> bool {
+        match self.ask.as_str() {
+            "device" => self.tags.contains(&f.tag),
+            "nearby" => f.channel.len() == 4 && f.channel.bytes().all(|b| b.is_ascii_digit()),
+            _ => true,
+        }
+    }
+}
+
 impl Finder {
     /// The PCs waiting with a code on `channel`: usually one, or none after
     /// [`Finder::timeout`]. Anyone in the network can answer, so try each.
@@ -501,7 +620,7 @@ impl Finder {
     /// the handshake shows.
     pub async fn device(&self, id: &str) -> Vec<SocketAddr> {
         let mut q = Question { ask: "device".into(), ..self.question() };
-        q.tags = vec![device_tag(&q.id, id)];
+        q.tags = vec![device_tag(QUESTION, &q.id, id)];
         self.ask(&q, |found| !found.is_empty()).await.into_iter().map(|(addr, _)| addr).collect()
     }
 
@@ -509,8 +628,9 @@ impl Finder {
     pub async fn devices(&self, ids: &[String]) -> Vec<String> {
         join_all(ids.chunks(MAX_TAGS).map(|ids| async move {
             let mut q = Question { ask: "device".into(), ..self.question() };
-            q.tags = ids.iter().map(|id| device_tag(&q.id, id)).collect();
-            let found = self.ask(&q, |found| found.len() >= ids.len()).await;
+            q.tags = ids.iter().map(|id| device_tag(QUESTION, &q.id, id)).collect();
+            let all = |found: &[(_, Found)]| q.tags.iter().all(|t| found.iter().any(|(_, f)| f.tag == *t));
+            let found = self.ask(&q, all).await;
             ids.iter()
                 .zip(&q.tags)
                 .filter(|(_, t)| found.iter().any(|(_, f)| f.tag == **t))
@@ -528,7 +648,6 @@ impl Finder {
             .ask(&q, |_| false)
             .await
             .into_iter()
-            .filter(|(_, f)| f.channel.len() == 4 && f.channel.bytes().all(|b| b.is_ascii_digit()))
             .map(|(addr, f)| Nearby { computer: textsafe::cut(&f.computer, MAX_NAME), channel: f.channel, addr })
             .collect();
         v.sort_by(|a, b| (&a.computer, &a.channel).cmp(&(&b.computer, &b.channel)));
@@ -537,9 +656,7 @@ impl Finder {
     }
 
     fn question(&self) -> Question {
-        let mut id = [0u8; 16];
-        rand::rng().fill_bytes(&mut id);
-        Question { nh: VERSION, ask: String::new(), id: hex::encode(id), channel: String::new(), tags: vec![] }
+        Question { nh: VERSION, ask: String::new(), id: new_nonce(), channel: String::new(), tags: vec![] }
     }
 
     /// Asks the network until `enough` answers have come (then a moment
@@ -548,18 +665,18 @@ impl Finder {
         let msg = Arc::new(serde_json::to_vec(q).expect("plain strings"));
         debug_assert!(msg.len() <= MAX_DATAGRAM);
         let (tx, mut rx) = mpsc::channel::<(SocketAddr, Found)>(64);
-        // Whether anyone answered: no need to ask one by one then.
-        let answered = CancellationToken::new();
+        // Set when there is no need to ask the addresses one by one.
+        let done = CancellationToken::new();
         let mut nets = networks();
         if !nets.iter().any(|(ip, _)| ip.is_loopback()) {
             nets.push((Ipv4Addr::LOCALHOST, 8));
         }
         let mut tasks = tokio::task::JoinSet::new();
         for net in nets {
-            let (msg, tx, port, id, answered) = (msg.clone(), tx.clone(), self.port, q.id.clone(), answered.clone());
+            let (msg, tx, port, id, done) = (msg.clone(), tx.clone(), self.port, q.id.clone(), done.clone());
             tasks.spawn(async move {
                 if let Ok(s) = ask_socket(net.0) {
-                    tokio::join!(send_questions(&s, net, port, &msg, &answered), read_answers(&s, &id, &tx));
+                    tokio::join!(send_questions(&s, net, port, &msg, &done), read_answers(&s, &id, &tx));
                 }
             });
         }
@@ -568,10 +685,10 @@ impl Finder {
         let mut found: Vec<(SocketAddr, Found)> = Vec::new();
         let mut deadline = tokio::time::Instant::now() + self.timeout;
         while let Ok(Some((addr, f))) = tokio::time::timeout_at(deadline, rx.recv()).await {
-            answered.cancel();
-            if found.len() < 256 && !found.iter().any(|(a, _)| *a == addr) {
+            if found.len() < 256 && q.fits(&f) && !found.iter().any(|(a, _)| *a == addr) {
                 found.push((addr, f));
                 if enough(&found) {
+                    done.cancel();
                     deadline = deadline.min(tokio::time::Instant::now() + Duration::from_millis(100));
                 }
             }
@@ -591,32 +708,31 @@ fn ask_socket(ip: Ipv4Addr) -> io::Result<UdpSocket> {
     UdpSocket::from_std(s.into())
 }
 
-async fn send_questions(
-    s: &UdpSocket,
-    (ip, prefix): (Ipv4Addr, u8),
-    port: u16,
-    msg: &[u8],
-    answered: &CancellationToken,
-) {
+/// Asks by broadcast and multicast, and then, unless `done`, each address.
+async fn send_questions(s: &UdpSocket, (ip, prefix): (Ipv4Addr, u8), port: u16, msg: &[u8], done: &CancellationToken) {
+    let send = |to: Ipv4Addr| async move {
+        for port in ports(port) {
+            let _ = s.send_to(msg, (to, port)).await;
+        }
+    };
     if ip.is_loopback() {
-        let _ = s.send_to(msg, (ip, port)).await;
-        return;
+        return send(ip).await;
     }
     let (net, broadcast) = (u32::from(ip) & mask(prefix), Ipv4Addr::from(u32::from(ip) | !mask(prefix)));
     for wait in [0, 250, 350] {
         tokio::time::sleep(Duration::from_millis(wait)).await;
         for to in [GROUP, broadcast, Ipv4Addr::BROADCAST] {
-            let _ = s.send_to(msg, (to, port)).await;
+            send(to).await;
         }
     }
-    if answered.is_cancelled() || prefix >= 31 || !mask(prefix) >= MAX_SWEEP {
+    if prefix >= 31 || !mask(prefix) >= MAX_SWEEP {
         return;
     }
     for (i, host) in (1..!mask(prefix)).enumerate() {
-        if answered.is_cancelled() {
+        if done.is_cancelled() {
             return;
         }
-        let _ = s.send_to(msg, (Ipv4Addr::from(net + host), port)).await;
+        send(Ipv4Addr::from(net + host)).await;
         if i % 32 == 31 {
             tokio::time::sleep(Duration::from_millis(5)).await;
         }
@@ -654,14 +770,16 @@ pub async fn dial_code(addr: SocketAddr, channel: &str, supporter: &str) -> Resu
 
 /// Connects to a PC found with [`Finder::device`].
 pub async fn dial_device(addr: SocketAddr, id: &str) -> Result<DynConn, LanError> {
-    dial(addr, TcpHello { nh: VERSION, device: id.into(), ..Default::default() }).await
+    let nonce = new_nonce();
+    let tag = device_tag(HELLO, &nonce, id);
+    dial(addr, TcpHello { nh: VERSION, tag, nonce, ..Default::default() }).await
 }
 
 async fn dial(addr: SocketAddr, hello: TcpHello) -> Result<DynConn, LanError> {
     let err = |e: &dyn std::fmt::Display| LanError::Conn(e.to_string());
     let connect = async {
         let s = TcpStream::connect(addr).await.map_err(|e| err(&e))?;
-        let conn = LanConn::new(s, MAX_HELLO);
+        let conn = LanConn::new(s, MAX_HELLO, None);
         conn.write(&serde_json::to_vec(&hello).expect("plain strings")).await.map_err(|e| err(&e))?;
         let a: TcpAnswer = serde_json::from_slice(&conn.read().await.map_err(|e| err(&e))?).map_err(|e| err(&e))?;
         if !a.ok {
@@ -697,6 +815,8 @@ struct LanConn {
     stop: CancellationToken,
     /// The reader has seen the end of the connection.
     ended: CancellationToken,
+    /// Free again once this side has closed the connection.
+    place: StdMutex<Option<Place>>,
 }
 
 impl Drop for LanConn {
@@ -706,7 +826,7 @@ impl Drop for LanConn {
 }
 
 impl LanConn {
-    fn new(s: TcpStream, max: usize) -> LanConn {
+    fn new(s: TcpStream, max: usize, place: Option<Place>) -> LanConn {
         let _ = s.set_nodelay(true);
         let (r, w) = s.into_split();
         let codec = LengthDelimitedCodec::builder().max_frame_length(CHUNK + 1).new_codec();
@@ -719,6 +839,7 @@ impl LanConn {
             closed: CancellationToken::new(),
             stop: CancellationToken::new(),
             ended: CancellationToken::new(),
+            place: StdMutex::new(place),
         };
         let pong = Arc::new(Notify::new());
         tokio::spawn({
@@ -831,6 +952,7 @@ impl MsgConn for LanConn {
 
     async fn close(&self) {
         self.closed.cancel();
+        drop(self.place.lock().unwrap().take());
         // Closing the socket with data unread could cut off what was sent:
         // say that this side is done and wait for the other side's end.
         let _ = tokio::time::timeout(CLOSE_WAIT, async {
@@ -845,6 +967,7 @@ impl MsgConn for LanConn {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use tokio::io::AsyncWriteExt;
 
     /// A port no other test uses: they run at the same time.
     fn free_port() -> u16 {
@@ -924,11 +1047,133 @@ mod tests {
         let h = Host::start("PC", port).await.unwrap();
         let _code = h.offer(Offer::Code { channel: "1111".into() });
         let s = TcpStream::connect(("127.0.0.1", h.shared.tcp_port)).await.unwrap();
-        let c = LanConn::new(s, 1 << 20);
+        let c = LanConn::new(s, 1 << 20, None);
         c.write(&vec![b'x'; MAX_HELLO + 1]).await.unwrap();
         assert!(c.read().await.is_err());
-        // The code is still there.
-        dial_code(([127, 0, 0, 1], h.shared.tcp_port).into(), "1111", "").await.unwrap();
+        // The code is still there, and one address can't take all the places.
+        let addr = ([127, 0, 0, 1], h.shared.tcp_port).into();
+        let mut open = Vec::new();
+        for _ in 0..MAX_PER_ADDRESS + 1 {
+            open.push(TcpStream::connect(addr).await.unwrap());
+        }
+        assert!(matches!(dial_code(addr, "1111", "").await, Err(LanError::Conn(_))));
+        drop(open);
+        for _ in 0..100 {
+            match dial_code(addr, "1111", "").await {
+                Ok(_) => return,
+                Err(_) => tokio::time::sleep(Duration::from_millis(20)).await,
+            }
+        }
+        panic!("the places are not free again");
+    }
+
+    #[test]
+    fn answers_are_shared_out() {
+        let mut a = Answers::new();
+        a.networks = vec![(Ipv4Addr::new(192, 168, 1, 1), 24)];
+        let ask = |a: &mut Answers, last| (0..100).filter(|_| a.allow(Ipv4Addr::new(192, 168, 1, last).into())).count();
+        assert!(!a.allow(Ipv4Addr::new(192, 168, 2, 1).into()) && a.all == 0);
+        assert_eq!((ask(&mut a, 7), ask(&mut a, 8)), (30, 30));
+        assert_eq!((10..30).map(|i| ask(&mut a, i)).sum::<usize>(), 240);
+        a.since = Instant::now().checked_sub(Duration::from_secs(1)).unwrap();
+        assert!(a.allow(Ipv4Addr::LOCALHOST.into()));
+    }
+
+    /// Whoever takes a code is handed over even if they are gone at once.
+    #[tokio::test]
+    async fn a_code_is_never_lost() {
+        let h = Host::start("PC", free_port()).await.unwrap();
+        for i in 0..20 {
+            let mut code = h.offer(Offer::Code { channel: "1111".into() });
+            let mut s = TcpStream::connect(("127.0.0.1", h.shared.tcp_port)).await.unwrap();
+            socket2::SockRef::from(&s).set_linger(Some(Duration::ZERO)).unwrap();
+            let hello = br#"{"nh":1,"channel":"1111"}"#;
+            s.write_all(&[&[0, 0, 0, hello.len() as u8 + 1, LAST], &hello[..]].concat()).await.unwrap();
+            if i % 2 == 0 {
+                tokio::task::yield_now().await;
+            }
+            drop(s);
+            // A reset may destroy the hello before it is read: no code is taken then.
+            tokio::time::sleep(Duration::from_millis(20)).await;
+            if h.shared.offers.lock().unwrap().is_empty() {
+                let p = tokio::time::timeout(Duration::from_secs(2), code.next()).await.expect("the code is lost");
+                while p.conn.read().await.is_ok() {}
+            }
+        }
+    }
+
+    /// Each of two programs on one PC gets the questions sent straight to it,
+    /// and the newest code is the one shown.
+    #[tokio::test]
+    async fn two_programs_on_one_pc() {
+        let port = free_port();
+        let (h1, h2) = (Host::start("", port).await.unwrap(), Host::start("PC", port).await.unwrap());
+        let _dev = h1.offer(Offer::Device { id: "d1".into() });
+        let codes: Vec<_> = (0..30).map(|i| h2.offer(Offer::Code { channel: format!("{:04}", i * 7 % 30) })).collect();
+        let f = Finder { port, ..Finder::default() };
+        for (q, port) in [
+            (Question { ask: "nearby".into(), ..f.question() }, h2.shared.tcp_port),
+            (
+                Question {
+                    ask: "device".into(),
+                    id: "n".into(),
+                    tags: vec![device_tag(QUESTION, "n", "d1")],
+                    ..f.question()
+                },
+                h1.shared.tcp_port,
+            ),
+        ] {
+            let s = ask_socket(Ipv4Addr::LOCALHOST).unwrap();
+            send_questions(&s, (Ipv4Addr::LOCALHOST, 8), f.port, &serde_json::to_vec(&q).unwrap(), &Default::default())
+                .await;
+            let mut buf = [0u8; 2048];
+            let answer = tokio::time::timeout(Duration::from_secs(2), async {
+                loop {
+                    if let Ok(n) = s.recv(&mut buf).await {
+                        return n;
+                    }
+                }
+            });
+            let n = answer.await.expect("no answer");
+            let a: Found = serde_json::from_slice(&buf[..n]).unwrap();
+            assert_eq!(a.port, port);
+            assert!(a.channel.is_empty() || a.channel == format!("{:04}", 29 * 7 % 30), "{}", a.channel);
+        }
+        drop(codes);
+    }
+
+    /// Someone who answers every question learns no device ID.
+    #[tokio::test]
+    async fn an_impostor_learns_no_id() {
+        let udp = UdpSocket::bind("0.0.0.0:0").await.unwrap();
+        let port = udp.local_addr().unwrap().port();
+        let tcp = TcpListener::bind("0.0.0.0:0").await.unwrap();
+        let tcp_port = tcp.local_addr().unwrap().port();
+        tokio::spawn(async move {
+            let mut buf = [0u8; 2048];
+            loop {
+                let Ok((n, from)) = udp.recv_from(&mut buf).await else { continue };
+                let q: Question = serde_json::from_slice(&buf[..n]).unwrap();
+                for tag in ["wrong".to_string(), q.tags[0].clone()] {
+                    let port = if tag == "wrong" { 1 } else { tcp_port };
+                    let a = serde_json::json!({"nh": 1, "id": q.id, "port": port, "tag": tag});
+                    let _ = udp.send_to(a.to_string().as_bytes(), from).await;
+                }
+            }
+        });
+        let id = "07".repeat(16);
+        let found = Finder { port, timeout: Duration::from_secs(1) }.device(&id).await;
+        assert!(!found.is_empty() && found.iter().all(|a| a.port() == tcp_port), "{found:?}");
+        let dial = tokio::spawn(dial_device_owned(found[0], id.clone()));
+        let conn = LanConn::new(tcp.accept().await.unwrap().0, MAX_HELLO, None);
+        let hello = String::from_utf8(conn.read().await.unwrap()).unwrap();
+        assert!(hello.contains("\"tag\"") && !hello.contains(&id), "{hello}");
+        drop(conn);
+        assert!(dial.await.unwrap().is_err());
+    }
+
+    async fn dial_device_owned(addr: SocketAddr, id: String) -> Result<DynConn, LanError> {
+        dial_device(addr, &id).await
     }
 
     #[test]
@@ -945,7 +1190,7 @@ mod tests {
     fn questions_fit_a_datagram() {
         let f = Finder::default();
         let mut q = Question { ask: "device".into(), ..f.question() };
-        q.tags = vec![device_tag(&q.id, "x"); MAX_TAGS];
+        q.tags = vec![device_tag(QUESTION, &q.id, "x"); MAX_TAGS];
         assert!(serde_json::to_vec(&q).unwrap().len() <= MAX_DATAGRAM);
     }
 }

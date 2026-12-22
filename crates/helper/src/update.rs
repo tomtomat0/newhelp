@@ -1,7 +1,7 @@
 //! Updates: of an installed helper when its window closes, and the parts of
 //! the service's updates that belong to the program.
 
-use crate::{eventlog::EventLog, setup::is_installed_copy};
+use crate::eventlog::EventLog;
 use nh_core::{i18n::tf, relay_client::http_url, version, CancellationToken};
 use nh_platform::{
     device::{FileLock, FileStore, Lock, Release, Store},
@@ -95,12 +95,12 @@ fn ready_to_swap(sys: &dyn System, lock: &dyn Lock, m: &Manifest) -> Result<Rele
 /// client's activity log.
 pub fn on_close(rt: &Runtime, lang: &str, log: Option<LogFn>) {
     let key = release_key();
-    if key.is_none() || !is_elevated() || !is_installed_copy() {
+    if key.is_none() || !is_elevated() {
         return;
     }
     let sys = install::windows();
     let Ok(exe) = env::current_exe() else { return };
-    if !matches!(sys.service(), Ok(ServiceState::Missing)) {
+    if !install::is_installed_program(&*sys, &exe) || !matches!(sys.service(), Ok(ServiceState::Missing)) {
         return;
     }
     let checked = sys.clone();
@@ -275,6 +275,8 @@ mod tests {
             lang: "de".into(),
             pairing: None,
             last_client_end: None,
+            registration: Default::default(),
+            no_lan: false,
         };
         store.save(&st).unwrap();
         assert_eq!(relay_source(&store).unwrap().base_url, "https://relay.example/x");

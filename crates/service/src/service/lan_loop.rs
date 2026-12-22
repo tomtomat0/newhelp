@@ -3,7 +3,7 @@
 
 use super::*;
 use nh_platform::device::Pairing;
-use tokio::{sync::Semaphore, time::Instant};
+use tokio::sync::Semaphore;
 
 /// How long a supporter in the local network has for the handshake.
 const HANDSHAKE_TIMEOUT: Duration = Duration::from_secs(10);
@@ -38,8 +38,13 @@ impl<'a> LanLoop<'a> {
         LanLoop { s, stop, running, firewall: None, offered: None }
     }
 
-    /// Offers `st` from now on, instead of a state before.
+    /// Offers `st` from now on, instead of a state before; nothing if nobody may
+    /// connect in the local network.
     pub fn offer(&mut self, st: &State) {
+        if st.no_lan || st.registration == Registration::Removed {
+            self.offered = None;
+            return;
+        }
         if self.s.d.lan.is_none() || self.offered.as_ref().is_some_and(|(o, _)| *o == offered(st)) {
             return;
         }

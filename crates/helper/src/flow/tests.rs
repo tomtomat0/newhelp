@@ -58,6 +58,7 @@ fn start(s: &SetupWindow, prompt: &Prompt, installed: bool, install_here: Option
         elevator: prompt.elevator(s),
         args: vec!["--relay".into(), "ws://x".into()],
         relay: "ws://x".into(),
+        lan: false,
         builtin: "wss://builtin",
         program_dir: r"C:\Program Files\NewHelp".into(),
         installed,
@@ -110,7 +111,7 @@ fn install_asks_first() {
     assert_eq!(s.page(), Page::InstallConfirm);
     let args = prompt.calls.lock().unwrap()[0].clone();
     assert_eq!(args[..2], ["install", "--wizard"]);
-    assert_eq!(args[args.len() - 2..], ["--relay", "ws://x"]);
+    assert_eq!(args[args.len() - 3..], ["--relay", "ws://x", "--no-lan"]);
     drop(s);
 
     let s = open();

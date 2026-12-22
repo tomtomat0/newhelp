@@ -66,6 +66,14 @@ struct StateFile {
     pairing: Option<Pairing>,
     #[serde(default, skip_serializing_if = "Option::is_none", with = "gojson::time")]
     last_client_end: Option<DateTime<Utc>>,
+    #[serde(default, skip_serializing_if = "is_default")]
+    registration: Registration,
+    #[serde(default, skip_serializing_if = "is_default")]
+    no_lan: bool,
+}
+
+fn is_default<T: Default + PartialEq>(v: &T) -> bool {
+    *v == T::default()
 }
 
 /// `st` as the content of `device.json`.
@@ -81,6 +89,8 @@ pub fn encode_state(st: &State, protect: &dyn Protector) -> Result<Vec<u8>> {
         lang: st.lang.clone(),
         pairing: st.pairing.clone(),
         last_client_end: st.last_client_end,
+        registration: st.registration,
+        no_lan: st.no_lan,
     };
     Ok(serde_json::to_vec(&f).map_err(anyhow::Error::from)?)
 }
@@ -102,6 +112,8 @@ pub fn decode_state(b: &[u8], protect: &dyn Protector) -> Result<State> {
         lang: f.lang,
         pairing: f.pairing,
         last_client_end: f.last_client_end,
+        registration: f.registration,
+        no_lan: f.no_lan,
     })
 }
 
@@ -267,6 +279,8 @@ pub(super) mod tests {
                 paired: Some(Utc.with_ymd_and_hms(2026, 11, 26, 10, 0, 0).unwrap()),
             }),
             last_client_end: Some(Utc.with_ymd_and_hms(2026, 11, 26, 11, 0, 0).unwrap()),
+            registration: Registration::New,
+            no_lan: true,
         }
     }
 
@@ -286,6 +300,8 @@ pub(super) mod tests {
             last_client_end: None,
             lang: "de".into(),
             key,
+            registration: Registration::Known,
+            no_lan: false,
         };
         let json = concat!(
             r#"{"v":1,"device_id":"0123456789abcdef0123456789abcdef","key":"WKWkp6ahoKOirayvrqmoq6q1tLe2sbCzsr28v765uLu6","#,
@@ -303,6 +319,15 @@ pub(super) mod tests {
         let got = decode_state(json.as_bytes(), &Xor).unwrap();
         assert_eq!(got.pairing.unwrap().paired.unwrap().to_rfc3339(), "2026-11-26T10:00:00.250+00:00");
         assert_eq!(got.last_client_end, None);
+
+        // What an older program would not know is there only if it matters.
+        let removed = State { registration: Registration::Removed, no_lan: true, ..st };
+        let json = String::from_utf8(encode_state(&removed, &Xor).unwrap()).unwrap();
+        assert!(
+            json.ends_with(r#""paired":"0001-01-01T00:00:00Z"},"registration":"removed","no_lan":true}"#),
+            "{json}"
+        );
+        assert_eq!(decode_state(json.as_bytes(), &Xor).unwrap(), removed);
     }
 
     #[test]

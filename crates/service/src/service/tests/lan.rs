@@ -150,6 +150,71 @@ async fn opens_the_firewall_first() {
     assert_eq!(r.events.all(), ["Firewall"; 2]);
 }
 
+/// Removing the PC at the relay locks the supporter out in the local network
+/// too, also after a restart, until the relay knows the PC again.
+#[tokio::test(start_paused = true)]
+async fn removed_at_the_relay() {
+    let mut r = Rig::new();
+    r.st.registration = Registration::New;
+    let lan = r.with_lan();
+    r.start().await;
+    eventually("listener", || lan.listening()).await;
+    assert_eq!(r.store.state().unwrap().registration, Registration::Known);
+    let (s, _) = r.lan_session(&lan).await;
+    let late = lan.call().unwrap(); // connected, but no handshake yet
+    r.store.fail(StoreCall::Save, "disk full");
+    r.relay.set_unknown(true);
+    r.relay.drop_device(RelayError::UnknownDevice);
+    s.end_reason().await;
+    r.unlocked().await;
+    assert!(!lan.listening());
+    if let Ok(s) = r.handshake(late, &r.supporter).await {
+        assert!(s.try_recv().await.is_err());
+    }
+    // It could not be written: the next time.
+    sleep(secs(3600)).await;
+    assert!(!lan.listening() && r.diag.have("disk full"));
+    r.store.fail(StoreCall::Save, "");
+    sleep(secs(601)).await;
+    assert_eq!(r.store.state().unwrap().registration, Registration::Removed);
+    let listens = lan.listens().len();
+    assert_eq!(r.stop().await, Ok(()));
+
+    (r.st, r.cancel) = (r.store.state().unwrap(), CancellationToken::new());
+    r.start_offline();
+    sleep(secs(3600)).await;
+    assert_eq!(lan.listens().len(), listens);
+    r.relay.set_unknown(false);
+    sleep(secs(601)).await;
+    assert!(r.relay.online() && lan.listening());
+    assert_eq!(r.store.state().unwrap().registration, Registration::Known);
+    r.unlocked().await;
+    let (s, _) = r.lan_session(&lan).await;
+    r.end(s).await;
+
+    // A relay that never knew the PC says nothing about the supporter.
+    let mut r = Rig::new();
+    r.st.registration = Registration::New;
+    let lan = r.with_lan();
+    r.relay.set_unknown(true);
+    r.start_offline();
+    sleep(secs(3600)).await;
+    assert!(lan.listening());
+}
+
+#[tokio::test(start_paused = true)]
+async fn set_up_without_the_local_network() {
+    let mut r = Rig::new();
+    r.st.no_lan = true;
+    let lan = r.with_lan();
+    r.d.open_firewall = Some(Arc::new(|| panic!("opened the firewall")));
+    r.start().await;
+    sleep(secs(60)).await;
+    assert!(lan.listens().is_empty());
+    let (s, _) = r.session(Mode::Supervised).await;
+    r.end(s).await;
+}
+
 /// Over real sockets.
 #[tokio::test]
 async fn real_network() {

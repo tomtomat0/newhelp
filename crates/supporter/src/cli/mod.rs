@@ -266,6 +266,9 @@ async fn shell(files: &Files, args: &[String]) -> Result<()> {
     let (id, h) = r?;
     let s = m.get(&id)?;
     println!("Connected to {} (user {}) in {} mode.", h.computer, h.user, h.mode);
+    if let Some(w) = s.warning() {
+        println!("{w}");
+    }
     let r = repl::repl(repl::lines(std::io::stdin()), &mut std::io::stdout(), &s, interrupted).await;
     end_all(&m).await;
     Ok(r?)

@@ -16,7 +16,6 @@ use std::{
     io::Write,
     path::Path,
     sync::{Arc, LazyLock},
-    time::Duration,
 };
 
 /// Fetches the update manifest and file from one source: the relay
@@ -36,9 +35,9 @@ pub struct Client {
 
 static HTTP: LazyLock<reqwest::Client> = LazyLock::new(|| http_client(tls::client_config()));
 
-/// An HTTP client with the TLS configuration `tls` that follows at most four
+/// An HTTP client with the TLS configuration `config` that follows at most four
 /// redirects, and none from https to http.
-pub fn http_client(tls: Arc<rustls::ClientConfig>) -> reqwest::Client {
+pub fn http_client(config: Arc<rustls::ClientConfig>) -> reqwest::Client {
     let policy = redirect::Policy::custom(|a| {
         let from_https = a.previous().first().is_some_and(|u| u.scheme() == "https");
         if a.previous().len() >= 5 {
@@ -49,13 +48,7 @@ pub fn http_client(tls: Arc<rustls::ClientConfig>) -> reqwest::Client {
             a.follow()
         }
     });
-    reqwest::Client::builder()
-        .use_preconfigured_tls((*tls).clone())
-        .redirect(policy)
-        .connect_timeout(Duration::from_secs(30))
-        .user_agent("newhelp")
-        .build()
-        .expect("an HTTP client")
+    tls::http_client_builder(config).redirect(policy).build().expect("an HTTP client")
 }
 
 /// Removes the file when dropped, unless told to keep it.

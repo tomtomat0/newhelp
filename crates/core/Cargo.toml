@@ -16,7 +16,9 @@ hex.workspace = true
 hkdf.workspace = true
 hmac.workspace = true
 if-addrs.workspace = true
+ipnet.workspace = true
 num-bigint.workspace = true
+percent-encoding.workspace = true
 rand.workspace = true
 reqwest.workspace = true
 rustls.workspace = true
@@ -33,6 +35,9 @@ tokio-tungstenite.workspace = true
 tokio-util.workspace = true
 url.workspace = true
 x25519-dalek.workspace = true
+
+[dev-dependencies]
+tokio = { workspace = true, features = ["test-util"] }
 
 [target.'cfg(windows)'.dependencies]
 windows-sys = { workspace = true, features = ["Win32_Globalization"] }

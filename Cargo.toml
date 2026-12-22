@@ -31,7 +31,9 @@ hkdf = "0.12"
 hmac = "0.12"
 if-addrs = "0.13"
 image = { version = "0.25", default-features = false, features = ["jpeg", "png"] }
+ipnet = "2"
 num-bigint = "0.4.6"
+percent-encoding = "2"
 rand = "0.9"
 reqwest = { version = "0.12", default-features = false, features = ["rustls-tls-manual-roots-no-provider", "http2", "stream", "json"] }
 rustls = { version = "0.23", default-features = false, features = ["ring", "std", "tls12", "logging"] }

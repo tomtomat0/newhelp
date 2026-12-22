@@ -227,6 +227,8 @@ fn service_collaborators() {
         lang: lang.into(),
         pairing: None,
         last_client_end: None,
+        registration: Default::default(),
+        no_lan: false,
     };
     assert_eq!(service_lang(Ok(state("de"))), "de");
     assert_eq!(service_lang(Ok(state("en"))), "en");

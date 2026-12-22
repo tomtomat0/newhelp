@@ -12,6 +12,7 @@ use crate::{
     manager::Manager,
 };
 use nh_core::{version::VERSION, CancellationToken};
+use serde::Deserialize;
 use serde_json::{json, value::RawValue, Map, Value};
 use std::{
     collections::HashMap,
@@ -27,6 +28,8 @@ use tokio::{
 /// The versions in which a client says hello first (`initialize`), the newest
 /// first.
 const SESSION_VERSIONS: [&str; 4] = ["2025-11-25", "2025-06-18", "2025-03-26", "2024-11-05"];
+/// Those of them in which a client may send several messages as one array.
+const BATCH_VERSIONS: [&str; 2] = ["2025-03-26", "2024-11-05"];
 /// The version in which every request says its version and the client's
 /// capabilities.
 const REQUEST_VERSION: &str = "2026-07-28";
@@ -102,7 +105,8 @@ pub async fn serve(
     output: UnboundedSender<String>,
     stop: CancellationToken,
 ) -> Result<()> {
-    let mut s = Server { manager: m, output, calls: Arc::default(), tasks: JoinSet::new(), initialized: false };
+    let mut s =
+        Server { manager: m, output, calls: Arc::default(), tasks: JoinSet::new(), initialized: false, batches: false };
     let r = loop {
         tokio::select! {
             biased;
@@ -128,6 +132,8 @@ struct Server {
     calls: Arc<Mutex<HashMap<String, CancellationToken>>>,
     tasks: JoinSet<()>,
     initialized: bool,
+    /// The session's version is one of [`BATCH_VERSIONS`].
+    batches: bool,
 }
 
 type RpcError = (i32, String, Option<Value>);
@@ -140,10 +146,28 @@ fn no_method(method: &str) -> RpcError {
     invalid(code::NO_METHOD, format!("method not found: {method:?}"))
 }
 
+/// The answers to the requests that came in one array. They go out as one
+/// array too, once each request is answered: when the last [`Reply`] is gone.
+struct Batch {
+    output: UnboundedSender<String>,
+    answers: Mutex<Vec<String>>,
+}
+
+impl Drop for Batch {
+    fn drop(&mut self) {
+        let answers = self.answers.lock().unwrap();
+        if !answers.is_empty() {
+            let _ = self.output.send(format!("[{}]", answers.join(",")));
+        }
+    }
+}
+
 /// How to answer one request.
 #[derive(Clone)]
 struct Reply {
     output: UnboundedSender<String>,
+    /// If the request came in an array.
+    batch: Option<Arc<Batch>>,
     id: Value,
     /// Of [`REQUEST_VERSION`]: a result says what it is and who sent it.
     per_request: bool,
@@ -154,6 +178,13 @@ fn server_info() -> Value {
 }
 
 impl Reply {
+    fn put(&self, msg: String) {
+        match &self.batch {
+            Some(b) => b.answers.lock().unwrap().push(msg),
+            None => drop(self.output.send(msg)),
+        }
+    }
+
     fn send(&self, r: Result<Map<String, Value>, RpcError>) {
         let msg = match r {
             Ok(mut result) => {
@@ -172,7 +203,7 @@ impl Reply {
                 json!({"jsonrpc": "2.0", "id": self.id, "error": e}).to_string()
             }
         };
-        let _ = self.output.send(msg);
+        self.put(msg);
     }
 
     /// The list of tools goes out as it is written in the file.
@@ -185,7 +216,7 @@ impl Reply {
         } else {
             String::new()
         };
-        let _ = self.output.send(format!(
+        self.put(format!(
             r#"{{"jsonrpc":"2.0","id":{},"result":{{{more}"ttlMs":0,"cacheScope":"public","tools":{tools}}}}}"#,
             self.id
         ));
@@ -199,17 +230,76 @@ fn object(v: Value) -> Map<String, Value> {
     }
 }
 
+/// `line` as JSON. Text in it that is not Unicode, such as half an emoji where
+/// the client cut a string in two, does not make the message unreadable: U+FFFD
+/// takes its place. The other result is the error and the message's ID, if at
+/// least that is readable.
+fn parse(line: &[u8]) -> Result<Value, (serde_json::Error, Value)> {
+    #[derive(Deserialize)]
+    struct Id {
+        id: Value,
+    }
+    serde_json::from_slice(line).or_else(|_| {
+        let line = mend(&String::from_utf8_lossy(line));
+        serde_json::from_str(&line).map_err(|e| {
+            let id = serde_json::from_str::<Id>(&line).map(|m| m.id).ok();
+            (e, id.filter(|id| id.is_string() || id.is_number()).unwrap_or_default())
+        })
+    })
+}
+
+/// Replaces the escapes of surrogates that are not in a pair.
+fn mend(json: &str) -> String {
+    /// The code unit of the \uXXXX that `s` starts with.
+    fn unit(s: &str) -> Option<u16> {
+        let hex = s.strip_prefix("\\u")?.get(..4)?;
+        u16::from_str_radix(hex, 16).ok().filter(|_| !hex.starts_with('+'))
+    }
+    let mut out = String::with_capacity(json.len());
+    let mut rest = json;
+    while let Some(i) = rest.find('\\') {
+        out.push_str(&rest[..i]);
+        rest = &rest[i..];
+        let (keep, len) = match unit(rest) {
+            Some(0xd800..=0xdbff) if unit(&rest[6..]).is_some_and(|u| (0xdc00..=0xdfff).contains(&u)) => (true, 12),
+            Some(0xd800..=0xdfff) => (false, 6),
+            Some(_) => (true, 6),
+            // The backslash and the character it escapes.
+            None => (true, 1 + rest[1..].chars().next().map_or(0, char::len_utf8)),
+        };
+        out.push_str(if keep { &rest[..len] } else { "\\ufffd" });
+        rest = &rest[len..];
+    }
+    out + rest
+}
+
 impl Server {
-    /// Handles one message. Only tool calls take time; they run on their own.
+    /// Handles what is on one line: a message, or an array of messages in the
+    /// versions that have that.
     fn message(&mut self, line: &[u8]) {
         if line.trim_ascii().is_empty() {
             return;
         }
-        let mut reply = Reply { output: self.output.clone(), id: Value::Null, per_request: false };
-        let mut msg = match serde_json::from_slice(line) {
-            Ok(Value::Object(m)) => m,
-            Ok(_) => return reply.send(Err(invalid(code::INVALID_REQUEST, "invalid request: not a single message"))),
-            Err(e) => return reply.send(Err(invalid(code::PARSE, format!("parse error: {e}")))),
+        let mut reply = Reply { output: self.output.clone(), batch: None, id: Value::Null, per_request: false };
+        match parse(line) {
+            Ok(Value::Array(msgs)) if self.batches && !msgs.is_empty() => {
+                reply.batch = Some(Arc::new(Batch { output: self.output.clone(), answers: Mutex::default() }));
+                for msg in msgs {
+                    self.single(msg, reply.clone());
+                }
+            }
+            Ok(msg) => self.single(msg, reply),
+            Err((e, id)) => {
+                reply.id = id;
+                reply.send(Err(invalid(code::PARSE, format!("parse error: {e}"))));
+            }
+        }
+    }
+
+    /// Handles one message. Only tool calls take time; they run on their own.
+    fn single(&mut self, msg: Value, mut reply: Reply) {
+        let Value::Object(mut msg) = msg else {
+            return reply.send(Err(invalid(code::INVALID_REQUEST, "invalid request: not a single message")));
         };
         let id = msg.remove("id").filter(|id| !id.is_null());
         let params = msg.remove("params");
@@ -286,6 +376,7 @@ impl Server {
                 };
                 self.initialized = true;
                 let version = SESSION_VERSIONS.into_iter().find(|v| *v == asked).unwrap_or(SESSION_VERSIONS[0]);
+                self.batches = BATCH_VERSIONS.contains(&version);
                 reply.send(Ok(object(
                     json!({"protocolVersion": version, "capabilities": capabilities(), "serverInfo": server_info()}),
                 )));

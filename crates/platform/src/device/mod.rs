@@ -113,6 +113,23 @@ mod key_b64 {
     }
 }
 
+/// What the relay said about the device last.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum Registration {
+    /// It knows the device. A `device.json` that says nothing means this too:
+    /// before the local network was used, every device was set up through its
+    /// relay.
+    #[default]
+    Known,
+    /// Nothing yet: the pairing is new, and the supporter may not have (or not
+    /// even use) the relay.
+    New,
+    /// It knew the device and does not any more: the supporter removed it, so
+    /// nobody may connect, not in the local network either.
+    Removed,
+}
+
 /// What a PC with permanent access keeps: who it is, where the relay is and,
 /// once paired, whom it lets in.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -126,6 +143,11 @@ pub struct State {
     pub lang: String,
     pub pairing: Option<Pairing>,
     pub last_client_end: Option<DateTime<Utc>>,
+    /// Of no meaning without a relay.
+    pub registration: Registration,
+    /// Permanent access was set up by a helper started with `--no-lan`: the
+    /// PC is reachable through the relay only.
+    pub no_lan: bool,
 }
 
 /// A new device ID (32 lowercase hex characters, 16 random bytes) and signing

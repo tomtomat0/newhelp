@@ -3,9 +3,12 @@
 use std::ffi::{OsStr, OsString};
 use std::io;
 use std::os::windows::ffi::{OsStrExt, OsStringExt};
+use std::os::windows::io::{AsRawHandle, FromRawHandle, OwnedHandle};
 use std::path::PathBuf;
 
-use windows_sys::Win32::Foundation::{LocalFree, ERROR_MORE_DATA, ERROR_NO_MORE_ITEMS};
+use windows_sys::Win32::Foundation::{
+    LocalFree, ERROR_INVALID_PARAMETER, ERROR_MORE_DATA, ERROR_NO_MORE_ITEMS, FILETIME, WAIT_OBJECT_0,
+};
 use windows_sys::Win32::Security::Authorization::{
     ConvertSidToStringSidW, ConvertStringSecurityDescriptorToSecurityDescriptorW, SDDL_REVISION_1,
 };
@@ -16,6 +19,9 @@ use windows_sys::Win32::System::Registry::{
     REG_OPTION_NON_VOLATILE, REG_SZ,
 };
 use windows_sys::Win32::System::SystemInformation::{GetSystemDirectoryW, GetSystemWindowsDirectoryW};
+use windows_sys::Win32::System::Threading::{
+    GetProcessTimes, OpenProcess, WaitForSingleObject, PROCESS_QUERY_LIMITED_INFORMATION, PROCESS_SYNCHRONIZE,
+};
 
 /// `s` as UTF-16 with a terminating NUL; a NUL inside is an error.
 pub fn wide(s: impl AsRef<OsStr>) -> io::Result<Vec<u16>> {
@@ -34,6 +40,45 @@ pub fn check(ok: windows_sys::core::BOOL) -> io::Result<()> {
     } else {
         Ok(())
     }
+}
+
+/// Runs `f`, which uses COM, on a thread of its own: COM is set up per thread,
+/// and the caller's may already have it set up differently.
+pub fn with_com<T: Send>(f: impl FnOnce() -> anyhow::Result<T> + Send) -> anyhow::Result<T> {
+    use windows::Win32::System::Com::{CoInitializeEx, CoUninitialize, COINIT_APARTMENTTHREADED};
+    std::thread::scope(|s| {
+        let done = s.spawn(|| {
+            // SAFETY: nothing on this thread has set COM up before.
+            unsafe { CoInitializeEx(None, COINIT_APARTMENTTHREADED) }.ok()?;
+            let result = f(); // its objects are released by now
+                              // SAFETY: undoes the call above.
+            unsafe { CoUninitialize() };
+            result
+        });
+        done.join().unwrap_or_else(|_| Err(anyhow::anyhow!("panicked")))
+    })
+}
+
+/// When the process `pid` was started, in Windows' own count; with its ID that
+/// names a process for good. `None` if there is none or it has ended.
+pub fn process_started(pid: u32) -> io::Result<Option<u64>> {
+    // SAFETY: takes any process ID.
+    let h = unsafe { OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION | PROCESS_SYNCHRONIZE, 0, pid) };
+    if h.is_null() {
+        let e = io::Error::last_os_error();
+        return if e.raw_os_error() == Some(ERROR_INVALID_PARAMETER as i32) { Ok(None) } else { Err(e) };
+    }
+    // SAFETY: a new handle nobody else owns.
+    let h = unsafe { OwnedHandle::from_raw_handle(h) };
+    let mut times = [FILETIME::default(); 4];
+    let [start, exit, kernel, user] = &mut times;
+    // SAFETY: h is open and the four times are valid places.
+    check(unsafe { GetProcessTimes(h.as_raw_handle(), start, exit, kernel, user) })?;
+    // SAFETY: h is open. An ended process stays as long as someone has a handle.
+    if unsafe { WaitForSingleObject(h.as_raw_handle(), 0) } == WAIT_OBJECT_0 {
+        return Ok(None);
+    }
+    Ok(Some(u64::from(start.dwHighDateTime) << 32 | u64::from(start.dwLowDateTime)))
 }
 
 /// The string `p` points at, up to its NUL.

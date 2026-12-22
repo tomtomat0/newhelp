@@ -64,7 +64,11 @@ pub fn connect_err(e: &Error, device: Option<&str>) -> String {
             return format!("Unknown PC {target:?}. Known: {known}.");
         }
         Error::Pairing(SecureError::WrongCode) => "Wrong code. Ask the helpee to read the new code shown on their screen.",
+        Error::NotThePc { ip, .. } => {
+            return format!("Wrong code, or not the helpee's PC: the device {ip} answered for this code in the local network but did not prove that it knows it. Ask the helpee to read the new code shown on their screen. If it still shows the same code, that device may only pose as their PC: tell the human supporter, and let the helpee close and start NewHelp again for a new code.")
+        }
         Error::Relay(RelayError::NoSuchChannel) => "Code not found or expired. Ask the helpee for the current code.",
+        Error::CodeUsed => "This code has been used already. Ask the helpee for the current code.",
         Error::Lan(LanError::NotOffered) if device.is_none() => "The code was just used or has expired. Ask the helpee for the current code.",
         Error::CodeNotInLan => {
             return format!("No PC in this local network waits with this code. Either the code is wrong or expired (ask the helpee for the current one), or the PC is in another network. {NO_RELAY}")
@@ -279,6 +283,9 @@ mod tests {
         ] {
             assert_eq!(connect_err(&e, device), want);
         }
+        let cause = Box::new(Error::Pairing(SecureError::WrongCode));
+        let fake = connect_err(&Error::NotThePc { ip: [192, 168, 1, 5].into(), cause }, None);
+        assert!(fake.starts_with("Wrong code, or ") && fake.contains("the device 192.168.1.5 answered"), "{fake}");
         let lan = connect_err(&Error::CodeNotInLan, None);
         assert!(
             lan.contains("wrong or expired") && lan.contains("another network") && lan.contains("No relay is set up"),

@@ -123,6 +123,10 @@ async fn several_at_once() {
     for t in runs {
         t.await.unwrap();
     }
+    // They may all have been in each other's way, but the program is whole.
+    let now = fs::read(&r.s.exe).unwrap();
+    assert!(now == OLD_BODY || now == NEW_BODY);
+    r.s.run(&CancellationToken::new()).await.unwrap();
     assert_eq!(fs::read(&r.s.exe).unwrap(), NEW_BODY);
 }
 

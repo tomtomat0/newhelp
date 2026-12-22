@@ -120,7 +120,7 @@ function Answer($seconds = 90) {
 }
 function Tool($tool, $arguments = @{}) { Call $tool $arguments; Answer }
 
-$oneTimeRule = 'NewHelp (one-time help)'
+$oneTimeRule = 'NewHelp (one-time help)*'
 $lanRule = 'NewHelp (local network)'
 function Get-Rule($name) { @(Get-NetFirewallRule -DisplayName $name -ErrorAction SilentlyContinue) }
 

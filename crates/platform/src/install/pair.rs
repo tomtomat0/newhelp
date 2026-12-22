@@ -12,7 +12,7 @@ use tokio::sync::Mutex;
 use tokio::time::Instant;
 
 use super::*;
-use crate::device::{self, new_identity, Pairing};
+use crate::device::{self, new_identity, Pairing, Registration};
 
 /// How long the helpee has to answer the setup question; no answer is a No.
 pub const ASK_TIMEOUT: Duration = Duration::from_secs(120);
@@ -75,8 +75,12 @@ pub struct PairDeps {
     pub this_exe: PathBuf,
     pub version: String,
     /// The relay the device connects to, also for the Start menu entry; "" for
-    /// none: the PC is then reachable in the local network only.
+    /// none: the PC is then reachable in the local network only, unless it has
+    /// a relay with the same supporter already.
     pub relay_url: String,
+    /// The PC is reachable in the local network; false if this helper was
+    /// started with `--no-lan`.
+    pub lan: bool,
     /// The helpee's language, kept in the state for the service and the Start
     /// menu entry.
     pub lang: String,
@@ -104,7 +108,8 @@ pub fn setup_lock() -> Arc<Mutex<()>> {
 /// `verified`: the relay vouches for the name `supporter`.
 ///
 /// A PC already paired with the same supporter key keeps its device ID and
-/// key; one paired with another supporter gets new ones, and the relay is
+/// key, and its relay if this helper has none; one paired with another
+/// supporter gets new ones, and the relay is
 /// asked to forget the old ID (best effort). If turning permanent access on
 /// fails, the old state (or none) is put back and a service made here is
 /// deleted.
@@ -158,14 +163,18 @@ pub async fn pair(
         return Ok(PairResult::default());
     }
 
-    let (device_id, key) = match &old {
-        Some(o) if same_key => (o.device_id.clone(), o.key.clone()),
-        _ => new_identity(),
+    let (device_id, key, old_relay) = match &old {
+        Some(o) if same_key => (o.device_id.clone(), o.key.clone(), &*o.relay_url),
+        _ => {
+            let (device_id, key) = new_identity();
+            (device_id, key, "")
+        }
     };
+    let relay_url = if d.relay_url.is_empty() { old_relay } else { &d.relay_url };
     let st = State {
         device_id,
         key,
-        relay_url: d.relay_url.clone(),
+        relay_url: relay_url.into(),
         lang: d.lang.clone(),
         pairing: Some(Pairing {
             supporter_name,
@@ -174,6 +183,8 @@ pub async fn pair(
             paired: Some((d.now)()),
         }),
         last_client_end: None,
+        registration: Registration::New,
+        no_lan: !d.lan,
     };
     let result = PairResult {
         allowed: true,
@@ -204,7 +215,7 @@ pub async fn pair(
 /// Installs the program and turns permanent access on with `st`.
 fn set_up(d: &PairDeps, st: &State, old: Option<&State>) -> Result<()> {
     let (sys, store) = (&*d.sys, &*d.store);
-    let installed = install(sys, &d.this_exe, &d.version, &d.relay_url, &mut |_| {})?;
+    let installed = install(sys, &d.this_exe, &d.version, &st.relay_url, d.lan, &mut |_| {})?;
     if let (Some(e), Some(log)) = (installed.firewall_error, &d.log) {
         log(&format!("install: firewall rule: {e:#}"));
     }

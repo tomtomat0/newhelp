@@ -11,7 +11,7 @@ use nh_core::{
 };
 use nh_platform::device::parse_id;
 use std::future::Future;
-use tokio::{sync::OwnedSemaphorePermit, time::Instant};
+use tokio::sync::OwnedSemaphorePermit;
 
 /// How long closing a device connection may take.
 const CLOSE_WAIT: Duration = Duration::from_secs(2);
@@ -39,6 +39,10 @@ impl Service {
     /// loaded is not the one before (a new identity or pairing), it starts
     /// again at [`UNKNOWN_MIN`]: a new PC is reachable within seconds of its
     /// registration, not after minutes.
+    ///
+    /// A relay that knew the device and does not any more is how the supporter
+    /// revokes the access: until the relay knows it again, or a new pairing,
+    /// nobody can connect in the local network either.
     pub(super) async fn device_loop(
         self: &Arc<Self>,
         stop: &CancellationToken,
@@ -48,7 +52,7 @@ impl Service {
         let (mut backoff, mut unknown) = (CONNECT_MIN, UNKNOWN_MIN);
         let mut last: Option<State> = None;
         while !stop.is_cancelled() {
-            let st = match self.blocking(|s| s.d.store.load()).await {
+            let mut st = match self.blocking(|s| s.d.store.load()).await {
                 Ok(st) if st.pairing.is_some() => st,
                 Ok(_) | Err(device::Error::NoState) => {
                     if self.is_off() {
@@ -63,11 +67,16 @@ impl Service {
                     continue;
                 }
             };
-            if !last.as_ref().is_some_and(|last| same_pairing(last, &st)) || self.recently_paired(&st) {
+            let same = last.filter(|last| same_pairing(last, &st));
+            if same.is_none() || self.recently_paired(&st) {
                 unknown = UNKNOWN_MIN;
             }
+            let known = same.map(|last| last.registration);
             last = Some(st.clone());
             self.set_state(st.clone());
+            if let Some(known) = known {
+                self.register(&mut st, known).await; // if it could not be written
+            }
             self.blocking(|s| s.retry_unwritten()).await;
             lan.offer(&st);
             if st.relay_url.is_empty() {
@@ -90,8 +99,10 @@ impl Service {
                 Err(e) => Some(e),
                 Ok(incoming) => {
                     unknown = UNKNOWN_MIN; // the relay knows the device now
+                    self.register(&mut st, Registration::Known).await;
+                    lan.offer(&st);
                     let up = Instant::now();
-                    let ended = self.accept(stop, running, &relay, &Arc::new(st), &*incoming).await;
+                    let ended = self.accept(stop, running, &relay, &Arc::new(st.clone()), &*incoming).await;
                     let _ = timeout(CLOSE_WAIT, incoming.close()).await;
                     if up.elapsed() >= STABLE_AFTER {
                         backoff = CONNECT_MIN;
@@ -99,6 +110,14 @@ impl Service {
                     ended
                 }
             };
+            if matches!(ended, Some(RelayError::UnknownDevice)) && st.registration == Registration::Known {
+                self.register(&mut st, Registration::Removed).await;
+                lan.offer(&st);
+                if let Some(session) = self.current() {
+                    session.cancel.cancel(); // the relay can't end one in the local network
+                }
+            }
+            last = Some(st);
             let d = match ended {
                 Some(RelayError::UnknownDevice) => double(&mut unknown, UNKNOWN_MAX),
                 _ => double(&mut backoff, CONNECT_MAX),
@@ -106,6 +125,28 @@ impl Service {
             wait(stop, d).await;
         }
         Ok(())
+    }
+
+    /// Notes what the relay said about the device, also in device.json.
+    async fn register(self: &Arc<Self>, st: &mut State, registration: Registration) {
+        if st.registration == registration {
+            return;
+        }
+        st.registration = registration;
+        self.state().st = Some(st.clone());
+        let st = st.clone();
+        self.blocking(move |s| {
+            // Not in the state of a pairing that was made just now.
+            let saved = s.change_state(|now| {
+                if same_pairing(now, &st) {
+                    now.registration = registration;
+                }
+            });
+            if let Err(e) = saved {
+                s.diag(format!("service: keeping whether the relay knows this PC: {e:#}"));
+            }
+        })
+        .await;
     }
 
     /// Whether the state was paired less than [`RECENT_PAIR`] ago (a pairing
@@ -172,7 +213,7 @@ impl Service {
             drop(slot);
             let Some(Ok(Some(ch))) = ch else { return };
             let ch = Arc::new(ch);
-            if !s.is_off() {
+            if !s.state().revoked() {
                 s.serve_session(&running, ch.clone(), &st, pairing).await;
             }
             ch.close().await;

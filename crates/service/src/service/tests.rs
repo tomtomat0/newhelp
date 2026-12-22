@@ -158,6 +158,8 @@ impl Rig {
                 paired: Some(t0()),
             }),
             last_client_end: None,
+            registration: Registration::Known,
+            no_lan: false,
         };
         let (events, diag) = (Lines::default(), Lines::default());
         let store = Arc::new(FakeStore::new(Some(st.clone())));

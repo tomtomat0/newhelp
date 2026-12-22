@@ -6,7 +6,7 @@ use nh_core::proto::{PairRequest, PairResult};
 use nh_core::CancellationToken;
 
 use super::*;
-use crate::device::{new_identity, Pairing};
+use crate::device::{new_identity, Pairing, Registration};
 use crate::testing::{FakeSystem, MemStore, Shortcut};
 
 const THIS_EXE: &str = r"C:\Users\u\Downloads\helper.exe";
@@ -24,7 +24,7 @@ fn lnk(name: &str) -> String {
 }
 
 fn install_as(sys: &FakeSystem, version: &str, relay: &str) -> Result<Installed> {
-    install(sys, Path::new(THIS_EXE), version, relay, &mut |_| {})
+    install(sys, Path::new(THIS_EXE), version, relay, true, &mut |_| {})
 }
 
 /// The calls of an install after the copy.
@@ -33,6 +33,7 @@ fn install_tail() -> Vec<String> {
         format!("FileSize {EXE}"),
         format!("CreateShortcut {} {EXE}  NewHelp", main_lnk()),
         "SetUninstallEntry".into(),
+        "FirewallClean".into(),
         format!("FirewallAllow NewHelp (local network) {EXE}"),
     ]
 }
@@ -66,6 +67,10 @@ fn names() {
     assert_eq!(turn_off_shortcut(&sys, "de"), Path::new(&lnk(DE)));
     assert_eq!(turn_off_shortcut(&sys, "en"), Path::new(&lnk(EN)));
     assert_eq!(turn_off_shortcut(&sys, "fr"), Path::new(&lnk(EN)));
+    // Only the program in its place is the installed one, whatever is in it.
+    sys.set_same(true);
+    assert!(is_installed_program(&sys, Path::new(r"c:\PROGRAM FILES\NewHelp\.\Helper.exe")));
+    assert!(!is_installed_program(&sys, Path::new(THIS_EXE)));
 }
 
 #[test]
@@ -73,7 +78,7 @@ fn install_fresh() {
     let sys = FakeSystem::new();
     sys.set_size(9 << 20);
     let mut steps = Vec::new();
-    let done = install(&sys, Path::new(THIS_EXE), "1.2.3", "", &mut |s| steps.push(s)).unwrap();
+    let done = install(&sys, Path::new(THIS_EXE), "1.2.3", "", true, &mut |s| steps.push(s)).unwrap();
     assert!(done.firewall_error.is_none());
     check_calls(&sys, &[&same_call(), "InstalledVersion", "Service", &copy_call()], install_tail());
     assert_eq!(steps, [InstallStep::Copy, InstallStep::Shortcut, InstallStep::Entry]);
@@ -101,7 +106,7 @@ fn install_same_file_copies_nothing() {
     sys.set_same(true);
     sys.set_state(ServiceState::Running);
     let mut steps = 0;
-    let _ = install(&sys, Path::new(EXE), "1.2.3", "", &mut |_| steps += 1).unwrap();
+    let _ = install(&sys, Path::new(EXE), "1.2.3", "", true, &mut |_| steps += 1).unwrap();
     check_calls(&sys, &[&format!("SameFile {EXE} {EXE}")], install_tail());
     assert_eq!((sys.state(), steps), (ServiceState::Running, 3));
 }
@@ -140,7 +145,10 @@ fn install_failed_step_ends_it() {
     let sys = FakeSystem::new();
     sys.fail("CreateShortcut", "no lnk");
     let mut steps = Vec::new();
-    check_err(install(&sys, Path::new(THIS_EXE), "1.2.3", "", &mut |s| steps.push(s)), "Start menu entry: no lnk");
+    check_err(
+        install(&sys, Path::new(THIS_EXE), "1.2.3", "", true, &mut |s| steps.push(s)),
+        "Start menu entry: no lnk",
+    );
     assert_eq!(steps, [InstallStep::Copy]);
     assert_eq!(sys.entry(), None);
 }
@@ -150,7 +158,7 @@ fn install_goes_on_without_firewall() {
     let sys = FakeSystem::new();
     sys.fail("FirewallAllow", "firewall off");
     let mut steps = 0;
-    let done = install(&sys, Path::new(THIS_EXE), "1.2.3", "", &mut |_| steps += 1).unwrap();
+    let done = install(&sys, Path::new(THIS_EXE), "1.2.3", "", true, &mut |_| steps += 1).unwrap();
     assert_eq!(done.firewall_error.unwrap().to_string(), "firewall off");
     assert_eq!(steps, 3);
 }
@@ -196,6 +204,13 @@ fn install_shortcut_relay() {
     assert_eq!(args(), r#"--relay "ws://10.0.0.5:8080""#);
     let _ = install_as(&sys, "1.2.3", "").unwrap();
     assert_eq!(args(), "");
+    // --no-lan is passed on, and the firewall is left alone.
+    sys.reset();
+    for (relay, want) in [("ws://r", r#"--relay "ws://r" --no-lan"#), ("", "--no-lan")] {
+        let _ = install(&sys, Path::new(THIS_EXE), "1.2.3", relay, false, &mut |_| {}).unwrap();
+        assert_eq!(args(), want);
+    }
+    assert!(!sys.calls().iter().any(|c| c.starts_with("Firewall")));
     // An address that can't be quoted is refused before anything is done.
     for bad in ["ws://x\" --evil \"", "ws://x\n", "ws://x\x7f"] {
         let sys = FakeSystem::new();
@@ -218,6 +233,8 @@ fn test_state(lang: &str) -> State {
             paired: None,
         }),
         last_client_end: None,
+        registration: Registration::Known,
+        no_lan: false,
     }
 }
 
@@ -267,6 +284,7 @@ fn uninstall_tail() -> Vec<String> {
         format!("RemoveFile {}", lnk(DE)),
         format!("RemoveFile {}", lnk(EN)),
         "FirewallRemove NewHelp (local network)".into(),
+        "FirewallClean".into(),
         "RemoveUninstallEntry".into(),
     ]
 }
@@ -421,6 +439,7 @@ fn fixture_with(answer: impl Fn() -> BoxFuture<'static, Answer> + Send + Sync + 
         this_exe: THIS_EXE.into(),
         version: "0.0.0".into(),
         relay_url: "wss://relay.test".into(),
+        lan: true,
         lang: "de".into(),
         ask: Arc::new(move |q| {
             asked2.lock().unwrap().push(q);
@@ -480,7 +499,8 @@ impl Fixture {
         assert_eq!(*res, want);
         let pairing = Pairing { supporter_name: name.into(), supporter_key: key, screen_away, paired: Some(now()) };
         assert_eq!(st.pairing, Some(pairing));
-        assert_eq!((&*st.relay_url, &*st.lang, st.last_client_end), (&*self.deps.relay_url, "de", None));
+        assert_eq!((&*st.lang, st.last_client_end, st.registration), ("de", None, Registration::New));
+        assert_eq!(st.no_lan, !self.deps.lan);
         assert!(self.sys.entry().is_some() && self.sys.shortcuts().contains_key(Path::new(&lnk(DE))));
         assert_eq!(self.sys.state(), ServiceState::Running);
         st
@@ -504,7 +524,8 @@ async fn pair_first_time() {
     let f = fixture(YES);
     let key = supporter_key();
     let res = f.pair("Anna", &key).await.unwrap();
-    f.check_set_up(&res, key, "Anna", false);
+    let st = f.check_set_up(&res, key, "Anna", false);
+    assert_eq!(st.relay_url, "wss://relay.test");
     let q = Question {
         supporter: "Anna".into(),
         verified: true,
@@ -524,9 +545,27 @@ async fn pair_same_supporter_keeps_identity() {
     let old = f.paired("Anna", key);
     let res = f.pair("Anna B.", &key).await.unwrap();
     let st = f.check_set_up(&res, key, "Anna B.", true);
-    assert_eq!((st.device_id, st.key), (old.device_id, old.key));
+    assert_eq!((&st.device_id, &st.key, &*st.relay_url), (&old.device_id, &old.key, "wss://relay.test"));
     assert_eq!(f.asked()[0].replaces, "");
     assert!(f.forgot().is_empty());
+}
+
+/// A helper without a relay does not take away the one the supporter reaches
+/// the PC through; another supporter starts without it.
+#[tokio::test]
+async fn pair_without_a_relay_keeps_the_old_one() {
+    let mut f = fixture(YES);
+    (f.deps.relay_url, f.deps.lan) = (String::new(), false);
+    let key = supporter_key();
+    f.paired("Anna", key);
+    let res = f.pair("Anna", &key).await.unwrap();
+    assert_eq!(f.check_set_up(&res, key, "Anna", false).relay_url, "wss://old.relay");
+    assert_eq!(f.main_args(), r#"--relay "wss://old.relay" --no-lan"#);
+    f.deps.lan = true;
+    let key = supporter_key();
+    let res = f.pair("Eve", &key).await.unwrap();
+    assert_eq!(f.check_set_up(&res, key, "Eve", false).relay_url, "");
+    assert_eq!(f.main_args(), "");
 }
 
 #[tokio::test]

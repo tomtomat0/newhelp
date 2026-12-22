@@ -23,10 +23,10 @@ use nh_core::{
 };
 use serde::Serialize;
 use std::{
-    collections::HashMap,
+    collections::{HashMap, HashSet},
     future::Future,
     io::Write,
-    net::SocketAddr,
+    net::{IpAddr, SocketAddr},
     sync::{Arc, Mutex, OnceLock},
     time::Duration,
 };
@@ -42,7 +42,7 @@ const LAN_HANDSHAKE_TIMEOUT: Duration = Duration::from_secs(5);
 /// there is none.
 const LAN_FIND: Duration = Duration::from_millis(1200);
 const LAN_FIND_ONLY: Duration = Duration::from_secs(3);
-/// Anyone in the network can answer a search: try this many answers, and the
+/// Anyone in the network can answer a search: dial this many answers, and the
 /// next one already when one takes this long.
 const LAN_TRIES: usize = 8;
 const LAN_NEXT: Duration = Duration::from_millis(1500);
@@ -94,6 +94,10 @@ pub struct Client {
     pub(crate) approver: Option<Arc<dyn Approver>>,
     audit: Option<Mutex<Box<dyn Write + Send>>>,
     files: Files,
+    /// The codes tried in the local network. The PC forgets its code with the
+    /// first try, so whoever answers for one of them again is not the PC but
+    /// may be after another guess at the code.
+    tried: Mutex<HashSet<String>>,
     pub(crate) feed: Arc<Feed>,
 }
 
@@ -127,6 +131,7 @@ impl Client {
             approver: o.approver,
             audit: o.audit.map(Mutex::new),
             files: o.files,
+            tried: Mutex::default(),
             feed: Arc::default(),
         })
     }
@@ -161,25 +166,43 @@ impl Client {
     /// Pairs with the helper showing `code`, in the local network or else
     /// through the relay, asks the supporter for the session mode and requests
     /// the session. [`Error::Denied`] if the helpee refuses.
+    ///
+    /// Every handshake lets the other end check one guess at the code's secret
+    /// half, whether it then admits a wrong guess or just hangs up. So there
+    /// is one in the local network for each code, however many answer for it
+    /// and however often this is called, and one through the relay.
     pub async fn connect(self: &Arc<Self>, cancel: &CancellationToken, code: &str) -> Result<Arc<Session>> {
         let (channel, secret) = code::parse_code(code)?;
-        let ch = or_canceled(cancel, self.reach_code(&channel, &secret)).await?;
+        let (ch, impostor) = or_canceled(cancel, self.reach_code(&channel, &secret)).await?;
         // The session's reader starts now: it answers the relay's keepalive
         // pings while the supporter chooses the mode.
-        Session::new(self.clone(), ch).start(cancel, HELLO_TIMEOUT, false).await
+        let s = Session::new(self.clone(), ch).start(cancel, HELLO_TIMEOUT, false).await?;
+        if let Some(ip) = impostor {
+            let _ = s.impostor.set(ip);
+        }
+        Ok(s)
     }
 
-    async fn reach_code(&self, channel: &str, secret: &str) -> Result<Channel> {
+    /// The channel to the PC and who answered for the code in the local
+    /// network without proving to know it.
+    async fn reach_code(&self, channel: &str, secret: &str) -> Result<(Channel, Option<IpAddr>)> {
+        let code = format!("{channel}{secret}");
         let missed = match self.finder() {
             None => None,
+            Some(_) if self.tried.lock().unwrap().contains(&code) => Some(Missed::Failed(Error::CodeUsed)),
             Some(f) => {
                 let found = f.code(channel).await;
-                let dial = |addr| async move {
-                    let conn = lan::dial_code(addr, channel, &self.name).await.map_err(Error::Lan)?;
-                    pair(conn, secret, LAN_HANDSHAKE_TIMEOUT).await
+                let dial = |addr: SocketAddr| async move {
+                    Ok((addr.ip(), lan::dial_code(addr, channel, &self.name).await.map_err(Error::Lan)?))
                 };
-                match first(found, dial, Error::is_wrong_code).await {
-                    Ok(ch) => return Ok(ch),
+                match first(found, dial, |_| false).await {
+                    // Another call was faster.
+                    Ok(_) if !self.tried.lock().unwrap().insert(code) => Some(Missed::Failed(Error::CodeUsed)),
+                    // The handshake counts even if it is given up.
+                    Ok((ip, conn)) => match pair(conn, secret, LAN_HANDSHAKE_TIMEOUT).await {
+                        Ok(ch) => return Ok((ch, None)),
+                        Err(e) => Some(Missed::Failed(Error::NotThePc { ip, cause: Box::new(e) })),
+                    },
                     Err(m) => Some(m),
                 }
             }
@@ -193,12 +216,16 @@ impl Client {
         };
         match through_relay.await {
             Err(e) if !matches!(e, Error::Relay(RelayError::BadToken | RelayError::RateLimited)) => match missed {
-                // The PC in the local network was the right one: its code is
-                // used up now, so the relay does not know it any more.
-                Some(Missed::Failed(m)) if m.is_wrong_code() => Err(m),
+                // Maybe the PC in the local network was the right one: then its
+                // code is used up, so the relay does not know it any more.
+                Some(Missed::Failed(m @ Error::NotThePc { .. })) => Err(m),
                 _ => Err(e),
             },
-            r => r,
+            Err(e) => Err(e),
+            Ok(ch) => match missed {
+                Some(Missed::Failed(Error::NotThePc { ip, .. })) => Ok((ch, Some(ip))),
+                _ => Ok((ch, None)),
+            },
         }
     }
 
@@ -290,13 +317,24 @@ fn finish(
 
 /// Tries the addresses until one works. One that takes long does not hold up
 /// the next. If none works, the error is one that `telling` picks, or else the
-/// last.
+/// last. One address of each PC comes first, so that a PC that answers with many
+/// ports does not crowd out the others.
 async fn first<T, F: Future<Output = Result<T>>>(
     found: Vec<SocketAddr>,
     dial: impl Fn(SocketAddr) -> F,
     telling: impl Fn(&Error) -> bool,
 ) -> Result<T, Missed> {
-    let mut left = found.into_iter().take(LAN_TRIES);
+    let mut seen = HashMap::<IpAddr, usize>::new();
+    let mut found: Vec<_> = found
+        .into_iter()
+        .map(|addr| {
+            let n = seen.entry(addr.ip()).or_default();
+            *n += 1;
+            (*n, addr)
+        })
+        .collect();
+    found.sort_by_key(|(n, _)| *n);
+    let mut left = found.into_iter().map(|(_, addr)| addr).take(LAN_TRIES);
     let mut tries = FuturesUnordered::new();
     let mut error: Option<Error> = None;
     loop {
@@ -323,6 +361,9 @@ pub struct Session {
     /// Set by the manager before the session is shared; for approvals, the
     /// feed and the audit log.
     pub(crate) id: OnceLock<String>,
+    /// Who answered for the code in the local network without proving to know it,
+    /// before the PC was reached through the relay.
+    impostor: OnceLock<IpAddr>,
     hello: Mutex<proto::Hello>,
     /// Holds one request at a time.
     pub(crate) busy: Arc<Semaphore>,
@@ -357,6 +398,7 @@ impl Session {
             client,
             ch: Arc::new(ch),
             id: OnceLock::new(),
+            impostor: OnceLock::new(),
             hello: Mutex::default(),
             busy: Arc::new(Semaphore::new(1)),
             state: Mutex::default(),
@@ -531,6 +573,12 @@ impl Session {
     /// The session's ID, "" outside a [`crate::manager::Manager`].
     pub fn id(&self) -> &str {
         self.id.get().map_or("", String::as_str)
+    }
+
+    /// What the human supporter should know about how the PC was reached.
+    pub fn warning(&self) -> Option<String> {
+        let ip = self.impostor.get()?;
+        Some(format!("warning: {ip} in the local network answered for this code but failed to prove it"))
     }
 
     /// Describes the PC and the session's mode, which [`Session::set_supervised`]
@@ -712,4 +760,25 @@ impl Session {
         self.shutdown(ENDED_BY_SUPPORTER);
         self.reader_done.cancelled().await;
     }
+}
+
+/// Whoever answers with many ports does not keep the PC from being tried.
+#[tokio::test]
+async fn one_address_of_each_pc_first() {
+    let mut found: Vec<SocketAddr> = (1..=20).map(|port| ([10, 0, 0, 1], port).into()).collect();
+    let pc = ([10, 0, 0, 2], 1).into();
+    found.push(pc);
+    let dialed = Mutex::new(vec![]);
+    let dial = |addr| {
+        dialed.lock().unwrap().push(addr);
+        async move {
+            if addr == pc {
+                Ok(())
+            } else {
+                Err(Error::NoAnswer)
+            }
+        }
+    };
+    assert!(first(found.clone(), dial, |_| false).await.is_ok());
+    assert_eq!(*dialed.lock().unwrap(), [found[0], pc]);
 }

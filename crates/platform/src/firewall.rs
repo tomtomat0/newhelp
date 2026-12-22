@@ -4,18 +4,75 @@
 
 use std::path::Path;
 
+#[cfg(windows)]
+use crate::winutil;
+
 /// The rule for the installed program; `install` makes it, `uninstall` removes
 /// it.
 pub const RULE_INSTALLED: &str = "NewHelp (local network)";
-/// The rule for a one-time helper, for as long as it runs.
+/// What the rules of one-time helpers begin with, see [`one_time_rule`].
 pub const RULE_ONE_TIME: &str = "NewHelp (one-time help)";
+
+/// The rule for a one-time helper that is this process, for as long as it runs:
+/// several can run at once. The name has the process ID and when the process
+/// started, so [`remove_leftovers`] can tell whether it still runs.
+#[cfg(windows)]
+pub fn one_time_rule() -> String {
+    let pid = std::process::id();
+    rule_of(pid, winutil::process_started(pid).ok().flatten().unwrap_or(0))
+}
+
+/// Removes the rules of one-time helpers that have ended without doing it
+/// themselves (the PC lost power, or someone ended the process).
+#[cfg(windows)]
+pub fn remove_leftovers() -> anyhow::Result<()> {
+    let rules = match winutil::registry_strings(RULES_KEY) {
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(()),
+        rules => rules?,
+    };
+    // A process that can't be asked may be a helper that runs.
+    let runs = |pid, started| !matches!(winutil::process_started(pid), Ok(now) if now != Some(started));
+    let mut result = Ok(());
+    for rule in leftovers(&rules, runs) {
+        result = result.and(remove(&rule));
+    }
+    result
+}
+
+#[cfg(any(windows, test))]
+fn rule_of(pid: u32, started: u64) -> String {
+    format!("{RULE_ONE_TIME} {pid} {started:x}")
+}
+
+/// The names of the one-time rules among `rules`, as Windows keeps them, of
+/// processes that don't run any more.
+#[cfg(any(windows, test))]
+fn leftovers(rules: &[String], runs: impl Fn(u32, u64) -> bool) -> Vec<String> {
+    let runs = |owner: &str| {
+        let (pid, started) = owner.trim().split_once(' ')?;
+        Some(runs(pid.parse().ok()?, u64::from_str_radix(started, 16).ok()?))
+    };
+    let mut names: Vec<_> = rules
+        .iter()
+        .filter_map(|rule| rule.split('|').find_map(|field| field.strip_prefix("Name=")))
+        .filter(|name| name.strip_prefix(RULE_ONE_TIME).is_some_and(|owner| !runs(owner).unwrap_or(false)))
+        .map(String::from)
+        .collect();
+    names.sort();
+    names.dedup(); // one for TCP, one for UDP
+    names
+}
+
+/// Where Windows keeps the rules, as "v2.31|Action=Allow|…|Name=…|".
+#[cfg(windows)]
+const RULES_KEY: &str = r"SYSTEM\CurrentControlSet\Services\SharedAccess\Parameters\FirewallPolicy\FirewallRules";
 
 /// Lets the program `exe` be reached from the local network, over TCP and UDP
 /// and whatever kind of network Windows takes it for. Replaces the rules named
 /// `rule`.
 #[cfg(windows)]
 pub fn allow(rule: &str, exe: &Path) -> anyhow::Result<()> {
-    let _ = netsh::run(&delete_args(rule)); // fails if there is none
+    let _ = remove(rule);
     for protocol in ["TCP", "UDP"] {
         netsh::run(&add_args(rule, exe, protocol)?)?;
     }
@@ -25,11 +82,47 @@ pub fn allow(rule: &str, exe: &Path) -> anyhow::Result<()> {
 /// Removes the rules named `rule`; none there is not an error.
 #[cfg(windows)]
 pub fn remove(rule: &str) -> anyhow::Result<()> {
+    // Without starting another program at first: while Windows shuts down or
+    // the user logs off, none starts any more.
+    let _ = winutil::with_com(|| remove_all(rule));
+    if !exists(rule) {
+        return Ok(());
+    }
     // netsh fails the same way for "no such rule" as for anything else, and
     // says why in the language of the PC only: see what is left.
     match netsh::run(&delete_args(rule)) {
-        Err(e) if netsh::exists(rule) => Err(e),
+        Err(e) if exists(rule) => Err(e),
         _ => Ok(()),
+    }
+}
+
+/// Removes the rules named `rule` through the firewall's COM interface, which
+/// takes one at a time. The thread must have COM set up.
+#[cfg(windows)]
+fn remove_all(rule: &str) -> anyhow::Result<()> {
+    use windows::core::BSTR;
+    use windows::Win32::NetworkManagement::WindowsFirewall::{INetFwPolicy2, NetFwPolicy2};
+    use windows::Win32::System::Com::{CoCreateInstance, CLSCTX_INPROC_SERVER};
+
+    let mut left = 10; // two are ours
+    while left > 0 && exists(rule) {
+        left -= 1;
+        // SAFETY: plain COM calls with a string that outlives them.
+        unsafe {
+            let policy: INetFwPolicy2 = CoCreateInstance(&NetFwPolicy2, None, CLSCTX_INPROC_SERVER)?;
+            policy.Rules()?.Remove(&BSTR::from(rule))?;
+        }
+    }
+    Ok(())
+}
+
+/// Whether Windows keeps a rule of that name; also true if that can't be told.
+#[cfg(windows)]
+fn exists(rule: &str) -> bool {
+    let field = format!("|Name={rule}|");
+    match winutil::registry_strings(RULES_KEY) {
+        Ok(rules) => rules.iter().any(|r| r.contains(&field)),
+        Err(e) => e.kind() != std::io::ErrorKind::NotFound,
     }
 }
 
@@ -82,9 +175,6 @@ mod netsh {
     /// How long one change may take.
     const TIMEOUT: Duration = Duration::from_secs(30);
 
-    /// Where Windows keeps the rules, as "v2.31|Action=Allow|…|Name=…|".
-    const RULES_KEY: &str = r"SYSTEM\CurrentControlSet\Services\SharedAccess\Parameters\FirewallPolicy\FirewallRules";
-
     /// Runs System32\netsh.exe without a window.
     pub fn run(args: &[String]) -> anyhow::Result<()> {
         let sys = winutil::system_directory()?;
@@ -123,17 +213,36 @@ mod netsh {
         }
         Ok(())
     }
-
-    /// Whether Windows keeps a rule of that name.
-    pub fn exists(rule: &str) -> bool {
-        let field = format!("|Name={rule}|");
-        winutil::registry_strings(RULES_KEY).is_ok_and(|rules| rules.iter().any(|r| r.contains(&field)))
-    }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn leftover_rules() {
+        let (here, reused, ended) = (rule_of(42, 0x1dc_ffff_0000), rule_of(43, 7), rule_of(44, 8));
+        let rule = |name: &str| format!(r"v2.31|Action=Allow|Active=TRUE|Dir=In|Protocol=6|App=C:\x.exe|Name={name}|");
+        let rules: Vec<_> = [&here, &reused, &reused, &ended, RULE_INSTALLED, RULE_ONE_TIME, "NewHelp", "x"]
+            .iter()
+            .map(|name| rule(name))
+            .chain(["".into()])
+            .collect();
+        let runs = |pid, started| (pid, started) == (42, 0x1dc_ffff_0000) || (pid, started) == (43, 9);
+        assert_eq!(leftovers(&rules, runs), [RULE_ONE_TIME.to_string(), reused, ended]);
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn this_process_has_a_rule_of_its_own() {
+        let rules = [format!("|Name={}|", one_time_rule())];
+        let runs = |pid, started| winutil::process_started(pid).unwrap() == Some(started);
+        assert!(leftovers(&rules, runs).is_empty(), "{rules:?}");
+        assert_eq!(winutil::process_started(u32::MAX - 3).unwrap(), None);
+        // Nothing here has rules, but it must find that out.
+        remove(&one_time_rule()).unwrap();
+        remove_leftovers().unwrap();
+    }
 
     #[test]
     fn netsh_arguments() {

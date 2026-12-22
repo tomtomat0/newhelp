@@ -3,6 +3,7 @@
 //! agent; the audit log records them.
 
 use nh_core::{code::BadCode, lan::LanError, proto, relay_client::RelayError, secure::SecureError};
+use std::net::IpAddr;
 
 pub type Result<T, E = Error> = std::result::Result<T, E>;
 
@@ -26,6 +27,13 @@ pub enum Error {
     /// does not hold the key stored at pairing.
     #[error("handshake with the PC: {0}")]
     DeviceHandshake(SecureError),
+    /// Whoever answered for the code in the local network failed the
+    /// handshake: the code was wrong, or that is not the PC.
+    #[error("wrong code, or not the right PC: {ip} answered for this code in the local network but did not prove that it knows it ({cause}). The code can't be used again: ask the helpee for the new one in their window. If the window still shows the same code, {ip} may only pose as their PC")]
+    NotThePc { ip: IpAddr, cause: Box<Error> },
+    /// This code has been tried in the local network before.
+    #[error("this code has been used already: ask the helpee for a new one")]
+    CodeUsed,
     #[error("the PC did not finish connecting in time")]
     HandshakeTimeout,
     /// No relay is set up and no PC in the local network waits with the code.
@@ -131,9 +139,6 @@ impl Error {
     }
     pub fn is_ended(&self) -> bool {
         matches!(self, Error::SessionEnded { .. })
-    }
-    pub fn is_wrong_code(&self) -> bool {
-        matches!(self, Error::Pairing(SecureError::WrongCode))
     }
 }
 

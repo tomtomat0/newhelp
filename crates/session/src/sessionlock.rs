@@ -51,6 +51,8 @@ mod tests {
                 lang: "de".into(),
                 pairing,
                 last_client_end: None,
+                registration: device::Registration::Known,
+                no_lan: false,
             })
         };
         assert!(session_lock(Arc::new(Fake(|| Ok(Some(Release::new(|| ()))))), paired)().is_ok());

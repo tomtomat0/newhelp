@@ -304,6 +304,7 @@ pub(crate) struct Inner {
     pub default_id: Cell<u16>,
     pub tray: Tray,
     on_close: Callback<dyn Fn()>,
+    on_session_end: Callback<dyn Fn()>,
     on_resize: Callback<dyn Fn(i32, i32)>,
     /// WM_TIMER handlers by timer ID.
     timers: RefCell<HashMap<usize, Rc<dyn Fn()>>>,
@@ -463,6 +464,7 @@ impl Window {
             default_id: Cell::new(0),
             tray: Tray::default(),
             on_close: RefCell::default(),
+            on_session_end: RefCell::default(),
             on_resize: RefCell::default(),
             timers: RefCell::default(),
             next_timer: Cell::new(1),
@@ -564,6 +566,14 @@ impl Window {
     pub fn set_on_close(&self, f: impl Fn() + 'static) {
         let old = self.0.on_close.replace(Some(Rc::new(f)));
         drop(old); // not while borrowed
+    }
+
+    /// Sets what happens when Windows shuts down or the user logs off. Windows
+    /// ends the process as soon as `f` returns, or after about 5 seconds, so
+    /// [`Window::run`] does not return then.
+    pub fn set_on_session_end(&self, f: impl Fn() + 'static) {
+        let old = self.0.on_session_end.replace(Some(Rc::new(f)));
+        drop(old);
     }
 
     /// Sets what is called with the new client size in DIPs when it changes
@@ -995,7 +1005,10 @@ impl Window {
         for c in &controls {
             c.release();
         }
-        let callbacks = (self.0.on_close.take(), self.0.on_resize.take(), self.0.timers.take(), self.0.cards.take());
+        let callbacks = (
+            (self.0.on_close.take(), self.0.on_session_end.take(), self.0.on_resize.take()),
+            (self.0.timers.take(), self.0.cards.take()),
+        );
         self.0.tray.release();
         let states = self.0.states.take();
         drop((jobs, controls, callbacks, states));
@@ -1067,6 +1080,14 @@ impl Window {
             WM_SYSCOLORCHANGE | WM_THEMECHANGED => self.theme_changed(),
             WM_CLOSE => {
                 self.close();
+                return Some(0);
+            }
+            // 0: it was only asked for, and a program objected.
+            WM_ENDSESSION if wp != 0 => {
+                let f = self.0.on_session_end.borrow().clone();
+                if let Some(f) = f {
+                    f();
+                }
                 return Some(0);
             }
             WM_DPICHANGED => {
