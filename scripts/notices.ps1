@@ -1,39 +1,78 @@
-# Writes THIRD_PARTY_NOTICES.txt: the licences of Go and of every module built
-# into the programs in bin\. Run it from the repo root after scripts\build.ps1
-# whenever go.mod or the Go version changes; the file goes with every release.
+# Writes THIRD_PARTY_NOTICES.txt: the licences of the Rust standard library and
+# of every crate built into the programs. Run it from the repo root whenever
+# Cargo.lock changes; the file goes with every release.
+# Works in Windows PowerShell 5.1 and in PowerShell 7 on any system, with the
+# same result.
 $ErrorActionPreference = 'Stop'
-if (-not (Get-Command go -ErrorAction SilentlyContinue)) {
-    $env:Path = "C:\Program Files\Go\bin;$env:Path"
+if (-not (Test-Path 'Cargo.lock')) { throw 'Run this script from the repo root (Cargo.lock not found).' }
+
+function Get-Metadata($target) {
+    # Not through a PowerShell string array: one long line of JSON.
+    $json = & cargo metadata --format-version 1 --locked --filter-platform $target 2>$null
+    if ($LASTEXITCODE -ne 0) { throw "cargo metadata failed for $target (exit $LASTEXITCODE)." }
+    return ($json -join "`n") | ConvertFrom-Json
 }
 
-$mods = @{}
-foreach ($bin in 'bin\helper.exe', 'bin\supporter.exe', 'bin\relay.exe', 'bin\relay-linux-amd64') {
-    $info = & go version -m $bin
-    if ($LASTEXITCODE -ne 0) { throw "go version -m $bin failed: run scripts\build.ps1 first." }
-    foreach ($line in $info) {
-        $f = $line.Trim() -split "`t"
-        if ($f[0] -eq 'dep') { $mods[$f[1]] = $f[2] }
+# The crates reachable through normal dependencies (not build or test ones)
+# from the programs handed out.
+$crates = @{}
+foreach ($t in @(
+        @{ target = 'x86_64-pc-windows-msvc'; roots = 'helper', 'supporter', 'nh-relay' },
+        @{ target = 'x86_64-unknown-linux-musl'; roots = @('nh-relay') })) {
+    $meta = Get-Metadata $t.target
+    $packages = @{}; foreach ($p in $meta.packages) { $packages[$p.id] = $p }
+    $nodes = @{}; foreach ($n in $meta.resolve.nodes) { $nodes[$n.id] = $n }
+    $queue = New-Object Collections.Queue
+    foreach ($p in $meta.packages) { if (-not $p.source -and $t.roots -contains $p.name) { $queue.Enqueue($p.id) } }
+    if ($queue.Count -ne $t.roots.Count) { throw "Not all of $($t.roots -join ', ') found in the workspace." }
+    $seen = @{}
+    while ($queue.Count) {
+        $id = $queue.Dequeue()
+        if ($seen[$id]) { continue }
+        $seen[$id] = $true
+        if ($packages[$id].source) { $crates["$($packages[$id].name) $($packages[$id].version)"] = $packages[$id] }
+        foreach ($d in $nodes[$id].deps) {
+            if ($d.dep_kinds | Where-Object { $null -eq $_.kind }) { $queue.Enqueue($d.pkg) }
+        }
     }
 }
-if ($mods.Count -eq 0) { throw 'No modules found in bin\.' }
 
-$out = New-Object Text.StringBuilder
-function Add-Notice($title, $dir) {
-    $files = @(Get-ChildItem -LiteralPath $dir -File | Where-Object { $_.Name -match '^(LICEN[CS]E|NOTICE|COPYING|PATENTS)' } | Sort-Object Name)
-    if (-not ($files | Where-Object { $_.Name -match '^(LICEN[CS]E|COPYING)' })) { throw "No licence file for $title in $dir." }
-    foreach ($file in $files) {
-        $text = [IO.File]::ReadAllText($file.FullName) -replace "`r`n", "`n"
-        [void]$out.Append(('=' * 78) + "`n$title ($($file.Name))`n" + ('=' * 78) + "`n`n" + $text.Trim() + "`n`n")
+# Many crates share a licence text: each text once, with the crates it is for.
+$texts = @{}
+function Add-Text($crate, $text) {
+    $text = ($text -replace "`r`n?", "`n").Trim()
+    if (-not $texts.ContainsKey($text)) { $texts[$text] = New-Object Collections.Generic.List[string] }
+    if (-not $texts[$text].Contains($crate)) { $texts[$text].Add($crate) }
+}
+$doc = Join-Path (& rustc --print sysroot) 'share/doc/rust'
+$std = [IO.File]::ReadAllText((Join-Path $doc 'COPYRIGHT-library.html'))
+$std = [Net.WebUtility]::HtmlDecode(($std -replace '(?s)<(style|script|title)\b.*?</\1>', '' -replace '<[^>]+>', ''))
+Add-Text 'the Rust standard library and the crates it contains' ($std -replace '[ \t]+(?=\r?\n)', '' -replace '(\r?\n){3,}', "`n`n")
+$mit = [IO.File]::ReadAllText((Join-Path $doc 'licenses/MIT.txt'))
+foreach ($key in $crates.Keys) {
+    $p = $crates[$key]
+    $title = "$key ($($p.license))"
+    $files = @(Get-ChildItem -LiteralPath (Split-Path $p.manifest_path) -File |
+            Where-Object { $_.Name -match '^(LICEN[CS]E|NOTICE|COPYING|COPYRIGHT|UNLICENSE)' })
+    foreach ($f in $files) { Add-Text $title ([IO.File]::ReadAllText($f.FullName)) }
+    if (-not $files) {
+        # Some crates name their licence only in Cargo.toml.
+        if ($p.license -notmatch 'MIT') { throw "No licence file for $key ($($p.license))." }
+        $authors = if ($p.authors) { @($p.authors) -join ', ' } else { "The $($p.name) authors" }
+        Add-Text $title $mit.Replace('<year> <copyright holders>', $authors)
     }
 }
 
-[void]$out.Append("NewHelp contains the following third-party software. Each part is under its`nown licence, reproduced below; these licences are not changed by NewHelp's own.`n`n")
-Add-Notice 'Go standard library and runtime' (& go env GOROOT)
-foreach ($m in $mods.Keys | Sort-Object) {
-    $dir = & go list -m -f '{{.Dir}}' $m
-    if ($LASTEXITCODE -ne 0 -or -not $dir) { throw "go list -m $m failed." }
-    Add-Notice "$m $($mods[$m])" $dir
+$blocks = New-Object Collections.Generic.List[string]
+$line = '=' * 78
+foreach ($text in $texts.Keys) {
+    $names = [string[]]$texts[$text].ToArray()
+    [Array]::Sort($names, [StringComparer]::Ordinal)
+    $blocks.Add("$line`n" + ($names -join "`n") + "`n$line`n`n$text`n`n")
 }
+$sorted = $blocks.ToArray()
+[Array]::Sort($sorted, [StringComparer]::Ordinal)
+$head = "NewHelp contains the following third-party software. Each part is under its`nown licence, reproduced below; these licences are not changed by NewHelp's own.`n`n"
 $path = Join-Path (Get-Location) 'THIRD_PARTY_NOTICES.txt'
-[IO.File]::WriteAllText($path, $out.ToString(), (New-Object Text.UTF8Encoding $false))
-Write-Host "Wrote THIRD_PARTY_NOTICES.txt ($($mods.Count) modules and Go)."
+[IO.File]::WriteAllText($path, $head + ($sorted -join ''), (New-Object Text.UTF8Encoding $false))
+Write-Host "Wrote THIRD_PARTY_NOTICES.txt ($($crates.Count) crates and the Rust standard library)."

@@ -1,7 +1,7 @@
 # NewHelp
 
 [![Release](https://img.shields.io/github/v/release/tomtomat0/newhelp?style=flat-square&color=2563eb)](https://github.com/tomtomat0/newhelp/releases/latest)
-[![Go 1.27](https://img.shields.io/badge/Go-1.27-00ADD8?style=flat-square&logo=go&logoColor=white)](go.mod)
+[![Rust 1.97](https://img.shields.io/badge/Rust-1.97-b7410e?style=flat-square&logo=rust&logoColor=white)](Cargo.toml)
 ![Windows 10 1809+ and 11](https://img.shields.io/badge/Windows-10%20%7C%2011-0078D4?style=flat-square)
 ![Relay: Windows and Linux](https://img.shields.io/badge/relay-Windows%20%7C%20Linux-555555?style=flat-square)
 [![MCP server](https://img.shields.io/badge/MCP-server-6b46c1?style=flat-square)](#supporter)
@@ -12,7 +12,8 @@ AI-first remote support for Windows. A helpee runs `helper.exe` and reads an
 8-digit code to the supporter; the supporter's AI agent (Claude Code, through
 MCP) then runs PowerShell on the helpee's PC. Three programs:
 
-- `relay` pairs helper and supporter. It only forwards encrypted bytes.
+- `relay` pairs helper and supporter over the internet. It only forwards
+  encrypted bytes. In the same local network no relay is needed.
 - `helper.exe` runs on the helpee's PC (needs administrator rights). It is a
   small window with the code, Allow/Deny buttons and a list of what the agent
   does.
@@ -26,18 +27,29 @@ with nobody at the PC (see "Permanent access" below).
 
 Build everything into `bin\` with `scripts\build.ps1` (see "Building" below).
 
-## Quick start (test on your network)
+## Quick start: in the same network, no setup
 
-Double-click `run.cmd` (or run `.\scripts\start-local.ps1`). It builds
-everything with this PC's LAN address baked into `helper.exe`, creates a
-supporter account in `local\`, runs `supporter init`, prints the next steps,
-and then runs the relay in that window (Ctrl+C stops it). Options:
-`-Port 9000`, `-Name Tom` (the name helpees see), `-SkipBuild`.
+PCs in the same local network find each other. There is no relay, account,
+token or configuration to set up, and it works without internet access:
 
-Then copy `bin\helper.exe` to a PC on the same network and run it, and either
-register the supporter with Claude Code (the command is printed) or use
-`bin\supporter.exe shell 12345678`. Allow `relay.exe` when the Windows
-firewall asks.
+1. On the PC that needs help, start `NewHelp.exe` and click **Get help now**.
+2. On the supporter's PC, register the MCP server once and tell Claude the
+   code ("connect to code 1234 5678"):
+
+   ```powershell
+   claude mcp add newhelp -- supporter mcp
+   ```
+
+   Without an agent: `supporter shell 12345678`. `supporter nearby` lists the
+   PCs in the network that are waiting for help.
+3. The person at the PC clicks **Allow**.
+
+Every PC can be on either side. To build both programs yourself, double-click
+`run.cmd` (or run `.\scripts\start-local.ps1`); it prints these steps.
+
+What is different from a connection through the relay, and what to do if the
+PCs don't find each other, is under "Local network" below. To help over the
+internet, run a relay (next section).
 
 ## Owner: run the relay
 
@@ -51,21 +63,25 @@ permanent access are kept in `devices.json` next to `--db` (`--devices FILE`
 puts it elsewhere): each PC's ID, public key, name, owning account and when
 it was last seen, never a private key. For TLS add
 `--tls-cert cert.pem --tls-key key.pem` and use `wss://` / `https://` addresses
-(strongly recommended on the internet). `bin\relay-linux-amd64` is the same
-relay for a Linux server.
+(strongly recommended on the internet). `relay-linux-amd64` is the same
+relay for a Linux server: one static file for any x86-64 Linux.
 
 ### Building
+
+You need [Rust](https://rustup.rs) with the Visual Studio C++ build tools;
+rustup fetches the version in `rust-toolchain.toml` by itself.
 
 ```powershell
 $env:NEWHELP_RELAY = "wss://relay.example.com"   # baked into helper.exe
 .\scripts\build.ps1
 ```
 
-Output: `bin\relay.exe`, `bin\relay-linux-amd64`, `bin\helper.exe`,
-`bin\NewHelp.exe` (a copy of `helper.exe`: the file the client receives),
-`bin\supporter.exe`. Without `NEWHELP_RELAY` the script warns and the
-program must be started with `--relay URL`: that is how you run a test
-build, but clients should get a build with the relay built in. If `NEWHELP_SIGN_CERT`
+Output: `bin\relay.exe`, `bin\helper.exe`, `bin\NewHelp.exe` (a copy of
+`helper.exe`: the file the client receives), `bin\supporter.exe`. Without
+`NEWHELP_RELAY` the program works in the local network only, unless it is
+started with `--relay URL`: clients you help over the internet should get a
+build with the relay built in. The relay for a Linux server is built on Linux
+or in WSL with `scripts/build-relay-linux.sh`. If `NEWHELP_SIGN_CERT`
 (and `NEWHELP_SIGN_PASS`) are set, `helper.exe` and `supporter.exe` are
 signed with `signtool`. Only a certificate from a trusted code-signing
 authority reduces SmartScreen warnings (planned for milestone 4); a
@@ -89,8 +105,8 @@ approve**, so approve only runs you started. You can edit the release text on
 GitHub afterwards. A release you mark as pre-release updates nobody.
 
 The files on GitHub have no relay address built in: anyone can download
-them. Started directly they need `--relay URL`; for your clients, build a
-copy with your relay, as above.
+them. They work in the local network as they are; over the internet they need
+`--relay URL`. For your clients, build a copy with your relay, as above.
 
 Before 0.9.0 the program was called RemoteHelp. Versions with the old name
 are not compatible (different service, folders and protocol labels). On a
@@ -101,8 +117,8 @@ supporter key (same Windows user on the same PC: the key file is protected
 for that user, not for the folder name).
 
 `THIRD_PARTY_NOTICES.txt` must go with every copy you hand out: the licences
-of the bundled modules require it. Run `.\scripts\notices.ps1` after a build
-when a dependency or the Go version changes.
+of the bundled crates require it. Run `.\scripts\notices.ps1` when
+`Cargo.lock` or the Rust version changes.
 
 ### Updates
 
@@ -147,7 +163,7 @@ looks for updates: install a newer one by hand once.
 **Through your relay, too.** PCs with permanent access ask GitHub first and
 then their relay, and take the newer version. That is only needed for PCs
 that cannot reach GitHub. They need a key of their own in a file
-(`go run ./cmd/nhsign keygen --out DIR`), its public half in
+(`cargo run -p nhsign -- keygen --out DIR`), its public half in
 `NEWHELP_RELEASE_PUB` for every build, and:
 
 ```powershell
@@ -208,7 +224,9 @@ administrator). Permanent access and the pairing stay.
 ## Supporter
 
 1. Put `supporter.exe` somewhere on your `PATH`.
-2. Save your relay and token (stored in `%APPDATA%\NewHelp\supporter.json`):
+2. For the local network, go on with step 3: nothing has to be set up. To
+   also help over the internet, save your relay and token (stored in
+   `%APPDATA%\NewHelp\supporter.json`):
 
    ```powershell
    supporter init --relay wss://relay.example.com --token <token>
@@ -216,7 +234,9 @@ administrator). Permanent access and the pairing stay.
 
    This also creates your supporter key for permanent access
    (`supporter.key` in the same folder, protected for your Windows user)
-   and shows its fingerprint.
+   and shows its fingerprint. `supporter init --name Tom` sets the name that
+   PCs in the local network show when you connect (without it: your Windows
+   user name). Over the relay they show the name of your account.
 
 3. Register it with Claude Code:
 
@@ -274,12 +294,14 @@ agent gave up on) is recorded as one JSON line in
 
 ## Agent tools
 
-The MCP server offers twelve tools. Every tool except `connect`,
-`list_sessions` and `list_devices` takes `session` (the ID from `connect`);
+The MCP server offers thirteen tools. Every tool except `connect`,
+`list_nearby`, `list_sessions` and `list_devices` takes `session` (the ID from `connect`);
 the tools that act on the PC also take an optional `note`.
 
 - `connect`: connect with the helpee's 8-digit code, or by the name or ID of
   a PC with permanent access; returns the helpee's language (`lang`).
+- `list_nearby`: the PCs in the local network that wait for help now (their
+  names; the code still has to come from the person there).
 - `request_permanent_access`: set up permanent access to the session's PC
   (see "Permanent access").
 - `list_devices`: the PCs with permanent access: name, online, last seen, ID.
@@ -309,10 +331,38 @@ user-facing text: no commands, no jargon.
 attributes of an existing file are not kept, and a read-only target fails (use
 `run_powershell` to clear the attribute first).
 
+## Local network
+
+This is on by default on both sides.
+
+- **Finding each other.** The PC with a code window (or with permanent access)
+  listens in its network; `supporter` asks the network for it with a broadcast
+  and a multicast, and asks each address of a small network directly if those
+  get no answer. It tries the local network first and then the relay, if one is
+  set up, so the same code works either way. If the relay can't be reached, the
+  helper still shows a code that works in the local network and keeps trying
+  the relay.
+- **The same protection.** The code, or the keys of permanent access, protect
+  and encrypt the connection end to end, exactly as through the relay. A wrong
+  code burns the code. **Allow** is needed as always.
+- **The name is not checked.** Without a relay account nobody vouches for the
+  supporter's name, so the window says that the name is not confirmed. Allow
+  only the person who asked you for the code.
+- **Permanent access** set up in the local network works there without a relay.
+  To reach the PC over the internet as well, both sides need the relay.
+- **Same network only.** Only PCs in the same subnet can connect; a guest Wi-Fi
+  that isolates its devices blocks it. The helper opens the Windows firewall
+  for itself (a rule for its own program and the local subnet, removed when a
+  one-time helper closes); it needs administrator rights for that. The search
+  uses UDP port 47821, the connection a TCP port chosen by Windows. Firewalls
+  of other makers may have to be told.
+- **Switching it off.** `helper.exe --no-lan`, `supporter mcp --no-lan`,
+  `supporter shell --no-lan CODE`: relay only.
+
 ## Install NewHelp
 
 NewHelp works without installing: the client receives `NewHelp.exe`
-(built with `NEWHELP_RELAY`) and double-clicks it. The start screen asks
+(built with `NEWHELP_RELAY` to be helped over the internet) and double-clicks it. The start screen asks
 what to do: **Get help now** (German: **Jetzt Hilfe bekommen**) shows the
 code window, **Install on this PC** (**Auf diesem PC installieren**) opens
 the install wizard. Windows asks for administrator rights (UAC) only after
@@ -594,6 +644,24 @@ rights (as SYSTEM). With them he can do anything on the PC. Screen view only
 governs NewHelp's screenshots. Only allow permanent access for someone
 you trust.
 
+## Manual smoke test: local network
+
+Two Windows PCs in the same network, A (supporter) and B (helpee), with no
+relay and no `supporter.json` on A.
+
+1. On B, start a `NewHelp.exe` built without a relay, click **Jetzt Hilfe
+   bekommen** and confirm UAC: the window shows a code and says that it works
+   in the local network.
+2. On A, `supporter nearby` lists B. `supporter shell <code>` connects; B's
+   question says that the name is not confirmed. **Erlauben**, run `hostname`,
+   then end the session.
+3. The same from Claude Code. Set up permanent access to B, close the window
+   on B, and connect by name.
+4. Repeat steps 1 and 2 with the network on B set to "Public" in Windows, and
+   with the roles swapped.
+5. Close NewHelp on B: `Get-NetFirewallRule -DisplayName "NewHelp (one-time
+   help)"` finds nothing.
+
 ## Manual smoke test
 
 Two Windows PCs: A (supporter, also runs the relay) and B (helpee, ideally a
@@ -706,7 +774,7 @@ for a test build. PC B is the client, ideally with a standard user.
 
 ## Manual smoke test: permanent access (M3a)
 
-The end-to-end tests (`internal/e2e/permanent_test.go`) run the relay, the
+The end-to-end tests (`crates/supporter/tests`) run the relay, the
 supporter, the one-time helper and the service core together, but with
 fakes for everything Windows does: they can't cover the service control
 manager, WTS sessions, starting the session part with CreateProcessAsUser,
@@ -811,12 +879,12 @@ Record the results in the PR description.
 
 ## Manual smoke test: updates (M3b)
 
-The tests (`internal/update`, `internal/e2e/update_test.go`) run the real
+The tests (`crates/update`, `crates/service`) run the real
 relay, download, signature checks, updater and watchdog, with fake files and
 a fake service manager: they can't cover the service control manager, the
 watchdog as a detached process, `MoveFileEx` in Program Files or the event
 log. Setup as in the M3a smoke test (PC A relay and supporter, PC B client),
-with a test key made by `go run ./cmd/nhsign keygen --out DIR` and
+with a test key made by `cargo run -p nhsign -- keygen --out DIR` and
 `NEWHELP_RELEASE_PUB` set for every build below. On A, make an empty
 folder `C:\relay\updates` and run the relay with
 `--updates C:\relay\updates`. While GitHub has a release that is newer than
@@ -834,7 +902,7 @@ the versions used here, B takes that one: block github.com on B first.
    `C:\Program Files\NewHelp\helper.old.exe` is 1.0.0. End the session.
 3. Make a broken 1.0.2: copy `bin\supporter.exe` to
    `C:\relay\updates\helper.exe`, then sign a manifest for it with
-   `go run ./cmd/nhsign sign --key $env:NEWHELP_RELEASE_KEY --exe C:\relay\updates\helper.exe --version 1.0.2 --out C:\relay\updates\manifest.json`.
+   `cargo run -p nhsign -- sign --key $env:NEWHELP_RELEASE_KEY --exe C:\relay\updates\helper.exe --version 1.0.2 --out C:\relay\updates\manifest.json`.
    Restart the service on B. Within about 4 minutes of the check (at most 6
    minutes after the restart): B runs 1.0.1 again (`connect` shows 1.0.1),
    `C:\Program Files\NewHelp\helper.bad.exe` is the renamed
@@ -843,7 +911,7 @@ the versions used here, B takes that one: block github.com on B first.
    (source NewHelp) says why. Restart the service again and wait 3
    minutes: 1.0.2 is not tried again (no new `activity.log` line, still
    1.0.1).
-4. Sign a manifest for 1.0.3 with another key (`go run ./cmd/nhsign keygen
+4. Sign a manifest for 1.0.3 with another key (`cargo run -p nhsign -- keygen
    --out C:\tmp\otherkey`, then `nhsign sign` as in step 3 with
    `--key C:\tmp\otherkey\release.key --version 1.0.3`) and put it with its
    `helper.exe` in `C:\relay\updates`. Restart the service on B and wait 3
@@ -961,6 +1029,13 @@ Record the results in the PR description.
 - Sessions end after 30 minutes without a command or 8 hours in total.
 - The relay pings both sides every 15 seconds; a session whose connection
   silently went away ends within about 25 seconds.
+
+- Local network: a PC that waits for help answers searches from its own
+  subnet with its computer name, and that it waits; the code is never sent.
+  PCs with permanent access answer only a search that already knows them (the
+  search carries a hash, not the PC's ID). Peers outside the subnet are
+  refused. Anyone in the network can try a code, but one wrong try burns it,
+  and connecting still needs **Allow** or the pinned key.
 
 Known limitations:
 

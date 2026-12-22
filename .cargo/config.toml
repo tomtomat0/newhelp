@@ -1,0 +1,7 @@
+# The programs run on PCs without the Visual C++ runtime installed.
+[target.x86_64-pc-windows-msvc]
+rustflags = ["-C", "target-feature=+crt-static"]
+
+# Cross-building the Windows programs on Linux (for development and CI checks).
+[target.x86_64-pc-windows-gnu]
+linker = "x86_64-w64-mingw32-gcc"

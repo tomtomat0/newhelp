@@ -14,14 +14,14 @@ $ErrorActionPreference = 'Stop'
 $repo = 'tomtomat0/newhelp'
 $name = 'NEWHELP_RELEASE_SEED'
 
-if (-not (Get-Command go -ErrorAction SilentlyContinue)) {
-    $env:Path = "C:\Program Files\Go\bin;$env:Path"
+if (-not (Get-Command cargo -ErrorAction SilentlyContinue)) {
+    $env:Path = "$env:USERPROFILE\.cargo\bin;$env:Path"
 }
-foreach ($c in 'go', 'gh') {
+foreach ($c in 'cargo', 'gh') {
     if (-not (Get-Command $c -ErrorAction SilentlyContinue)) { throw "$c not found: install it or add it to PATH." }
 }
-if (-not (Test-Path 'go.mod')) {
-    throw 'Run this script from the repo root (go.mod not found).'
+if (-not (Test-Path 'Cargo.lock')) {
+    throw 'Run this script from the repo root (Cargo.lock not found).'
 }
 
 $secrets = @(& gh secret list -R $repo --env release --json name --jq '.[].name')
@@ -30,11 +30,11 @@ if (-not $Replace -and (($secrets -contains $name) -or (Test-Path release.pub)))
     throw 'There is a release key already. A new one cuts every installed program off from updates; -Replace does it all the same.'
 }
 
-$tool = Join-Path ([IO.Path]::GetTempPath()) ('nhsign-' + [guid]::NewGuid().ToString('N') + '.exe')
+$tool = 'target\release\nhsign.exe'
 $seed = $null
 try {
-    & go build -o $tool ./cmd/nhsign
-    if ($LASTEXITCODE -ne 0) { throw "go build failed (exit $LASTEXITCODE)" }
+    & cargo build --release --locked --target-dir target -p nhsign
+    if ($LASTEXITCODE -ne 0) { throw "cargo build failed (exit $LASTEXITCODE)" }
     $seed = & $tool keygen --pub release.pub.new
     if ($LASTEXITCODE -ne 0) { throw "nhsign keygen failed (exit $LASTEXITCODE)" }
     $seed | & gh secret set $name -R $repo --env release
@@ -43,6 +43,6 @@ try {
 }
 finally {
     $seed = $null
-    Remove-Item -Force -ErrorAction SilentlyContinue $tool, release.pub.new
+    Remove-Item -Force -ErrorAction SilentlyContinue release.pub.new
 }
 Write-Host 'The release key is on GitHub. Now commit and push release.pub.'
