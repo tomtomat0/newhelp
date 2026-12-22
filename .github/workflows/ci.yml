@@ -80,6 +80,7 @@ jobs:
 
   tmp-lan:
     runs-on: windows-latest
+    timeout-minutes: 20
     defaults:
       run:
         shell: powershell

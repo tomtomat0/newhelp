@@ -13,7 +13,7 @@ param([switch]$Force, [string]$Container, [string]$Bin = 'bin', [string]$Shots =
 $ErrorActionPreference = 'Stop'
 if (-not $Force) { throw 'This installs and removes NewHelp on this PC. Add -Force on a test PC.' }
 $installed = Join-Path $env:ProgramFiles 'NewHelp'
-if ((Test-Path $installed) -or (Test-Path "$env:APPDATA\NewHelp")) { throw 'NewHelp is in use on this PC: not a test PC.' }
+if ((Test-Path $installed) -or (-not $Container -and (Test-Path "$env:APPDATA\NewHelp"))) { throw 'NewHelp is in use on this PC: not a test PC.' }
 $Bin = (Resolve-Path $Bin).Path
 New-Item -ItemType Directory -Force $Shots | Out-Null
 $Shots = (Resolve-Path $Shots).Path
@@ -154,7 +154,7 @@ try {
 
         Step 'Helping a PC on another host in the network'
         #DBG
-        & docker run --rm -v "${Bin}:C:\nh:ro" $Container powershell -c 'foreach ($d in ''comctl32'',''dwmapi'',''uxtheme'',''gdi32'',''user32'',''shell32'',''ole32'',''oleaut32'',''crypt32'',''wtsapi32'',''msimg32'',''gdiplus'',''imm32'',''usp10'',''dxgi'',''d3d11'',''userenv'',''netapi32'',''propsys'',''uiautomationcore'',''oleacc'',''shlwapi'',''winhttp'',''secur32'',''bcryptprimitives'',''iphlpapi'',''shcore'') { if (-not (Test-Path C:\Windows\System32\$d.dll)) { ''missing: '' + $d } }; $p = Start-Process C:\nh\NewHelp.exe ''--version'' -PassThru -Wait; ''exit {0:x}'' -f $p.ExitCode;  $p = Start-Process C:\nh\NewHelp.exe ''--console --no-admin --lang en'' -PassThru -RedirectStandardOutput C:\o.txt -RedirectStandardError C:\e.txt; Start-Sleep 8; $p | Out-Host; ''exit {0:x}'' -f $p.ExitCode; gc C:\o.txt, C:\e.txt; Get-WinEvent -LogName Application -MaxEvents 5 | fl Message' 2>&1 | Out-Host
+        & docker run --rm -v "${Bin}:C:\nh:ro" $Container powershell -c 'foreach ($d in ''comctl32'',''dwmapi'',''uxtheme'',''gdi32'',''user32'',''shell32'',''ole32'',''oleaut32'',''crypt32'',''wtsapi32'',''msimg32'',''gdiplus'',''imm32'',''usp10'',''dxgi'',''d3d11'',''userenv'',''netapi32'',''propsys'',''uiautomationcore'',''oleacc'',''shlwapi'',''winhttp'',''secur32'',''bcryptprimitives'',''iphlpapi'',''shcore'') { if (-not (Test-Path C:\Windows\System32\$d.dll)) { ''missing: '' + $d } }; $p = Start-Process C:\nh\NewHelp.exe ''--console --no-admin --lang en'' -PassThru -RedirectStandardOutput C:\o.txt -RedirectStandardError C:\e.txt; Start-Sleep 8; $p | Out-Host; ''exit {0:x}'' -f $p.ExitCode; gc C:\o.txt, C:\e.txt; Get-WinEvent -LogName Application -MaxEvents 5 | fl Message' 2>&1 | Out-Host
         #/DBG
         $i = New-Object Diagnostics.ProcessStartInfo 'docker', "run --rm -i -v ${Bin}:C:\nh:ro $Container C:\nh\NewHelp.exe --console --no-admin --lang en"
         $i.UseShellExecute = $false
