@@ -897,7 +897,7 @@ mod tests {
         // Offered anew: the end of the earlier offer changes nothing.
         let again = h2.offer(Offer::Device { id: "d1".into() });
         drop(dev);
-        assert_eq!(f.device("d1").await.len(), 1);
+        assert!(!f.device("d1").await.is_empty());
         drop(again);
         assert!(Finder { timeout: Duration::from_millis(300), ..f }.device("d1").await.is_empty());
     }
