@@ -78,6 +78,7 @@ function Start-Supporter {
     $i.UseShellExecute = $false
     $i.RedirectStandardInput = $i.RedirectStandardOutput = $true
     $i.StandardOutputEncoding = New-Object Text.UTF8Encoding $false
+    [Console]::InputEncoding = New-Object Text.UTF8Encoding $false # for its input, without a mark at the start
     $script:mcp = [Diagnostics.Process]::Start($i)
     $script:id = 0
     Send 'initialize' @{ protocolVersion = '2025-06-18'; capabilities = @{}; clientInfo = @{ name = 'smoke'; version = '1' } }
