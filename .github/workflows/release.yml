@@ -49,6 +49,8 @@ jobs:
           }
       # The runner's rustup installs the version named in rust-toolchain.toml.
       # No cache: nothing another run left behind goes into a release.
+      # The runner's 1024 x 768 is too small for the windows at 200 %.
+      - run: Set-DisplayResolution -Width 1920 -Height 1080 -Force
       - name: Test
         run: |
           cargo clippy --workspace --all-targets --locked -- -D warnings

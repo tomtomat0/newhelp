@@ -130,10 +130,11 @@ fn shortcuts() {
     let lnk = tmp.path().join("NewHelp – Zugriff beenden.lnk");
     let desc = "NewHelp – Zugriff beenden (für 'Anna')";
     sys.create_shortcut(&lnk, &target, TURN_OFF_ARGS, desc).unwrap();
-    assert_eq!(
-        read_shortcut(&lnk),
-        [target.to_str().unwrap(), TURN_OFF_ARGS, desc, target.parent().unwrap().to_str().unwrap()]
-    );
+    let [to, args, about, dir] = read_shortcut(&lnk);
+    assert_eq!([args.as_str(), about.as_str()], [TURN_OFF_ARGS, desc]);
+    // Windows may write a short name of the temporary folder in full.
+    let same = |a: &str, b: &Path| fs::canonicalize(a).unwrap() == fs::canonicalize(b).unwrap();
+    assert!(same(&to, &target) && same(&dir, target.parent().unwrap()), "{to} in {dir}");
     // Made again with no arguments, it replaces the old one.
     sys.create_shortcut(&lnk, &target, "", "NewHelp").unwrap();
     assert_eq!(read_shortcut(&lnk)[1..3], ["", "NewHelp"]);

@@ -6,8 +6,10 @@
 $ErrorActionPreference = 'Stop'
 if (-not (Test-Path 'Cargo.lock')) { throw 'Run this script from the repo root (Cargo.lock not found).' }
 
+[Console]::OutputEncoding = New-Object Text.UTF8Encoding $false # what cargo writes
 function Get-Metadata($target) {
-    # Not through a PowerShell string array: one long line of JSON.
+    # Windows PowerShell takes a program's messages for errors, even if thrown away.
+    $ErrorActionPreference = 'Continue'
     $json = & cargo metadata --format-version 1 --locked --filter-platform $target 2>$null
     if ($LASTEXITCODE -ne 0) { throw "cargo metadata failed for $target (exit $LASTEXITCODE)." }
     return ($json -join "`n") | ConvertFrom-Json

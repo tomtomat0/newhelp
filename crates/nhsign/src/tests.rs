@@ -208,10 +208,11 @@ fn key_file_access() {
             "{sddl}, not for {sid}"
         );
     }
-    // Well-known accounts are shown with an alias, not with their SID.
+    // Well-known accounts, also this PC's Administrator (…-500), are shown with
+    // an alias, not with their SID.
     assert!(sddl.starts_with("D:P") && sddl.matches('(').count() == 1, "{sddl}");
     assert!(
-        sddl.contains("(A;;FA;;;") && (sddl.contains(&sid) || !sid.starts_with("S-1-5-21")),
+        sddl.contains("(A;;FA;;;") && (sddl.contains(&sid) || !sid.starts_with("S-1-5-21") || sid.ends_with("-500")),
         "{sddl}, not for {sid}"
     );
 }

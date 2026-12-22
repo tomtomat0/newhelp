@@ -213,9 +213,12 @@ mod tests {
         let marker = dir.path().join("marker");
         let v = c.read_only(&go, &format!("New-Item -ItemType File -Path '{}'", marker.display())).await.unwrap();
         assert!(matches!(v, Verdict::Changes(r) if r == "New-Item is not read-only") && !marker.exists());
-        // PSModulePath is the one given.
+        // PSModulePath is the one given (at its start Windows PowerShell adds
+        // the folder in Program Files, which only administrators can change).
         let res = c.run(&go, "[Console]::Out.Write($env:PSModulePath)", vec![]).await.unwrap();
-        assert_eq!(res.stdout.to_lowercase(), p.modules.to_string_lossy().to_lowercase());
+        let got = res.stdout.to_lowercase();
+        let added = got.strip_prefix(&p.modules.to_string_lossy().to_lowercase()).unwrap_or_else(|| panic!("{got}"));
+        assert!(["", r";c:\program files\windowspowershell\modules"].contains(&added), "{got}");
 
         c.timeout = Duration::from_millis(1);
         assert!(c.read_only(&go, "Get-Date").await.unwrap_err().to_string().contains("no answer"));

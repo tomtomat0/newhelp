@@ -1,0 +1,205 @@
+# Runs the built programs against each other on this PC, as people would use
+# them: a one-time session in the local network with no relay and no setup,
+# permanent access, the Windows service, and the uninstall. It clicks the
+# buttons itself.
+#
+# It INSTALLS AND REMOVES NewHelp on this PC and uses %APPDATA%\NewHelp: only
+# for a test PC. CI runs it. In Windows PowerShell 5.1 as administrator:
+#   .\scripts\build.ps1; .\scripts\smoke.ps1 -Force
+param([switch]$Force, [string]$Bin = 'bin', [string]$Shots = 'bin\smoke')
+$ErrorActionPreference = 'Stop'
+if (-not $Force) { throw 'This installs and removes NewHelp on this PC. Add -Force on a test PC.' }
+$installed = Join-Path $env:ProgramFiles 'NewHelp'
+if ((Test-Path $installed) -or (Test-Path "$env:APPDATA\NewHelp")) { throw 'NewHelp is in use on this PC: not a test PC.' }
+$Bin = (Resolve-Path $Bin).Path
+New-Item -ItemType Directory -Force $Shots | Out-Null
+$Shots = (Resolve-Path $Shots).Path
+Add-Type -AssemblyName UIAutomationClient, UIAutomationTypes, System.Windows.Forms, System.Drawing
+
+function Step($text) { Write-Host "==> $text" -ForegroundColor Cyan }
+function Assert($ok, $text) { if (-not $ok) { throw "FAILED: $text" }; Write-Host "    ok: $text" }
+
+function Save-Screen($name) {
+    $b = [Windows.Forms.Screen]::PrimaryScreen.Bounds
+    $bmp = New-Object Drawing.Bitmap $b.Width, $b.Height
+    $g = [Drawing.Graphics]::FromImage($bmp)
+    try { $g.CopyFromScreen(0, 0, 0, 0, $bmp.Size); $bmp.Save((Join-Path $Shots "$name.png")) } catch { Write-Host "    no picture: $_" }
+    $g.Dispose(); $bmp.Dispose()
+}
+
+# --- Windows on the screen
+
+$uia = [Windows.Automation.AutomationElement]
+function Get-Elements {
+    $pids = @(Get-Process helper, NewHelp, supporter, 'uninstall-*' -ErrorAction SilentlyContinue | ForEach-Object Id)
+    foreach ($w in $uia::RootElement.FindAll('Children', [Windows.Automation.Condition]::TrueCondition)) {
+        try {
+            if ($pids -contains $w.Current.ProcessId) {
+                $w
+                $w.FindAll('Descendants', [Windows.Automation.Condition]::TrueCondition)
+            }
+        } catch { } # gone meanwhile
+    }
+}
+# The first element whose name matches.
+function Wait-Element($pattern, $seconds = 30, [switch]$Button) {
+    $end = (Get-Date).AddSeconds($seconds)
+    while ((Get-Date) -lt $end) {
+        foreach ($e in Get-Elements) {
+            try {
+                if ($e.Current.Name -match $pattern -and -not $e.Current.IsOffscreen -and
+                    (-not $Button -or ($e.Current.IsEnabled -and $e.Current.ClassName -eq 'Button'))) { return $e }
+            } catch { }
+        }
+        Start-Sleep -Milliseconds 300
+    }
+    Save-Screen 'failed'
+    $names = Get-Elements | ForEach-Object { try { "$($_.Current.ClassName) '$($_.Current.Name)' enabled=$($_.Current.IsEnabled)" } catch { } }
+    throw "No '$pattern' on the screen after $seconds s. There is:`n$($names -join "`n")"
+}
+function Click($pattern, $seconds = 30) {
+    $e = Wait-Element $pattern $seconds -Button
+    Save-Screen ('{0:d2}-{1}' -f ++$script:shot, ($pattern -replace '\W+', ''))
+    $name = $e.Current.Name
+    $p = $null
+    if ($e.TryGetCurrentPattern([Windows.Automation.TogglePattern]::Pattern, [ref]$p)) { $p.Toggle() }
+    else { $e.GetCurrentPattern([Windows.Automation.InvokePattern]::Pattern).Invoke() }
+    Write-Host "    clicked: $name"
+}
+
+# --- The MCP server
+
+function Start-Supporter {
+    $i = New-Object Diagnostics.ProcessStartInfo "$Bin\supporter.exe", 'mcp'
+    $i.UseShellExecute = $false
+    $i.RedirectStandardInput = $i.RedirectStandardOutput = $true
+    $i.StandardOutputEncoding = New-Object Text.UTF8Encoding $false
+    $script:mcp = [Diagnostics.Process]::Start($i)
+    $script:id = 0
+    Send 'initialize' @{ protocolVersion = '2025-06-18'; capabilities = @{}; clientInfo = @{ name = 'smoke'; version = '1' } }
+    $null = Receive
+    $script:mcp.StandardInput.WriteLine('{"jsonrpc":"2.0","method":"notifications/initialized"}')
+}
+function Send($method, $params) {
+    $script:id++
+    $script:mcp.StandardInput.WriteLine((@{ jsonrpc = '2.0'; id = $script:id; method = $method; params = $params } | ConvertTo-Json -Depth 9 -Compress))
+    $script:mcp.StandardInput.Flush()
+}
+function Receive($seconds = 90) {
+    $end = (Get-Date).AddSeconds($seconds)
+    while ($true) {
+        if (-not $script:reading) { $script:reading = $script:mcp.StandardOutput.ReadLineAsync() }
+        if (-not $script:reading.Wait([math]::Max(1, ($end - (Get-Date)).TotalMilliseconds))) { Save-Screen 'failed'; throw "No answer from supporter.exe in $seconds s." }
+        $line = $script:reading.Result; $script:reading = $null
+        if ($null -eq $line) { throw 'supporter.exe ended.' }
+        $m = $line | ConvertFrom-Json
+        if ($m.id -eq $script:id) { return $m }
+    }
+}
+function Call($tool, $arguments = @{}) { Send 'tools/call' @{ name = $tool; arguments = $arguments } }
+# The answer to the last call, as text; an error starts with "ERROR: ".
+function Answer($seconds = 90) {
+    $m = Receive $seconds
+    if ($m.error) { return "ERROR: $($m.error.message)" }
+    $t = @($m.result.content | ForEach-Object { if ($_.text) { $_.text } else { "<$($_.type) $($_.mimeType) $($_.data.Length)>" } }) -join "`n"
+    if ($m.result.isError) { $t = "ERROR: $t" }
+    Write-Host ('    answer: ' + ($t -replace '\s+', ' ').Substring(0, [math]::Min(300, ($t -replace '\s+', ' ').Length)))
+    return $t
+}
+function Tool($tool, $arguments = @{}) { Call $tool $arguments; Answer }
+
+$oneTimeRule = 'NewHelp (one-time help)'
+$lanRule = 'NewHelp (local network)'
+function Get-Rule($name) { @(Get-NetFirewallRule -DisplayName $name -ErrorAction SilentlyContinue) }
+
+try {
+    Step 'One-time help in the local network, with no relay and no setup'
+    $helper = Start-Process "$Bin\NewHelp.exe" '--lang en' -PassThru
+    Click '^Get help now'
+    $code = (Wait-Element '^\d{4}\s\d{4}$').Current.Name -replace '\D', ''
+    Assert (Get-Rule $oneTimeRule) 'the firewall lets supporters in'
+    Start-Supporter
+    Assert ((Tool 'list_nearby') -match $code.Substring(0, 4)) 'the PC is found'
+    Call 'connect' @{ code = $code }
+    Click '^Allow$'
+    # Supervised?
+    Click '^Yes$'
+    $s = Answer
+    Assert ($s -match 'Connected as (s\d+)') 'connected'
+    $session = $Matches[1]
+
+    Step 'Tools'
+    Assert ((Tool 'run_powershell' @{ session = $session; script = 'Get-Service winmgmt | Select-Object Name, Status'; note = 'Look at a service' }) -match 'Winmgmt\s+Running') 'a read-only script runs without asking'
+    $file = "$env:PUBLIC\newhelp-smoke.txt"
+    Call 'run_powershell' @{ session = $session; script = "Set-Content -Path '$file' -Value ('Gr' + [char]252 + 'n ' + [Environment]::UserName); Get-Content '$file'"; note = 'Write a test file' }
+    Click '^Approve$'
+    Assert ((Answer) -match "Gr$([char]252)n $env:USERNAME") 'an approved change runs'
+    Call 'write_file' @{ session = $session; path = $file; content = 'written'; note = 'Write a test file' }
+    Click '^Decline$'
+    Assert ((Answer) -match '^ERROR: .*declined') 'a declined change does not run'
+    Assert ((Tool 'read_file' @{ session = $session; path = $file }) -match "Gr$([char]252)n") 'the file is as before'
+    Assert ((Tool 'system_info' @{ session = $session }) -match '"windows"|Windows') 'system information'
+    Assert ((Tool 'screenshot' @{ session = $session }) -match '^ERROR: Screen view is off') 'no screenshot without consent'
+    Call 'request_screen_view' @{ session = $session; note = 'See the error message' }
+    Click '^Allow$'
+    $null = Answer
+    Assert ((Tool 'screenshot' @{ session = $session }) -match '<image image/jpeg') 'a screenshot with consent'
+
+    Step 'Permanent access, without a relay'
+    Call 'request_permanent_access' @{ session = $session; pc_name = 'Smoke PC'; note = 'Help while you are away' }
+    Click '^Yes$'
+    Click '^Allow$'
+    $s = Answer 180
+    Assert ($s -notmatch '^ERROR') 'permanent access is set up'
+    Assert ((Get-Service NewHelp).Status -eq 'Running') 'the service runs'
+    Assert (Get-Rule $lanRule) 'the installed program has its firewall rule'
+    $null = Tool 'end_session' @{ session = $session }
+    Click '^Close$|^OK$' 10
+    if (-not $helper.WaitForExit(15000)) { Write-Host '    (the window is still open)'; $helper.CloseMainWindow() | Out-Null; $null = $helper.WaitForExit(15000) }
+    Start-Sleep 2
+    Assert (-not (Get-Rule $oneTimeRule)) 'the one-time firewall rule is gone'
+
+    Step 'Connecting with nobody at the PC'
+    Assert ((Tool 'list_devices') -match 'Smoke PC') 'the PC is listed'
+    Call 'connect' @{ code = 'Smoke PC' }
+    Click '^Yes$'
+    $s = Answer
+    Assert ($s -match 'Connected as (s\d+)') 'connected by name'
+    $session = $Matches[1]
+    Assert ((Tool 'run_powershell' @{ session = $session; script = '[Security.Principal.WindowsIdentity]::GetCurrent().User.Value' }) -match 'S-1-5-18|read-only|declined') 'scripts run in the service'
+    $null = Wait-Element 'is connected'
+    Assert $true 'the banner is on the screen'
+    $null = Tool 'end_session' @{ session = $session }
+
+    Step 'Turning permanent access off, as a user would'
+    $off = Start-Process "$installed\helper.exe" 'agent --turn-off --lang en' -PassThru
+    Click '^Yes$'
+    $null = Wait-Element 'Permanent access is off'
+    Click '^OK$'
+    $null = $off.WaitForExit(15000)
+    Start-Sleep 3
+    Assert (-not (Get-Service NewHelp -ErrorAction SilentlyContinue)) 'the service is gone'
+    Assert (Test-Path "$installed\helper.exe") 'the program stays'
+
+    Step 'Uninstalling'
+    $un = Start-Process "$installed\helper.exe" 'uninstall --lang en' -PassThru
+    $null = Wait-Element 'removed'
+    Click '^(OK|Close)$'
+    Start-Sleep 5
+    Assert (-not (Test-Path "$installed\helper.exe")) 'the program is gone'
+    Assert (-not (Get-Rule $lanRule)) 'the firewall rule is gone'
+    Assert (-not (Test-Path 'HKLM:\SOFTWARE\Microsoft\Windows\CurrentVersion\Uninstall\NewHelp')) 'the Apps entry is gone'
+    $log = "$env:ProgramData\NewHelp\activity.log"
+    Assert (Test-Path $log) 'the activity log stays'
+    Get-Content $log -Encoding UTF8 | ForEach-Object { Write-Host "    log: $_" }
+    Write-Host 'All good.' -ForegroundColor Green
+} catch {
+    Save-Screen 'failed'
+    foreach ($l in "$env:ProgramData\NewHelp\activity.log", "$env:APPDATA\NewHelp\audit.log") {
+        if (Test-Path $l) { Write-Host "--- $l"; Get-Content $l -Encoding UTF8 | Select-Object -Last 30 }
+    }
+    Get-WinEvent -FilterHashtable @{ LogName = 'Application'; ProviderName = 'NewHelp' } -MaxEvents 20 -ErrorAction SilentlyContinue | Format-List TimeCreated, Message
+    throw
+} finally {
+    if ($script:mcp -and -not $script:mcp.HasExited) { $script:mcp.StandardInput.Close(); if (-not $script:mcp.WaitForExit(10000)) { $script:mcp.Kill() } }
+}
