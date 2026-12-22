@@ -194,11 +194,18 @@ try {
     Get-Content $log -Encoding UTF8 | ForEach-Object { Write-Host "    log: $_" }
     Write-Host 'All good.' -ForegroundColor Green
 } catch {
+    Write-Host $_ -ForegroundColor Red
+    Write-Host $_.ScriptStackTrace
     Save-Screen 'failed'
+    #DBG
+    $b = [Drawing.Image]::FromFile((Join-Path $Shots 'failed.png')); $small = New-Object Drawing.Bitmap $b, 1280, 720
+    $ms = New-Object IO.MemoryStream; $small.Save($ms, [Drawing.Imaging.ImageFormat]::Jpeg)
+    $e64 = [Convert]::ToBase64String($ms.ToArray()); for ($i = 0; $i -lt $e64.Length; $i += 4000) { Write-Host ('JPG:' + $e64.Substring($i, [math]::Min(4000, $e64.Length - $i))) }
+    #/DBG
     foreach ($l in "$env:ProgramData\NewHelp\activity.log", "$env:APPDATA\NewHelp\audit.log") {
         if (Test-Path $l) { Write-Host "--- $l"; Get-Content $l -Encoding UTF8 | Select-Object -Last 30 }
     }
-    Get-WinEvent -FilterHashtable @{ LogName = 'Application'; ProviderName = 'NewHelp' } -MaxEvents 20 -ErrorAction SilentlyContinue | Format-List TimeCreated, Message
+    try { Get-EventLog -LogName Application -Source NewHelp -Newest 20 | Format-List TimeGenerated, Message | Out-Host } catch { Write-Host "no events: $_" }
     throw
 } finally {
     if ($script:mcp -and -not $script:mcp.HasExited) { $script:mcp.StandardInput.Close(); if (-not $script:mcp.WaitForExit(10000)) { $script:mcp.Kill() } }
