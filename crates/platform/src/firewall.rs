@@ -63,15 +63,40 @@ fn leftovers(rules: &[String], runs: impl Fn(u32, u64) -> bool) -> Vec<String> {
     names
 }
 
+/// Whether `rules`, as Windows keeps them, are what [`allow`] makes: for TCP
+/// and for UDP a rule of that name, and none of that name that is different.
+#[cfg(any(windows, test))]
+fn allowed(rules: &[String], rule: &str, exe: &Path) -> bool {
+    let (name, app) = (format!("Name={rule}"), format!("App={}", exe.display()));
+    let ours: Vec<Vec<&str>> =
+        rules.iter().map(|r| r.split('|').collect()).filter(|r: &Vec<_>| r.contains(&name.as_str())).collect();
+    let good = |r: &Vec<&str>, protocol: &str| {
+        // The first field is a version.
+        r[1..].iter().all(|field| {
+            ["", "Action=Allow", "Active=TRUE", "Dir=In", "RA4=LocalSubnet", "RA6=LocalSubnet", protocol]
+                .contains(field)
+                || *field == name
+                || field.eq_ignore_ascii_case(&app)
+        }) && ["Action=Allow", "Active=TRUE", "Dir=In", "RA4=LocalSubnet", protocol].iter().all(|f| r.contains(f))
+            && r.iter().any(|f| f.eq_ignore_ascii_case(&app))
+    };
+    let has = |protocol| ours.iter().any(|r| good(r, protocol));
+    has("Protocol=6") && has("Protocol=17") && ours.iter().all(|r| good(r, "Protocol=6") || good(r, "Protocol=17"))
+}
+
 /// Where Windows keeps the rules, as "v2.31|Action=Allow|…|Name=…|".
 #[cfg(windows)]
 const RULES_KEY: &str = r"SYSTEM\CurrentControlSet\Services\SharedAccess\Parameters\FirewallPolicy\FirewallRules";
 
 /// Lets the program `exe` be reached from the local network, over TCP and UDP
 /// and whatever kind of network Windows takes it for. Replaces the rules named
-/// `rule`.
+/// `rule`, unless they are there as they should be: nobody is locked out for a
+/// moment.
 #[cfg(windows)]
 pub fn allow(rule: &str, exe: &Path) -> anyhow::Result<()> {
+    if winutil::registry_strings(RULES_KEY).is_ok_and(|rules| allowed(&rules, rule, exe)) {
+        return Ok(());
+    }
     let _ = remove(rule);
     for protocol in ["TCP", "UDP"] {
         netsh::run(&add_args(rule, exe, protocol)?)?;
@@ -242,6 +267,28 @@ mod tests {
         // Nothing here has rules, but it must find that out.
         remove(&one_time_rule()).unwrap();
         remove_leftovers().unwrap();
+    }
+
+    #[test]
+    fn rules_that_are_there_stay() {
+        let exe = Path::new(r"C:\Program Files\NewHelp\helper.exe");
+        let rule = |protocol: u8, more: &str| {
+            format!(
+                r"v2.33|Action=Allow|Active=TRUE|Dir=In|Protocol={protocol}|RA4=LocalSubnet|RA6=LocalSubnet|App=C:\Program Files\newhelp\helper.exe|Name={RULE_INSTALLED}|{more}"
+            )
+        };
+        let is = |rules: &[String]| allowed(rules, RULE_INSTALLED, exe);
+        let both = [rule(6, ""), rule(17, ""), "v2.31|Action=Block|Name=Other|".into()];
+        assert!(is(&both));
+        assert!(!is(&both[..1]) && !is(&[]), "one is missing");
+        assert!(!allowed(&both, RULE_INSTALLED, Path::new(r"C:\x.exe")), "another program");
+        for (from, to) in [("Active=TRUE", "Active=FALSE"), ("=Allow", "=Block"), ("|RA4=LocalSubnet", "|RA4=10.0.0.1")]
+        {
+            assert!(!is(&[both[0].replace(from, to), both[1].clone()]), "{to}");
+            assert!(!is(&[&both[..], &[both[0].replace(from, to)]].concat()), "a third with {to}");
+        }
+        assert!(!is(&[rule(6, "LPort=80|"), rule(17, "")]), "only one port");
+        assert!(!is(&[both[0].replace("RA4=LocalSubnet|RA6=LocalSubnet|", ""), both[1].clone()]), "for everybody");
     }
 
     #[test]

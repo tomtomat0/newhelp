@@ -163,7 +163,11 @@ try {
     $s = Answer 180
     Assert ($s -notmatch '^ERROR') 'permanent access is set up'
     Assert ((Get-Service NewHelp).Status -eq 'Running') 'the service runs'
-    Assert (Get-Rule $lanRule) 'the installed program has its firewall rule'
+    $rules = Get-Rule $lanRule
+    Assert ($rules.Count -eq 2) 'the installed program has its firewall rule'
+    #DBG
+    (Get-Item 'HKLM:\SYSTEM\CurrentControlSet\Services\SharedAccess\Parameters\FirewallPolicy\FirewallRules').GetValueNames() | ForEach-Object { $v = Get-ItemPropertyValue 'HKLM:\SYSTEM\CurrentControlSet\Services\SharedAccess\Parameters\FirewallPolicy\FirewallRules' $_; if ($v -match 'NewHelp') { Write-Host "$_ $v" } }
+    #/DBG
     $null = Tool 'end_session' @{ session = $session }
     Click '^Close$|^OK$' 10
     if (-not $helper.WaitForExit(15000)) { Write-Host '    (the window is still open)'; $helper.CloseMainWindow() | Out-Null; $null = $helper.WaitForExit(15000) }
@@ -187,6 +191,7 @@ try {
     Assert ((Tool 'screenshot' @{ session = $session }) -match '<image image/jpeg') 'a screenshot by the part in the user''s session'
     $null = Wait-Element 'is connected'
     Assert $true 'the banner is on the screen'
+    Assert (-not (Compare-Object $rules.Name (Get-Rule $lanRule).Name)) 'the service left the firewall rule alone'
     $null = Tool 'end_session' @{ session = $session }
 
     Step 'Turning permanent access off, as a user would'
