@@ -159,12 +159,12 @@ try {
         # Nobody can click Allow in the container, so the connection is let go
         # once the code is proved, when the supporter is asked how to work.
         $there = & docker run -d -t --rm -v "${Bin}:C:\nh:ro" $Container C:\nh\NewHelp.exe --console --no-admin --lang en
+        $code = ''
         foreach ($n in 1..60) {
-            if (((& docker logs $there) -join "`n") -replace "\x1b\[[0-9;?]*[A-Za-z]" -match '(?<!\d)(\d{4}) (\d{4})(?!\d)') { break }
+            if (((& docker logs $there) -join "`n") -replace '\x1b\[[0-9;?]*[A-Za-z]', ' ' -match '(?<!\d)(\d{4})\s+(\d{4})(?!\d)') { $code = $Matches[1] + $Matches[2]; break }
             Start-Sleep 1
         }
-        Assert $Matches 'the PC there shows a code'
-        $code = $Matches[1] + $Matches[2]
+        Assert $code 'the PC there shows a code'
         Start-Supporter
         Assert ((Tool 'list_nearby') -match $code.Substring(0, 4)) 'it is found'
         Call 'connect' @{ code = $code }
