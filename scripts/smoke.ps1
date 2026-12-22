@@ -170,7 +170,14 @@ try {
     $s = Answer
     Assert ($s -match 'Connected as (s\d+)') 'connected by name'
     $session = $Matches[1]
-    Assert ((Tool 'run_powershell' @{ session = $session; script = '[Security.Principal.WindowsIdentity]::GetCurrent().User.Value' }) -match 'S-1-5-18|read-only|declined') 'scripts run in the service'
+    Call 'run_powershell' @{ session = $session; script = '[Security.Principal.WindowsIdentity]::GetCurrent().User.Value'; note = 'Who runs this' }
+    Click '^Approve$'
+    Assert ((Answer) -match 'S-1-5-18') 'scripts run in the service, as SYSTEM'
+    Assert ((Tool 'screenshot' @{ session = $session }) -match '^ERROR: Screen view is off') 'no screenshot without consent'
+    Call 'request_screen_view' @{ session = $session; note = 'See the error message' }
+    Click '^Allow$'
+    $null = Answer
+    Assert ((Tool 'screenshot' @{ session = $session }) -match '<image image/jpeg') 'a screenshot by the part in the user''s session'
     $null = Wait-Element 'is connected'
     Assert $true 'the banner is on the screen'
     $null = Tool 'end_session' @{ session = $session }
