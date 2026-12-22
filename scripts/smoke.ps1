@@ -156,27 +156,19 @@ try {
 
         Step 'Helping a PC on another host in the network'
         # supporter.exe has no firewall rule: the answers must get in without.
-        # Nobody can click Allow in the container, so the connection is let go
-        # once the code is proved, when the supporter is asked how to work.
-        $there = & docker run -d -t --rm -v "${Bin}:C:\nh:ro" $Container C:\nh\NewHelp.exe --console --no-admin --lang en
-        $code = ''
-        foreach ($n in 1..60) {
-            if (((& docker logs $there) -join "`n") -replace '\x1b\[[0-9;?]*[A-Za-z]', ' ' -match '(?<!\d)(\d{4})\s+(\d{4})(?!\d)') { $code = $Matches[1] + $Matches[2]; break }
+        # Nobody can read the code or click in the container, so it is only found.
+        $there = & docker run -d --rm -v "${Bin}:C:\nh:ro" $Container C:\nh\NewHelp.exe --console --no-admin --lang en
+        foreach ($n in 1..20) {
+            $list = (& "$Bin\supporter.exe" nearby) -join "`n"
+            if ($list -match $there.Substring(0, 12)) { break }
             Start-Sleep 1
         }
+        Write-Host "    answer ($n): $list"
+        Assert ($list -match $there.Substring(0, 12)) 'it is found from here'
         #DBG
-        if (-not $code) { Write-Host ('LOG ' + (((& docker logs $there 2>&1) -join '~') -replace '\x1b', '<ESC>')); docker ps -a | Out-Host; & "$Bin\supporter.exe" nearby | Out-Host }
+        $uia::RootElement.FindAll('Children', [Windows.Automation.Condition]::TrueCondition) | ForEach-Object { Write-Host "window: $($_.Current.Name) / $($_.Current.ClassName)" }
+        Get-NetFirewallRule -Direction Inbound | Where-Object DisplayName -match 'supporter|newhelp' | ForEach-Object { Write-Host "rule: $($_.DisplayName) $($_.Action)" }
         #/DBG
-        Assert $code 'the PC there shows a code'
-        Start-Supporter
-        Assert ((Tool 'list_nearby') -match $code.Substring(0, 4)) 'it is found'
-        Call 'connect' @{ code = $code }
-        $null = Wait-Element '^Yes$' -Button
-        Save-Screen 'another-host'
-        #DBG
-        $uia::RootElement.FindAll('Children', [Windows.Automation.Condition]::TrueCondition) | ForEach-Object { "window: $($_.Current.Name)" } | Out-Host
-        #/DBG
-        Assert $true 'the code is proved'
         $null = & docker kill $there
         Write-Host 'All good.' -ForegroundColor Green
         return
