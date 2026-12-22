@@ -1202,6 +1202,23 @@ mod tests {
         assert!(!is_local("8.8.8.8".parse().unwrap()));
     }
 
+    /// Tests on one PC work over loopback, too: this one asks the system for
+    /// the address that others see.
+    #[test]
+    fn this_pc_is_in_its_networks() {
+        if std::env::var_os("WINEPREFIX").is_some() {
+            return; // Wine lists no networks where the kernel has no IPv6.
+        }
+        let s = std::net::UdpSocket::bind("0.0.0.0:0").unwrap();
+        if s.connect("192.0.2.1:9").is_err() {
+            return; // no network
+        }
+        let IpAddr::V4(ip) = s.local_addr().unwrap().ip() else { panic!() };
+        let nets = networks();
+        assert!(nets.iter().any(|(net, prefix)| *net == ip && (1..=32).contains(prefix)), "{ip} in {nets:?}");
+        assert!(is_local(ip.into()));
+    }
+
     #[test]
     fn questions_fit_a_datagram() {
         let f = Finder::default();

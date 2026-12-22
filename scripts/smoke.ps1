@@ -6,7 +6,10 @@
 # It INSTALLS AND REMOVES NewHelp on this PC and uses %APPDATA%\NewHelp: only
 # for a test PC. CI runs it. In Windows PowerShell 5.1 as administrator:
 #   .\scripts\build.ps1; .\scripts\smoke.ps1 -Force
-param([switch]$Force, [string]$Bin = 'bin', [string]$Shots = 'bin\smoke')
+# With -Container IMAGE (Docker for Windows containers, an image with this PC's
+# version of Windows) a supporter with a network address of its own comes in
+# through this PC's firewall as well.
+param([switch]$Force, [string]$Container, [string]$Bin = 'bin', [string]$Shots = 'bin\smoke')
 $ErrorActionPreference = 'Stop'
 if (-not $Force) { throw 'This installs and removes NewHelp on this PC. Add -Force on a test PC.' }
 $installed = Join-Path $env:ProgramFiles 'NewHelp'
@@ -165,9 +168,6 @@ try {
     Assert ((Get-Service NewHelp).Status -eq 'Running') 'the service runs'
     $rules = Get-Rule $lanRule
     Assert ($rules.Count -eq 2) 'the installed program has its firewall rule'
-    #DBG
-    (Get-Item 'HKLM:\SYSTEM\CurrentControlSet\Services\SharedAccess\Parameters\FirewallPolicy\FirewallRules').GetValueNames() | ForEach-Object { $v = Get-ItemPropertyValue 'HKLM:\SYSTEM\CurrentControlSet\Services\SharedAccess\Parameters\FirewallPolicy\FirewallRules' $_; if ($v -match 'NewHelp') { Write-Host "$_ $v" } }
-    #/DBG
     $null = Tool 'end_session' @{ session = $session }
     Click '^Close$|^OK$' 10
     if (-not $helper.WaitForExit(15000)) { Write-Host '    (the window is still open)'; $helper.CloseMainWindow() | Out-Null; $null = $helper.WaitForExit(15000) }
@@ -215,6 +215,26 @@ try {
     $log = "$env:ProgramData\NewHelp\activity.log"
     Assert (Test-Path $log) 'the activity log stays'
     Get-Content $log -Encoding UTF8 | ForEach-Object { Write-Host "    log: $_" }
+
+    if ($Container) {
+        Step 'A supporter on another host in the network'
+        $docker = 'run', '--rm', '-i', '-v', "${Bin}:C:\nh:ro", $Container, 'C:\nh\supporter.exe'
+        $helper = Start-Process "$Bin\NewHelp.exe" '--lang en' -PassThru
+        Click '^Get help now'
+        $code = (Wait-Element '^\d{4}\s\d{4}$').Current.Name -replace '\D', ''
+        $list = (& docker @docker nearby) -join "`n"
+        Write-Host "    answer: $list"
+        Assert ($list -match $code.Substring(0, 4)) 'the PC is found from there'
+        Set-Content "$Shots\in.txt" "[Net.Dns]::GetHostName()`n.`nexit" -Encoding Ascii
+        $shell = Start-Process docker (($docker + 'shell', $code) -join ' ') -PassThru -NoNewWindow -RedirectStandardInput "$Shots\in.txt" -RedirectStandardOutput "$Shots\out.txt"
+        Click '^(Yes|Allow)$'
+        Assert ($shell.WaitForExit(60000)) 'the session ends'
+        $out = Get-Content "$Shots\out.txt" -Raw
+        Write-Host "    answer: $out"
+        Assert ($out -match [regex]::Escape([Net.Dns]::GetHostName())) 'a script runs from there'
+        Click '^Close$|^OK$' 10
+        $null = $helper.WaitForExit(15000)
+    }
     Write-Host 'All good.' -ForegroundColor Green
 } catch {
     Write-Host $_ -ForegroundColor Red

@@ -34,7 +34,7 @@ jobs:
   # their windows.
   smoke:
     runs-on: windows-latest
-    timeout-minutes: 30
+    timeout-minutes: 45
     defaults:
       run:
         shell: powershell
@@ -51,43 +51,13 @@ jobs:
           if ($LASTEXITCODE -ne 0) { throw 'THIRD_PARTY_NOTICES.txt is out of date: run scripts\notices.ps1 and commit it.' }
       - name: Smoke test
         if: ${{ !cancelled() }}
-        run: .\scripts\smoke.ps1 -Force
+        run: .\scripts\smoke.ps1 -Force -Container mcr.microsoft.com/windows/servercore:ltsc2025
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         if: ${{ !cancelled() }}
         with:
           name: smoke-screens
           path: bin/smoke
           retention-days: 7
-
-  tmp-upgrade:
-    runs-on: windows-latest
-    timeout-minutes: 45
-    defaults:
-      run:
-        shell: powershell
-    steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with:
-          persist-credentials: false
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with:
-          persist-credentials: false
-          ref: main
-          path: old
-      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
-        with:
-          go-version-file: old/go.mod
-          cache: false
-      - run: Set-DisplayResolution -Width 1920 -Height 1080 -Force
-      - run: |
-          cargo run -q -p nhsign -- keygen --out k
-          $env:NEWHELP_RELEASE_PUB = (Get-Content k\release.pub -Raw).Trim()
-          $env:NEWHELP_RELEASE_KEY = "$pwd\k\release.key"
-          $env:NEWHELP_RELAY = 'ws://127.0.0.1:8080'
-          .\scripts\build.ps1 -Release -Version 1.0.1
-          cd old
-          .\scripts\build.ps1 -Version 1.0.0
-      - run: .\scripts\tmp-upgrade.ps1
 
   linux:
     runs-on: ubuntu-latest
