@@ -8,3 +8,4 @@ release.key
 .superpowers/
 # generated Windows resources (build.ps1)
 *.syso
+/target/

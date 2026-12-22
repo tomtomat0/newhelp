@@ -1,0 +1,841 @@
+//! Finding and connecting PCs in the local network, with no relay, account or
+//! setup.
+//!
+//! The helped PC is the one that listens (it runs with administrator rights
+//! and can open the Windows firewall for itself); the supporter only makes
+//! outgoing connections.
+//!
+//! **Finding.** The supporter sends a small JSON question over UDP to port
+//! [`PORT`]: by broadcast and multicast, and, if nobody answers, to each
+//! address of small networks (some access points drop the first two; and an
+//! answer to a packet sent straight to a PC always passes the supporter's
+//! firewall). A PC that offers what is asked for answers with its TCP port.
+//! Questions name either a code's channel (its first 4 digits, which are not
+//! secret) or a hash of a device ID with a fresh nonce, so listening on the
+//! network does not reveal which PCs a supporter can reach.
+//!
+//! **Connecting.** Over TCP, a hello from the supporter says what it wants,
+//! the PC answers, and from then on both exchange the same end-to-end
+//! encrypted messages as through a relay: the code's secret half or the
+//! pinned keys authenticate both sides, so nothing found here has to be
+//! trusted. The supporter's name in the hello is only a claim, and the
+//! helpee is told so.
+//!
+//! Frames are a 4-byte big-endian length, a kind byte, and data. A message is
+//! split into chunks; both sides ping, and a connection silent for
+//! [`DEAD_AFTER`] is over.
+
+use crate::{
+    textsafe,
+    transport::{ConnError, DynConn, MsgConn},
+    CancellationToken,
+};
+use async_trait::async_trait;
+use futures_util::{future::join_all, SinkExt, StreamExt};
+use rand::RngCore;
+use serde::{Deserialize, Serialize};
+use sha2::{Digest, Sha256};
+use socket2::{Domain, Protocol, Socket, Type};
+use std::{
+    collections::HashMap,
+    io,
+    net::{IpAddr, Ipv4Addr, SocketAddr, SocketAddrV4},
+    sync::{Arc, Mutex as StdMutex},
+    time::{Duration, Instant},
+};
+use tokio::{
+    net::{
+        tcp::{OwnedReadHalf, OwnedWriteHalf},
+        TcpListener, TcpStream, UdpSocket,
+    },
+    sync::{mpsc, Mutex, Notify, Semaphore},
+};
+use tokio_util::{
+    bytes::Bytes,
+    codec::{FramedRead, FramedWrite, LengthDelimitedCodec},
+};
+
+/// The UDP port of the questions. `NEWHELP_LAN_PORT` overrides it, for tests.
+pub const PORT: u16 = 47821;
+
+/// The multicast group of the questions (organization-local scope).
+pub const GROUP: Ipv4Addr = Ipv4Addr::new(239, 255, 78, 72);
+
+/// How long a search for a code or a PC takes at most by default.
+pub const FIND_TIMEOUT: Duration = Duration::from_millis(2000);
+
+/// The protocol version in every message.
+const VERSION: u32 = 1;
+
+const MAX_DATAGRAM: usize = 1400;
+const MAX_HELLO: usize = 4096;
+const HELLO_TIMEOUT: Duration = Duration::from_secs(10);
+const CONNECT_TIMEOUT: Duration = Duration::from_secs(5);
+const PING_EVERY: Duration = Duration::from_secs(10);
+/// A connection on which nothing arrived for this long is over.
+pub const DEAD_AFTER: Duration = Duration::from_secs(30);
+const CLOSE_WAIT: Duration = Duration::from_secs(5);
+/// Connections that have not said yet what they want, at most.
+const MAX_PENDING: usize = 16;
+/// Answers per second, at most.
+const MAX_ANSWERS: u32 = 100;
+/// Device tags in one question, at most (so that it fits a datagram).
+const MAX_TAGS: usize = 24;
+/// Networks of up to this many addresses are asked one by one.
+const MAX_SWEEP: u32 = 1024;
+const MAX_NAME: usize = 80;
+
+/// The port in use: [`PORT`] or `NEWHELP_LAN_PORT`.
+pub fn port() -> u16 {
+    std::env::var("NEWHELP_LAN_PORT").ok().and_then(|p| p.parse().ok()).unwrap_or(PORT)
+}
+
+#[derive(Debug, Serialize, Deserialize)]
+struct Question {
+    nh: u32,
+    /// "code", "device" or "nearby".
+    ask: String,
+    /// Echoed in the answers; also the nonce of the tags.
+    id: String,
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    channel: String,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    tags: Vec<String>,
+}
+
+#[derive(Debug, Serialize, Deserialize)]
+struct Found {
+    nh: u32,
+    id: String,
+    /// The TCP port.
+    port: u16,
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    channel: String,
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    tag: String,
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    computer: String,
+}
+
+#[derive(Debug, Default, Serialize, Deserialize)]
+struct TcpHello {
+    nh: u32,
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    channel: String,
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    device: String,
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    supporter: String,
+}
+
+#[derive(Debug, Default, Serialize, Deserialize)]
+struct TcpAnswer {
+    ok: bool,
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    error: String,
+}
+
+/// What stands for a device ID in a question with ID `nonce`.
+fn device_tag(nonce: &str, device_id: &str) -> String {
+    let mut h = Sha256::new();
+    h.update(b"nh-lan-device-v1\0");
+    h.update(nonce.as_bytes());
+    h.update(b"\0");
+    h.update(device_id.as_bytes());
+    hex::encode(&h.finalize()[..16])
+}
+
+/// This PC's IPv4 networks: address, prefix length.
+fn networks() -> Vec<(Ipv4Addr, u8)> {
+    let Ok(ifs) = if_addrs::get_if_addrs() else { return vec![] };
+    ifs.into_iter()
+        .filter_map(|i| match i.addr {
+            if_addrs::IfAddr::V4(a) if !a.ip.is_unspecified() => Some((a.ip, u32::from(a.netmask).count_ones() as u8)),
+            _ => None,
+        })
+        .collect()
+}
+
+fn mask(prefix: u8) -> u32 {
+    u32::MAX.checked_shl(32 - u32::from(prefix)).unwrap_or(0)
+}
+
+fn in_network(ip: Ipv4Addr, (net, prefix): (Ipv4Addr, u8)) -> bool {
+    prefix > 0 && (u32::from(ip) ^ u32::from(net)) & mask(prefix) == 0
+}
+
+/// Whether `ip` is this PC or in one of the networks it is directly in. Both
+/// ends talk to nobody else, whatever a firewall lets through.
+fn is_local(ip: IpAddr) -> bool {
+    match ip.to_canonical() {
+        IpAddr::V4(ip) => ip.is_loopback() || networks().into_iter().any(|n| in_network(ip, n)),
+        IpAddr::V6(_) => false,
+    }
+}
+
+// ---------------------------------------------------------------- the helped PC
+
+/// A supporter that connected for something offered. Nothing is proved yet:
+/// the handshake comes next, and `supporter` is only what they call
+/// themselves (printable, at most 80 characters, maybe "").
+pub struct Peer {
+    pub conn: DynConn,
+    pub supporter: String,
+    pub addr: SocketAddr,
+}
+
+/// What a [`Host`] offers: a code (by its channel) or this PC itself (by its
+/// device ID).
+#[derive(Clone, Debug, PartialEq, Eq, Hash)]
+pub enum Offer {
+    Code { channel: String },
+    Device { id: String },
+}
+
+struct Shared {
+    computer: String,
+    tcp_port: u16,
+    offers: StdMutex<HashMap<Offer, mpsc::Sender<Peer>>>,
+}
+
+/// Answers questions and accepts connections from the local network until it
+/// is dropped. Several may run on one PC (the service and a one-time helper).
+pub struct Host {
+    shared: Arc<Shared>,
+    stop: CancellationToken,
+}
+
+impl Drop for Host {
+    fn drop(&mut self) {
+        self.stop.cancel();
+    }
+}
+
+/// Something a [`Host`] offers, until this is dropped.
+pub struct Offered {
+    offer: Offer,
+    rx: mpsc::Receiver<Peer>,
+    shared: Arc<Shared>,
+}
+
+impl Drop for Offered {
+    fn drop(&mut self) {
+        self.shared.offers.lock().unwrap().remove(&self.offer);
+    }
+}
+
+impl Offered {
+    /// The next supporter to connect for it. A code is taken by the first
+    /// one: further connections for it are refused.
+    pub async fn next(&mut self) -> Peer {
+        match self.rx.recv().await {
+            Some(p) => p,
+            None => std::future::pending().await, // taken before, or offered anew
+        }
+    }
+}
+
+impl Host {
+    /// Starts listening. `computer` is the name shown to supporters looking
+    /// for nearby PCs that wait with a code. `port` is the UDP port (see
+    /// [`port`]). On Windows, allow this program in the firewall first, or
+    /// Windows asks the user.
+    pub async fn start(computer: &str, port: u16) -> io::Result<Host> {
+        let tcp = TcpListener::bind((Ipv4Addr::UNSPECIFIED, 0)).await?;
+        let udp = listen_udp(port)?;
+        let shared = Arc::new(Shared {
+            computer: textsafe::cut(computer, MAX_NAME),
+            tcp_port: tcp.local_addr()?.port(),
+            offers: StdMutex::default(),
+        });
+        let stop = CancellationToken::new();
+        tokio::spawn(stop.clone().run_until_cancelled_owned(answer_questions(udp, shared.clone())));
+        tokio::spawn(stop.clone().run_until_cancelled_owned(accept_connections(tcp, shared.clone())));
+        Ok(Host { shared, stop })
+    }
+
+    /// Offers `offer` until the result is dropped. Offering the same thing
+    /// again replaces the earlier offer.
+    pub fn offer(&self, offer: Offer) -> Offered {
+        let (tx, rx) = mpsc::channel(4);
+        self.shared.offers.lock().unwrap().insert(offer.clone(), tx);
+        Offered { offer, rx, shared: self.shared.clone() }
+    }
+}
+
+fn listen_udp(port: u16) -> io::Result<UdpSocket> {
+    let s = Socket::new(Domain::IPV4, Type::DGRAM, Some(Protocol::UDP))?;
+    // The service and a one-time helper both listen; each gets broadcasts.
+    s.set_reuse_address(true)?;
+    s.set_nonblocking(true)?;
+    s.bind(&SocketAddrV4::new(Ipv4Addr::UNSPECIFIED, port).into())?;
+    UdpSocket::from_std(s.into())
+}
+
+async fn answer_questions(udp: UdpSocket, shared: Arc<Shared>) {
+    let mut buf = [0u8; 2048];
+    let mut rejoin = tokio::time::interval(Duration::from_secs(30));
+    let (mut second, mut answers) = (Instant::now(), 0);
+    loop {
+        let (n, from) = tokio::select! {
+            _ = rejoin.tick() => {
+                // Networks come and go; joining twice is an error to ignore.
+                for (ip, _) in networks() {
+                    let _ = udp.join_multicast_v4(GROUP, ip);
+                }
+                continue;
+            }
+            r = udp.recv_from(&mut buf) => match r {
+                Ok(x) => x,
+                Err(_) => {
+                    // On Windows also "port unreachable" of an earlier answer.
+                    tokio::time::sleep(Duration::from_millis(20)).await;
+                    continue;
+                }
+            },
+        };
+        let Ok(q) = serde_json::from_slice::<Question>(&buf[..n]) else { continue };
+        if q.nh != VERSION || q.id.len() > 64 {
+            continue;
+        }
+        let Some(mut a) = shared.answer(&q) else { continue };
+        if second.elapsed() > Duration::from_secs(1) {
+            (second, answers) = (Instant::now(), 0);
+        }
+        answers += 1;
+        if answers > MAX_ANSWERS || !is_local(from.ip()) {
+            continue;
+        }
+        a.id = q.id;
+        let _ = udp.send_to(&serde_json::to_vec(&a).expect("plain strings"), from).await;
+    }
+}
+
+impl Shared {
+    fn answer(&self, q: &Question) -> Option<Found> {
+        let offers = self.offers.lock().unwrap();
+        let mut a = Found { nh: VERSION, id: String::new(), port: self.tcp_port, channel: String::new(), tag: String::new(), computer: String::new() };
+        match q.ask.as_str() {
+            "code" => {
+                offers.contains_key(&Offer::Code { channel: q.channel.clone() }).then_some(())?;
+                a.computer = self.computer.clone();
+            }
+            "nearby" => {
+                a.channel = offers.keys().find_map(|o| match o {
+                    Offer::Code { channel } => Some(channel.clone()),
+                    Offer::Device { .. } => None,
+                })?;
+                a.computer = self.computer.clone();
+            }
+            "device" => {
+                a.tag = offers.keys().find_map(|o| match o {
+                    Offer::Device { id } => Some(device_tag(&q.id, id)).filter(|t| q.tags.contains(t)),
+                    Offer::Code { .. } => None,
+                })?;
+            }
+            _ => return None,
+        }
+        Some(a)
+    }
+}
+
+async fn accept_connections(tcp: TcpListener, shared: Arc<Shared>) {
+    let pending = Arc::new(Semaphore::new(MAX_PENDING));
+    loop {
+        let Ok((s, addr)) = tcp.accept().await else {
+            tokio::time::sleep(Duration::from_millis(100)).await;
+            continue;
+        };
+        let Ok(permit) = pending.clone().try_acquire_owned() else { continue };
+        if !is_local(addr.ip()) {
+            continue;
+        }
+        let shared = shared.clone();
+        tokio::spawn(async move {
+            let _permit = permit;
+            let _ = tokio::time::timeout(HELLO_TIMEOUT, greet(s, addr, shared)).await;
+        });
+    }
+}
+
+/// Reads the hello and hands the connection to whoever offers what it asks for.
+async fn greet(s: TcpStream, addr: SocketAddr, shared: Arc<Shared>) -> Option<()> {
+    let conn = LanConn::new(s, MAX_HELLO);
+    let hello: TcpHello = serde_json::from_slice(&conn.read().await.ok()?).ok()?;
+    if hello.nh != VERSION {
+        return None;
+    }
+    let slot = {
+        let mut offers = shared.offers.lock().unwrap();
+        if hello.device.is_empty() {
+            // The first one takes the code.
+            offers.remove(&Offer::Code { channel: hello.channel }).and_then(|tx| tx.try_reserve_owned().ok())
+        } else {
+            offers.get(&Offer::Device { id: hello.device }).and_then(|tx| tx.clone().try_reserve_owned().ok())
+        }
+    };
+    let answer = |ok, error: &str| serde_json::to_vec(&TcpAnswer { ok, error: error.into() }).expect("plain strings");
+    let Some(slot) = slot else {
+        conn.write(&answer(false, "not_found")).await.ok()?;
+        conn.close().await;
+        return None;
+    };
+    conn.write(&answer(true, "")).await.ok()?;
+    conn.max.store(crate::transport::MAX_MESSAGE, std::sync::atomic::Ordering::Relaxed);
+    slot.send(Peer { conn: Arc::new(conn), supporter: textsafe::cut(&hello.supporter, MAX_NAME), addr });
+    Some(())
+}
+
+// ---------------------------------------------------------------- the supporter
+
+#[derive(Debug, thiserror::Error)]
+pub enum LanError {
+    /// The PC no longer offers what was asked for (the code was just used).
+    #[error("the PC in the local network no longer waits with this code")]
+    NotOffered,
+    #[error("connect in the local network: {0}")]
+    Conn(String),
+}
+
+/// A PC that waits with a code, for the supporter to recognise.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Nearby {
+    pub computer: String,
+    /// The first half of its code.
+    pub channel: String,
+    pub addr: SocketAddr,
+}
+
+/// Looks for PCs in the local network.
+#[derive(Clone, Debug)]
+pub struct Finder {
+    pub port: u16,
+    pub timeout: Duration,
+}
+
+impl Default for Finder {
+    fn default() -> Self {
+        Finder { port: port(), timeout: FIND_TIMEOUT }
+    }
+}
+
+impl Finder {
+    /// The PCs waiting with a code on `channel`: usually one, or none after
+    /// [`Finder::timeout`]. Anyone in the network can answer, so try each.
+    pub async fn code(&self, channel: &str) -> Vec<SocketAddr> {
+        let q = Question { ask: "code".into(), channel: channel.into(), ..self.question() };
+        self.ask(&q, |found| !found.is_empty()).await.into_iter().map(|(addr, _)| addr).collect()
+    }
+
+    /// Where the PC with that device ID may be. Anyone can claim to be it;
+    /// the handshake shows.
+    pub async fn device(&self, id: &str) -> Vec<SocketAddr> {
+        let mut q = Question { ask: "device".into(), ..self.question() };
+        q.tags = vec![device_tag(&q.id, id)];
+        self.ask(&q, |found| !found.is_empty()).await.into_iter().map(|(addr, _)| addr).collect()
+    }
+
+    /// Which of the PCs with these device IDs seem to be in the local network.
+    pub async fn devices(&self, ids: &[String]) -> Vec<String> {
+        join_all(ids.chunks(MAX_TAGS).map(|ids| async move {
+            let mut q = Question { ask: "device".into(), ..self.question() };
+            q.tags = ids.iter().map(|id| device_tag(&q.id, id)).collect();
+            let found = self.ask(&q, |found| found.len() >= ids.len()).await;
+            ids.iter().zip(&q.tags).filter(|(_, t)| found.iter().any(|(_, f)| f.tag == **t)).map(|(id, _)| id.clone()).collect::<Vec<_>>()
+        }))
+        .await
+        .concat()
+    }
+
+    /// Every PC in the local network that waits with a code.
+    pub async fn nearby(&self) -> Vec<Nearby> {
+        let q = Question { ask: "nearby".into(), ..self.question() };
+        let mut v: Vec<_> = self
+            .ask(&q, |_| false)
+            .await
+            .into_iter()
+            .filter(|(_, f)| f.channel.len() == 4 && f.channel.bytes().all(|b| b.is_ascii_digit()))
+            .map(|(addr, f)| Nearby { computer: textsafe::cut(&f.computer, MAX_NAME), channel: f.channel, addr })
+            .collect();
+        v.sort_by(|a, b| (&a.computer, &a.channel).cmp(&(&b.computer, &b.channel)));
+        v.dedup_by(|a, b| (&a.computer, &a.channel, a.addr.port()) == (&b.computer, &b.channel, b.addr.port()));
+        v
+    }
+
+    fn question(&self) -> Question {
+        let mut id = [0u8; 16];
+        rand::rng().fill_bytes(&mut id);
+        Question { nh: VERSION, ask: String::new(), id: hex::encode(id), channel: String::new(), tags: vec![] }
+    }
+
+    /// Asks the network until `enough` answers have come (then a moment
+    /// longer, for others) or the timeout.
+    async fn ask(&self, q: &Question, enough: impl Fn(&[(SocketAddr, Found)]) -> bool) -> Vec<(SocketAddr, Found)> {
+        let msg = Arc::new(serde_json::to_vec(q).expect("plain strings"));
+        debug_assert!(msg.len() <= MAX_DATAGRAM);
+        let (tx, mut rx) = mpsc::channel::<(SocketAddr, Found)>(64);
+        // Whether anyone answered: no need to ask one by one then.
+        let answered = CancellationToken::new();
+        let mut nets = networks();
+        if !nets.iter().any(|(ip, _)| ip.is_loopback()) {
+            nets.push((Ipv4Addr::LOCALHOST, 8));
+        }
+        let mut tasks = tokio::task::JoinSet::new();
+        for net in nets {
+            let (msg, tx, port, id, answered) = (msg.clone(), tx.clone(), self.port, q.id.clone(), answered.clone());
+            tasks.spawn(async move {
+                if let Ok(s) = ask_socket(net.0) {
+                    tokio::join!(send_questions(&s, net, port, &msg, &answered), read_answers(&s, &id, &tx));
+                }
+            });
+        }
+        drop(tx);
+
+        let mut found: Vec<(SocketAddr, Found)> = Vec::new();
+        let mut deadline = tokio::time::Instant::now() + self.timeout;
+        while let Ok(Some((addr, f))) = tokio::time::timeout_at(deadline, rx.recv()).await {
+            answered.cancel();
+            if found.len() < 256 && !found.iter().any(|(a, _)| *a == addr) {
+                found.push((addr, f));
+                if enough(&found) {
+                    deadline = deadline.min(tokio::time::Instant::now() + Duration::from_millis(100));
+                }
+            }
+        }
+        found
+    }
+}
+
+fn ask_socket(ip: Ipv4Addr) -> io::Result<UdpSocket> {
+    let s = Socket::new(Domain::IPV4, Type::DGRAM, Some(Protocol::UDP))?;
+    s.set_nonblocking(true)?;
+    s.bind(&SocketAddrV4::new(ip, 0).into())?;
+    let _ = s.set_broadcast(true);
+    let _ = s.set_multicast_if_v4(&ip);
+    let _ = s.set_multicast_loop_v4(true); // a helper on this same PC
+    let _ = s.set_multicast_ttl_v4(1);
+    UdpSocket::from_std(s.into())
+}
+
+async fn send_questions(s: &UdpSocket, (ip, prefix): (Ipv4Addr, u8), port: u16, msg: &[u8], answered: &CancellationToken) {
+    if ip.is_loopback() {
+        let _ = s.send_to(msg, (ip, port)).await;
+        return;
+    }
+    let (net, broadcast) = (u32::from(ip) & mask(prefix), Ipv4Addr::from(u32::from(ip) | !mask(prefix)));
+    for wait in [0, 250, 350] {
+        tokio::time::sleep(Duration::from_millis(wait)).await;
+        for to in [GROUP, broadcast, Ipv4Addr::BROADCAST] {
+            let _ = s.send_to(msg, (to, port)).await;
+        }
+    }
+    if answered.is_cancelled() || prefix >= 31 || !mask(prefix) >= MAX_SWEEP {
+        return;
+    }
+    for (i, host) in (1..!mask(prefix)).enumerate() {
+        if answered.is_cancelled() {
+            return;
+        }
+        let _ = s.send_to(msg, (Ipv4Addr::from(net + host), port)).await;
+        if i % 32 == 31 {
+            tokio::time::sleep(Duration::from_millis(5)).await;
+        }
+    }
+}
+
+async fn read_answers(s: &UdpSocket, id: &str, tx: &mpsc::Sender<(SocketAddr, Found)>) {
+    let mut buf = [0u8; 2048];
+    loop {
+        match s.recv_from(&mut buf).await {
+            Ok((n, from)) => {
+                if let Ok(f) = serde_json::from_slice::<Found>(&buf[..n]) {
+                    if f.nh == VERSION && f.id == id && f.port != 0 && is_local(from.ip()) && tx.send((SocketAddr::new(from.ip(), f.port), f)).await.is_err() {
+                        return;
+                    }
+                }
+            }
+            // On Windows "port unreachable" of an earlier question.
+            Err(_) => tokio::time::sleep(Duration::from_millis(5)).await,
+        }
+    }
+}
+
+/// Connects to a PC found with [`Finder::code`], taking its code. `supporter`
+/// is the name shown to the helpee.
+pub async fn dial_code(addr: SocketAddr, channel: &str, supporter: &str) -> Result<DynConn, LanError> {
+    dial(addr, TcpHello { nh: VERSION, channel: channel.into(), supporter: supporter.into(), ..Default::default() }).await
+}
+
+/// Connects to a PC found with [`Finder::device`].
+pub async fn dial_device(addr: SocketAddr, id: &str) -> Result<DynConn, LanError> {
+    dial(addr, TcpHello { nh: VERSION, device: id.into(), ..Default::default() }).await
+}
+
+async fn dial(addr: SocketAddr, hello: TcpHello) -> Result<DynConn, LanError> {
+    let err = |e: &dyn std::fmt::Display| LanError::Conn(e.to_string());
+    let connect = async {
+        let s = TcpStream::connect(addr).await.map_err(|e| err(&e))?;
+        let conn = LanConn::new(s, MAX_HELLO);
+        conn.write(&serde_json::to_vec(&hello).expect("plain strings")).await.map_err(|e| err(&e))?;
+        let a: TcpAnswer = serde_json::from_slice(&conn.read().await.map_err(|e| err(&e))?).map_err(|e| err(&e))?;
+        if !a.ok {
+            return Err(LanError::NotOffered);
+        }
+        conn.max.store(crate::transport::MAX_MESSAGE, std::sync::atomic::Ordering::Relaxed);
+        Ok(Arc::new(conn) as DynConn)
+    };
+    tokio::time::timeout(CONNECT_TIMEOUT, connect).await.map_err(|_| LanError::Conn("timed out".into()))?
+}
+
+// ---------------------------------------------------------------- the connection
+
+const CHUNK: usize = 64 << 10;
+
+/// Frame kinds.
+const LAST: u8 = 0; // the last (or only) chunk of a message
+const PING: u8 = 1;
+const PONG: u8 = 2;
+const MORE: u8 = 3; // a chunk with more to come
+
+type Writer = FramedWrite<OwnedWriteHalf, LengthDelimitedCodec>;
+
+/// A [`MsgConn`] over TCP with keepalive. Dropping it closes the socket.
+struct LanConn {
+    tx: Arc<Mutex<Writer>>,
+    rx: Mutex<mpsc::Receiver<Result<Vec<u8>, ConnError>>>,
+    /// The largest message; small until both sides know what this is about.
+    max: Arc<std::sync::atomic::AtomicUsize>,
+    /// close() was called.
+    closed: CancellationToken,
+    /// The tasks and the socket go.
+    stop: CancellationToken,
+    /// The reader has seen the end of the connection.
+    ended: CancellationToken,
+}
+
+impl Drop for LanConn {
+    fn drop(&mut self) {
+        self.stop.cancel();
+    }
+}
+
+impl LanConn {
+    fn new(s: TcpStream, max: usize) -> LanConn {
+        let _ = s.set_nodelay(true);
+        let (r, w) = s.into_split();
+        let codec = LengthDelimitedCodec::builder().max_frame_length(CHUNK + 1).new_codec();
+        let tx = Arc::new(Mutex::new(FramedWrite::new(w, codec.clone())));
+        let (msg_tx, msg_rx) = mpsc::channel(4);
+        let c = LanConn {
+            tx: tx.clone(),
+            rx: Mutex::new(msg_rx),
+            max: Arc::new(max.into()),
+            closed: CancellationToken::new(),
+            stop: CancellationToken::new(),
+            ended: CancellationToken::new(),
+        };
+        let pong = Arc::new(Notify::new());
+        tokio::spawn({
+            let (max, closed, pong, ended) = (c.max.clone(), c.closed.clone(), pong.clone(), c.ended.clone().drop_guard());
+            c.stop.clone().run_until_cancelled_owned(async move {
+                let _ended = ended;
+                if let Err(e) = read_frames(FramedRead::new(r, codec), &max, &closed, &pong, &msg_tx).await {
+                    tokio::select! {
+                        _ = msg_tx.send(Err(e)) => {}
+                        _ = closed.cancelled() => {}
+                    }
+                }
+            })
+        });
+        // Control frames have a task of their own: the reader must never wait
+        // for a write.
+        tokio::spawn(c.closed.child_token().run_until_cancelled_owned(c.stop.clone().run_until_cancelled_owned({
+            let ended = c.ended.clone();
+            async move {
+                loop {
+                    let kind = tokio::select! {
+                        _ = ended.cancelled() => return,
+                        _ = tokio::time::sleep(PING_EVERY) => PING,
+                        _ = pong.notified() => PONG,
+                    };
+                    if tx.lock().await.send(Bytes::from(vec![kind])).await.is_err() {
+                        return;
+                    }
+                }
+            }
+        })));
+        c
+    }
+}
+
+async fn read_frames(
+    mut r: FramedRead<OwnedReadHalf, LengthDelimitedCodec>,
+    max: &std::sync::atomic::AtomicUsize,
+    closed: &CancellationToken,
+    pong: &Notify,
+    out: &mpsc::Sender<Result<Vec<u8>, ConnError>>,
+) -> Result<(), ConnError> {
+    let mut msg = Vec::new();
+    loop {
+        let f = match tokio::time::timeout(DEAD_AFTER, r.next()).await {
+            Err(_) => return Err(ConnError::Other("the other side no longer answers".into())),
+            Ok(None) => return Err(ConnError::Closed),
+            Ok(Some(f)) => f?,
+        };
+        let (Some(&kind), data) = (f.first(), f.get(1..).unwrap_or_default()) else {
+            return Err(ConnError::Other("empty frame".into()));
+        };
+        match kind {
+            PING => pong.notify_one(),
+            PONG => {}
+            LAST | MORE => {
+                if closed.is_cancelled() {
+                    continue; // only waiting for the end
+                }
+                msg.extend_from_slice(data);
+                if msg.len() > max.load(std::sync::atomic::Ordering::Relaxed) {
+                    return Err(ConnError::TooLarge(msg.len()));
+                }
+                if kind == LAST {
+                    tokio::select! {
+                        r = out.send(Ok(std::mem::take(&mut msg))) => if r.is_err() { return Ok(()) },
+                        _ = closed.cancelled() => {}
+                    }
+                }
+            }
+            k => return Err(ConnError::Other(format!("unknown frame kind {k}"))),
+        }
+    }
+}
+
+#[async_trait]
+impl MsgConn for LanConn {
+    async fn read(&self) -> Result<Vec<u8>, ConnError> {
+        tokio::select! {
+            biased;
+            _ = self.closed.cancelled() => Err(ConnError::Closed),
+            m = async { self.rx.lock().await.recv().await } => m.unwrap_or(Err(ConnError::Closed)),
+        }
+    }
+
+    async fn write(&self, b: &[u8]) -> Result<(), ConnError> {
+        if b.len() > self.max.load(std::sync::atomic::Ordering::Relaxed) {
+            return Err(ConnError::TooLarge(b.len()));
+        }
+        let write = async {
+            let mut tx = self.tx.lock().await;
+            let mut chunks = b.chunks(CHUNK).peekable();
+            if chunks.peek().is_none() {
+                return tx.send(Bytes::from(vec![LAST])).await;
+            }
+            while let Some(c) = chunks.next() {
+                let kind = if chunks.peek().is_some() { MORE } else { LAST };
+                tx.send(Bytes::from([&[kind], c].concat())).await?;
+            }
+            Ok::<(), io::Error>(())
+        };
+        tokio::select! {
+            biased;
+            _ = self.closed.cancelled() => Err(ConnError::Closed),
+            _ = self.ended.cancelled() => Err(ConnError::Closed), // also a dead peer that blocks the write
+            r = write => Ok(r?),
+        }
+    }
+
+    async fn close(&self) {
+        self.closed.cancel();
+        // Closing the socket with data unread could cut off what was sent:
+        // say that this side is done and wait for the other side's end.
+        let _ = tokio::time::timeout(CLOSE_WAIT, async {
+            let _ = SinkExt::<Bytes>::close(&mut *self.tx.lock().await).await;
+            self.ended.cancelled().await;
+        })
+        .await;
+        self.stop.cancel();
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// A port no other test uses: they run at the same time.
+    fn free_port() -> u16 {
+        std::net::UdpSocket::bind("0.0.0.0:0").unwrap().local_addr().unwrap().port()
+    }
+
+    #[tokio::test]
+    async fn finds_connects_and_takes_the_code_once() {
+        let port = free_port();
+        let (h1, h2) = (Host::start("PC-1\n", port).await.unwrap(), Host::start("PC-2", port).await.unwrap());
+        let mut code = h1.offer(Offer::Code { channel: "4829".into() });
+        let mut dev = h2.offer(Offer::Device { id: "d1".into() });
+        let f = Finder { port, timeout: Duration::from_millis(1500) };
+
+        let near = f.nearby().await;
+        assert_eq!(near.iter().map(|n| (n.computer.as_str(), n.channel.as_str())).collect::<Vec<_>>(), [("PC-1", "4829")]);
+        assert_eq!(f.devices(&["d0".into(), "d1".into()]).await, ["d1"]);
+        assert!(Finder { timeout: Duration::from_millis(300), ..f.clone() }.code("0000").await.is_empty());
+
+        let addrs = f.code("4829").await;
+        let c = dial_code(addrs[0], "4829", "Tom\u{202E}").await.unwrap();
+        let p = code.next().await;
+        assert_eq!(p.supporter, "Tom");
+        // Large messages both ways at once.
+        let big = vec![7u8; 5 << 20];
+        let (a, b, x, y) = tokio::join!(c.write(&big), p.conn.write(&big), c.read(), p.conn.read());
+        a.unwrap();
+        b.unwrap();
+        assert!(x.unwrap() == big && y.unwrap() == big);
+        assert!(matches!(dial_code(addrs[0], "4829", "Eve").await, Err(LanError::NotOffered)));
+
+        // What was written before the close arrives.
+        c.write(b"bye").await.unwrap();
+        let c2 = c.clone();
+        let closing = tokio::spawn(async move { c2.close().await });
+        assert_eq!(p.conn.read().await.unwrap(), b"bye");
+        assert!(matches!(p.conn.read().await, Err(ConnError::Closed)));
+        p.conn.close().await;
+        closing.await.unwrap();
+        assert!(c.write(b"x").await.is_err());
+
+        for _ in 0..2 {
+            let d = dial_device(f.device("d1").await[0], "d1").await.unwrap();
+            d.write(b"m1").await.unwrap();
+            assert_eq!(dev.next().await.conn.read().await.unwrap(), b"m1");
+        }
+        drop(dev);
+        assert!(Finder { timeout: Duration::from_millis(300), ..f }.device("d1").await.is_empty());
+    }
+
+    #[tokio::test]
+    async fn strangers_cannot_send_much() {
+        let port = free_port();
+        let h = Host::start("PC", port).await.unwrap();
+        let _code = h.offer(Offer::Code { channel: "1111".into() });
+        let s = TcpStream::connect(("127.0.0.1", h.shared.tcp_port)).await.unwrap();
+        let c = LanConn::new(s, 1 << 20);
+        c.write(&vec![b'x'; MAX_HELLO + 1]).await.unwrap();
+        assert!(c.read().await.is_err());
+        // The code is still there.
+        dial_code(([127, 0, 0, 1], h.shared.tcp_port).into(), "1111", "").await.unwrap();
+    }
+
+    #[test]
+    fn local_networks() {
+        let net = (Ipv4Addr::new(192, 168, 1, 7), 24);
+        assert!(in_network(Ipv4Addr::new(192, 168, 1, 200), net));
+        assert!(!in_network(Ipv4Addr::new(192, 168, 2, 200), net));
+        assert!(!in_network(Ipv4Addr::new(8, 8, 8, 8), (Ipv4Addr::new(10, 0, 0, 1), 0)));
+        assert!(is_local("127.0.0.1".parse().unwrap()));
+        assert!(!is_local("8.8.8.8".parse().unwrap()));
+    }
+
+    #[test]
+    fn questions_fit_a_datagram() {
+        let f = Finder::default();
+        let mut q = Question { ask: "device".into(), ..f.question() };
+        q.tags = vec![device_tag(&q.id, "x"); MAX_TAGS];
+        assert!(serde_json::to_vec(&q).unwrap().len() <= MAX_DATAGRAM);
+    }
+}
