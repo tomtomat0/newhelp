@@ -136,6 +136,17 @@ try {
         $helper = Start-Process "$Bin\NewHelp.exe" '--lang en' -PassThru
         Click '^Get help now'
         $code = (Wait-Element '^\d{4}\s\d{4}$').Current.Name -replace '\D', ''
+        #DBG
+        Set-Content "$Bin\t.ps1" @"
+`$z = Get-Date
+foreach (`$n in 1..8) {
+  `$a = (Get-NetIPAddress -AddressFamily IPv4 | ForEach-Object { "`$(`$_.IPAddress)/`$(`$_.PrefixLength) `$(`$_.AddressState)" }) -join ', '
+  `$t = [int]((Get-Date) - `$z).TotalMilliseconds
+  "`$t ms: `$a => `$((C:\nh\supporter.exe nearby) -join ' ')"
+}
+"@
+        foreach ($k in 1..4) { Write-Host "container $k"; & docker run --rm -v "${Bin}:C:\nh:ro" $Container cmd /c "C:\nh\supporter.exe nearby & C:\nh\supporter.exe nearby & C:\nh\supporter.exe nearby & powershell -ExecutionPolicy Bypass -File C:\nh\t.ps1" | Out-Host }
+        #/DBG
         $list = (& docker @docker nearby) -join "`n"
         Write-Host "    answer: $list"
         Assert ($list -match $code.Substring(0, 4)) 'the PC is found from there'
