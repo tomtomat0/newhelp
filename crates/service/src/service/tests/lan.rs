@@ -164,7 +164,7 @@ async fn removed_at_the_relay() {
     let late = lan.call().unwrap(); // connected, but no handshake yet
     r.store.fail(StoreCall::Save, "disk full");
     r.relay.set_unknown(true);
-    r.relay.drop_device(RelayError::UnknownDevice);
+    r.relay.drop_device(RelayError::DeviceRemoved);
     s.end_reason().await;
     r.unlocked().await;
     assert!(!lan.listening());
@@ -192,14 +192,32 @@ async fn removed_at_the_relay() {
     let (s, _) = r.lan_session(&lan).await;
     r.end(s).await;
 
-    // A relay that never knew the PC says nothing about the supporter.
+    // A relay that never knew the PC, or has lost its registry, says nothing
+    // about the supporter.
+    for registration in [Registration::New, Registration::Known] {
+        let mut r = Rig::new();
+        r.st.registration = registration;
+        let lan = r.with_lan();
+        r.relay.set_unknown(true);
+        r.start_offline();
+        sleep(secs(3600)).await;
+        assert!(lan.listening());
+    }
+}
+
+/// A relay that never answers must not keep an update from settling.
+#[tokio::test(start_paused = true)]
+async fn works_without_its_relay() {
     let mut r = Rig::new();
-    r.st.registration = Registration::New;
     let lan = r.with_lan();
-    r.relay.set_unknown(true);
+    r.relay.fail_connects((0..1000).map(|_| RelayError::Conn("no route".into())));
     r.start_offline();
-    sleep(secs(3600)).await;
-    assert!(lan.listening());
+    sleep(secs(19 * 60)).await;
+    assert_eq!(r.updates.confirmed(), 0);
+    sleep(secs(2 * 60)).await;
+    assert_eq!(r.updates.confirmed(), 1);
+    let (s, _) = r.lan_session(&lan).await;
+    r.end(s).await;
 }
 
 #[tokio::test(start_paused = true)]

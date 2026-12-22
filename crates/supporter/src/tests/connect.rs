@@ -187,6 +187,24 @@ async fn code_with_a_relay() {
     assert!(matches!(soon(bad.connect(&go_on(), "48295678")).await, Err(Error::Relay(_))));
 }
 
+/// Something accepts the connections in the relay's place and says nothing.
+#[tokio::test(start_paused = true)]
+async fn a_silent_relay() {
+    let desk = desk();
+    let silent = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let url = format!("http://{}", silent.local_addr().unwrap());
+    let m = desk.manager(Options { relay: Some(Relay { url, token: "x".into() }), ..Default::default() });
+    let pc = Paired::new(&desk, "Office", 1);
+    let no_answer = |e: &RelayError| matches!(e, RelayError::Conn(e) if e == "no answer");
+    for target in ["48295678", "Office"] {
+        let e = m.connect(&go_on(), target).await.unwrap_err();
+        assert!(matches!(&e, Error::Relay(e) if no_answer(e)), "{e}");
+    }
+    let (infos, state) = m.devices(&go_on()).await.unwrap();
+    assert!(infos[0].id == pc.id() && matches!(&state, RelayState::Down(e) if no_answer(e)), "{:?}", state.problem());
+    assert!(m.remove_device("Office").await.unwrap_err().to_string().ends_with("no answer"));
+}
+
 #[tokio::test]
 async fn nowhere_to_connect_and_bad_targets() {
     let desk = desk();

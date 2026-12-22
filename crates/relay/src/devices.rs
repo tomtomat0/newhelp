@@ -6,7 +6,7 @@ use chrono::{DateTime, Utc};
 use nh_core::gojson;
 use serde::{Deserialize, Serialize};
 use std::{
-    collections::HashMap,
+    collections::{BTreeSet, HashMap},
     path::{Path, PathBuf},
     sync::{Arc, Mutex, RwLock},
 };
@@ -43,9 +43,18 @@ pub enum DeviceError {
 struct DevicesFile {
     #[serde(default, deserialize_with = "gojson::null_default")]
     devices: Vec<DeviceRecord>,
+    #[serde(default, skip_serializing_if = "BTreeSet::is_empty")]
+    removed: BTreeSet<String>,
 }
 
-type Records = HashMap<String, DeviceRecord>;
+#[derive(Clone, Default)]
+struct Records {
+    devices: HashMap<String, DeviceRecord>,
+    /// The IDs of those that their supporters have removed. A PC that was away
+    /// then must hear of it from the relay, and not from one that merely lost
+    /// its registry.
+    removed: BTreeSet<String>,
+}
 
 /// Changes block until the file is saved; reading never waits for that.
 pub struct Devices {
@@ -59,7 +68,7 @@ impl Devices {
     /// which the first change creates.
     pub fn load(path: &Path) -> anyhow::Result<Devices> {
         let f: DevicesFile = file::load(path)?;
-        let recs = f.devices.into_iter().map(|r| (r.id.clone(), r)).collect();
+        let recs = Records { devices: f.devices.into_iter().map(|r| (r.id.clone(), r)).collect(), removed: f.removed };
         Ok(Devices { path: Some(path.into()), recs: RwLock::new(Arc::new(recs)), change: Mutex::default() })
     }
 
@@ -82,9 +91,9 @@ impl Devices {
             return Ok(());
         }
         if let Some(p) = &self.path {
-            let mut devices: Vec<_> = next.values().cloned().collect();
+            let mut devices: Vec<_> = next.devices.values().cloned().collect();
             devices.sort_by(|a, b| a.id.cmp(&b.id));
-            file::save(p, &DevicesFile { devices })?;
+            file::save(p, &DevicesFile { devices, removed: next.removed.clone() })?;
         }
         *self.recs.write().unwrap_or_else(|e| e.into_inner()) = Arc::new(next);
         Ok(())
@@ -94,42 +103,48 @@ impl Devices {
     /// the same account; otherwise [`DeviceError::Taken`].
     pub fn put(&self, rec: DeviceRecord) -> Result<(), DeviceError> {
         self.commit(|m| {
-            if m.get(&rec.id).is_some_and(|old| old.account != rec.account) {
+            if m.devices.get(&rec.id).is_some_and(|old| old.account != rec.account) {
                 return Err(DeviceError::Taken);
             }
-            m.insert(rec.id.clone(), rec);
+            m.removed.remove(&rec.id);
+            m.devices.insert(rec.id.clone(), rec);
             Ok(true)
         })
     }
 
     pub fn get(&self, id: &str) -> Option<DeviceRecord> {
-        self.current().get(id).cloned()
+        self.current().devices.get(id).cloned()
+    }
+
+    /// Whether the supporter has removed `id`, and it was not registered again.
+    pub fn was_removed(&self, id: &str) -> bool {
+        self.current().removed.contains(id)
     }
 
     /// The devices of `account`, oldest registration first.
     pub fn list(&self, account: &str) -> Vec<DeviceRecord> {
-        let mut out: Vec<_> = self.current().values().filter(|r| r.account == account).cloned().collect();
+        let mut out: Vec<_> = self.current().devices.values().filter(|r| r.account == account).cloned().collect();
         out.sort_by(|a, b| (a.registered, &a.id).cmp(&(b.registered, &b.id)));
         out
     }
 
     /// Removes `id` if it belongs to `account`.
     pub fn delete(&self, account: &str, id: &str) -> Result<(), DeviceError> {
-        self.commit(|m| match m.get(id) {
-            Some(r) if r.account == account => Ok(m.remove(id).is_some()),
+        self.commit(|m| match m.devices.get(id) {
+            Some(r) if r.account == account => Ok(m.devices.remove(id).is_some() && m.removed.insert(id.into())),
             _ => Err(DeviceError::NoSuchDevice),
         })
     }
 
     /// Removes `id` whatever account owns it (the device itself asked).
     pub fn forget(&self, id: &str) -> Result<(), DeviceError> {
-        self.commit(|m| m.remove(id).map(|_| true).ok_or(DeviceError::NoSuchDevice))
+        self.commit(|m| m.devices.remove(id).map(|_| true).ok_or(DeviceError::NoSuchDevice))
     }
 
     /// Records `t` as the last time `id` was connected. An unknown ID is
     /// ignored (the device may have been removed while connected).
     pub fn seen(&self, id: &str, t: DateTime<Utc>) -> Result<(), DeviceError> {
-        self.commit(|m| Ok(m.get_mut(id).map(|r| r.last_seen = Some(t)).is_some()))
+        self.commit(|m| Ok(m.devices.get_mut(id).map(|r| r.last_seen = Some(t)).is_some()))
     }
 }
 
@@ -169,8 +184,11 @@ mod tests {
         let d2 = Devices::load(&path).unwrap();
         assert_eq!(d2.get("aa").unwrap(), DeviceRecord { last_seen: Some(t1), ..rec("aa", "Tom", &[1, 2, 3]) });
         assert!(d2.get("bb").is_none() && d2.get("cc").is_none());
+        assert!(d2.was_removed("bb") && !d2.was_removed("cc") && !d2.was_removed("aa"));
         assert_eq!(d2.list("Tom").len(), 1);
         assert!(d2.list("Eve").is_empty());
+        d2.put(rec("bb", "Tom", &[4])).unwrap(); // set up again
+        assert!(!d2.was_removed("bb"));
     }
 
     #[test]

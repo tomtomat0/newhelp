@@ -18,7 +18,8 @@ use std::{io, sync::Arc};
 #[async_trait]
 pub trait Relay: Send + Sync {
     /// Opens the device connection ([`RelayError::UnknownDevice`] if the relay
-    /// does not know the device).
+    /// does not know the device, [`RelayError::DeviceRemoved`] if the supporter
+    /// removed it).
     async fn connect(&self) -> Result<Box<dyn Incoming>, RelayError>;
     /// Opens the device's end of a session for a token from
     /// [`Incoming::next`].
@@ -98,7 +99,8 @@ pub trait Updates: Send + Sync {
     async fn run_loop(&self, cancel: &CancellationToken, exit: Box<dyn FnOnce() + Send>);
     /// This version works. Called each time the relay answers the device
     /// connection (ready, or it refuses the device: unknown device or bad
-    /// key), when a PC without a relay listens in the local network, and once
+    /// key), when a PC listens in the local network that has no relay or whose
+    /// relay has not answered for long, and once
     /// when the PC turns out not to be paired. It may block for a moment.
     fn confirm(&self);
 }

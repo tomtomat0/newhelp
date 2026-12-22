@@ -343,6 +343,9 @@ fn uninstall_goes_on_after_errors() {
     sys.set_state(ServiceState::Running);
     sys.fail("StopService", "stop timed out");
     sys.fail("DeleteService", "scm says no");
+    // These leave nothing behind that matters.
+    sys.fail("FirewallRemove", "the firewall does not run");
+    sys.fail("FirewallClean", "the firewall does not run");
     let mut steps = Vec::new();
     let e = format!("{:#}", uninstall(&*sys, &*store, None, &mut |s| steps.push(s)).unwrap_err());
     assert_eq!(e, "uninstall: stop the service: stop timed out\nuninstall: delete the service: scm says no");

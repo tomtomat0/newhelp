@@ -313,6 +313,18 @@ async fn restored_version_reports() {
     assert_eq!(r.pending(), Pending { skip: "1.1.0".into(), ..Default::default() });
 }
 
+/// The relay did not answer, so the watchdog took the version back unblamed.
+#[tokio::test]
+async fn undone_swap_waits() {
+    let r = rig().await;
+    r.publish("1.1.0");
+    r.set_pending(Pending { started: Some(t0()), ..Default::default() });
+    r.clock.advance(MAX_BLAME_WAIT + FIRST_CHECK);
+    assert_eq!(r.check("1.0.0").await.unwrap(), Outcome::NoUpdate);
+    r.clock.advance(CHECK_INTERVAL);
+    assert_eq!(r.check("1.0.0").await.unwrap(), Outcome::Applied);
+}
+
 #[tokio::test]
 async fn failed_version_is_skipped() {
     let r = rig().await;

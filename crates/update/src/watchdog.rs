@@ -132,7 +132,7 @@ impl Watchdog {
         // with it started again and the update forgotten (not skipped).
         if let Err(e) = self.swap(&p, &new, &exe).await {
             let _ = self.files.remove(&new);
-            self.save(&Pending::skipping(&p.skip));
+            self.save(&p.undone());
             self.start_again();
             let e = e.context(format!("update to {} not done", p.to));
             self.log(format!("{e:#}"));
@@ -316,12 +316,12 @@ impl Watchdog {
             }
             return Err(e.into());
         }
-        let mut next = Pending::skipping(if blame { &p.to } else { &p.skip });
-        if blame {
-            (next.failed, next.restored) = (p.to.clone(), p.from.clone());
-        }
-        self.save(&next);
         let Pending { from, to, .. } = p;
+        self.save(&if blame {
+            Pending { failed: to.clone(), restored: from.clone(), ..Pending::skipping(to) }
+        } else {
+            p.undone()
+        });
         if !installed {
             self.log(format!(
                 "update: the service was removed meanwhile; NewHelp {from} is back in place, not started"

@@ -61,7 +61,10 @@ relay serve   --db accounts.json --listen :8080
 Accounts are read at start: restart `relay serve` after `adduser`. PCs with
 permanent access are kept in `devices.json` next to `--db` (`--devices FILE`
 puts it elsewhere): each PC's ID, public key, name, owning account and when
-it was last seen, never a private key. For TLS add
+it was last seen, never a private key, and the IDs of the PCs you removed.
+Keep a backup, and take the file along when you move the relay: without it no
+PC with permanent access can be reached over the internet until you set that up
+again with a code. In their local network they stay reachable. For TLS add
 `--tls-cert cert.pem --tls-key key.pem` and use `wss://` / `https://` addresses
 (strongly recommended on the internet). `relay-linux-amd64` is the same
 relay for a Linux server: one static file for any x86-64 Linux.
@@ -86,6 +89,10 @@ or in WSL with `scripts/build-relay-linux.sh`. If `NEWHELP_SIGN_CERT`
 signed with `signtool`. Only a certificate from a trusted code-signing
 authority reduces SmartScreen warnings (planned for milestone 4); a
 self-signed certificate does not avoid them.
+
+`cargo test --workspace` runs the tests, on Windows and on Linux. CI does so
+for every push, and tries the built programs on a real Windows
+(`scripts/smoke.ps1`, only for test PCs: it installs and removes NewHelp).
 
 ### GitHub releases
 
@@ -200,9 +207,12 @@ again: publish a higher one. If the relay does not answer the watchdog
 either (the internet is down), the new version is not blamed: the watchdog
 asks the relay right after the start and every 30 seconds while it waits,
 waits up to 30 minutes while the relay does not answer, then puts the
-previous version back without skipping the new one. Once the relay answers
-again after any of these checks failed (also an outage that ends within the
-first 2 minutes), the new version gets 2 more minutes to reconnect before it
+previous version back without skipping the new one, which is tried again
+after 6 hours at the earliest. A PC that can also be reached in its local
+network keeps the new version once it has listened there for 20 minutes without
+its relay, so an update settles even if the relay is gone for good. Once the
+relay answers again after any of these checks failed (also an outage that ends
+within the first 2 minutes), the new version gets 2 more minutes to reconnect before it
 is blamed; no such extra time starts after the 30 minutes, so a relay that
 keeps failing and answering again also ends with the previous version put
 back without skipping the new one. Installing an older one-time `helper.exe` over a newer
@@ -484,8 +494,9 @@ Afterwards:
   off or uninstalls. The client can turn it off on their side too; either
   side alone stops reconnects. In the local network yours does so as soon as
   the PC hears it from the relay: at once if it is online there, else when it
-  next is. A PC that never used the relay can't be told: it trusts your key
-  until permanent access is turned off there.
+  next is. (A relay from before the local network was supported tells only PCs
+  that are online at that moment: update it.) A PC that never used the relay
+  can't be told: it trusts your key until permanent access is turned off there.
 
 ### Your supporter key and paired PCs
 
@@ -789,17 +800,12 @@ for a test build. PC B is the client, ideally with a standard user.
 
 ## Manual smoke test: permanent access (M3a)
 
-The end-to-end tests (`crates/supporter/tests`) run the relay, the
-supporter, the one-time helper and the service core together, but with
-fakes for everything Windows does: they can't cover the service control
-manager, WTS sessions, starting the session part with CreateProcessAsUser,
-Program Files, HKLM (Apps & features), the Start menu, UAC, DPAPI on a real
-install, or the named pipes between the service and each user's session
-(random names, published in `HKLM\SOFTWARE\NewHelp\Pipes`: the tests use
-a key in HKCU). Nothing in the steps below changes because of the random
-names; `reg query HKLM\SOFTWARE\NewHelp\Pipes` shows one value per
-logged-on session while the service runs.
-The owner runs this on real hardware.
+CI runs `scripts/smoke.ps1` on a real Windows Server for every push: a code
+session, permanent access, connecting by name, turning it off and
+uninstalling, all in the local network of one PC and with everything clicked
+in the real windows. It can't cover a second PC, several logged-in users, a
+standard user with UAC, locking the screen, and restarts. The owner runs this
+on real hardware.
 
 Setup: PC A (supporter, runs the relay) as in the M2 smoke test, steps 1
 and 2; `relay serve` keeps PCs in `devices.json` next to `accounts.json`

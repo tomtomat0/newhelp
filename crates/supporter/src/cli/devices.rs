@@ -3,15 +3,12 @@
 use super::{key::read_line, manager, take_no_lan, Io};
 use anyhow::{anyhow, bail, Result};
 use nh_core::CancellationToken;
-use std::{future::Future, time::Duration};
 use supporter::{
     config::Files,
     devices::same_name,
     manager::{RelayState, Removed},
     Manager,
 };
-
-const LIMIT: Duration = Duration::from_secs(30);
 
 pub async fn run(files: &Files, args: &[String], io: &mut Io<'_>) -> Result<()> {
     let (args, no_lan) = take_no_lan(args);
@@ -23,14 +20,10 @@ pub async fn run(files: &Files, args: &[String], io: &mut Io<'_>) -> Result<()> 
     }
 }
 
-async fn limited<T>(f: impl Future<Output = supporter::Result<T>>) -> Result<T> {
-    Ok(tokio::time::timeout(LIMIT, f).await.map_err(|_| anyhow!("the relay did not answer in time"))??)
-}
-
 /// If the relay can't be asked, the PCs are listed without their state there
 /// and it is an error.
 async fn list(m: &Manager, io: &mut Io<'_>) -> Result<()> {
-    let (infos, relay) = limited(m.devices(&CancellationToken::new())).await?;
+    let (infos, relay) = m.devices(&CancellationToken::new()).await?;
     if infos.is_empty() {
         writeln!(io.out, "No PCs with permanent access.")?;
     }
@@ -42,7 +35,7 @@ async fn list(m: &Manager, io: &mut Io<'_>) -> Result<()> {
 
 /// Removes the PC whose name or ID is `target`, once the supporter says yes.
 async fn remove(m: &Manager, io: &mut Io<'_>, target: &str) -> Result<()> {
-    let (infos, relay) = limited(m.devices(&CancellationToken::new())).await?;
+    let (infos, relay) = m.devices(&CancellationToken::new()).await?;
     let found = infos.into_iter().find(|i| i.id == target.trim() || same_name(&i.name, target.trim()));
     let name = match found {
         Some(i) => i.name,
@@ -59,7 +52,7 @@ async fn remove(m: &Manager, io: &mut Io<'_>, target: &str) -> Result<()> {
         writeln!(io.out, "Nothing removed.")?;
         return Ok(());
     }
-    let removed = limited(m.remove_device(target)).await?;
+    let removed = m.remove_device(target).await?;
     writeln!(io.out, "Removed {name:?}.")?;
     if removed != Removed::Everywhere {
         let why = if removed == Removed::HereOnly { "No relay is set up" } else { "The relay did not know the PC" };

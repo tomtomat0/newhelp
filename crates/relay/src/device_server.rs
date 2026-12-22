@@ -184,7 +184,9 @@ impl Server {
             return c.close_now().await;
         }
         let Some(rec) = devices.get(&m.device) else {
-            return c.close(close_code::NOT_FOUND, "unknown device").await;
+            let removed = devices.was_removed(&m.device);
+            let reason = if removed { close_code::DEVICE_REMOVED } else { "unknown device" };
+            return c.close(close_code::NOT_FOUND, reason).await;
         };
         if !verify(&rec.public_key, &device_auth_message(&m.device, &nonce), &m.sig) {
             return c.close(close_code::BAD_DEVICE_KEY, "bad key").await;
@@ -465,7 +467,7 @@ async fn remove(
     let account = srv.rest_account(ip, &h)?;
     let owned = id.clone();
     change(srv.devices()?, move |d| d.delete(&account, &owned)).await.map_err(device_error)?;
-    srv.close_device(&id, close_code::NOT_FOUND, "device removed");
+    srv.close_device(&id, close_code::NOT_FOUND, close_code::DEVICE_REMOVED);
     Ok(StatusCode::NO_CONTENT)
 }
 

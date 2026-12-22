@@ -25,13 +25,13 @@ static CONFIG: LazyLock<Arc<ClientConfig>> = LazyLock::new(|| {
     Arc::new(config)
 });
 
-/// The platform's verifier. On Windows it asks the certificate's issuer
+/// `V` is the platform's verifier. On Windows it asks the certificate's issuer
 /// whether it was revoked, which can take 10 seconds where the network drops
 /// such requests: other tasks must go on meanwhile.
 #[derive(Debug)]
-struct MayBlock(Verifier);
+pub(crate) struct MayBlock<V>(pub V);
 
-impl ServerCertVerifier for MayBlock {
+impl<V: ServerCertVerifier> ServerCertVerifier for MayBlock<V> {
     fn verify_server_cert(
         &self,
         end_entity: &CertificateDer<'_>,
@@ -70,7 +70,8 @@ impl ServerCertVerifier for MayBlock {
     }
 }
 
-/// The TLS client configuration of every outgoing connection.
+/// The TLS client configuration of every outgoing connection. Checking the
+/// server's certificate may block the task that connects for seconds.
 pub fn client_config() -> Arc<ClientConfig> {
     CONFIG.clone()
 }

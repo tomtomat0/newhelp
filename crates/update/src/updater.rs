@@ -63,6 +63,7 @@ pub struct Pending {
     pub from: String,
     #[serde(skip_serializing_if = "String::is_empty")]
     pub to: String,
+    /// Without `to`: when a swap started that came to nothing.
     #[serde(with = "gojson::time", skip_serializing_if = "Option::is_none")]
     pub started: Option<DateTime<Utc>>,
     /// The new file's, from the verified manifest; the watchdog checks
@@ -98,6 +99,19 @@ impl Pending {
     fn active(&self, now: DateTime<Utc>) -> bool {
         let limit = TimeDelta::from_std(MAX_BLAME_WAIT + UNCONFIRMED_GRACE).unwrap_or(TimeDelta::MAX);
         !self.to.is_empty() && !self.confirmed && self.started.is_some_and(|t| now - t < limit)
+    }
+
+    /// After this swap has come to nothing (it could not be done, or the relay
+    /// did not answer) and it is not the version's fault.
+    pub(crate) fn undone(&self) -> Pending {
+        Pending { started: self.started, ..Pending::skipping(&self.skip) }
+    }
+
+    /// Whether a swap came to nothing recently. It would again, so it waits for
+    /// a later check.
+    fn waits(&self, now: DateTime<Utc>) -> bool {
+        let age = self.started.and_then(|t| (now - t).to_std().ok());
+        self.to.is_empty() && age.is_some_and(|age| age < CHECK_INTERVAL)
     }
 }
 
@@ -264,8 +278,9 @@ impl Updater {
             let _guard = self.lock();
             self.load()?
         };
-        if p.active(self.d.clock.now()) {
-            return Ok(None); // a swap is under way: its watchdog decides
+        let now = self.d.clock.now();
+        if p.active(now) || p.waits(now) {
+            return Ok(None); // while a swap is under way, its watchdog decides
         }
         if !decide(&found[0].manifest, self.d.current, &p.skip) {
             return Ok(None);

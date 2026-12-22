@@ -6,17 +6,20 @@ use base64::{engine::general_purpose::STANDARD, Engine};
 use futures_util::{stream::FuturesUnordered, StreamExt};
 use ipnet::IpNet;
 use percent_encoding::percent_decode_str;
+use rustls::ClientConfig;
 use socket2::{SockRef, TcpKeepalive};
 use std::{
     future::Future,
     io,
     net::{IpAddr, SocketAddr},
+    sync::Arc,
     time::Duration,
 };
 use tokio::{
     io::{AsyncRead, AsyncReadExt, AsyncWrite, AsyncWriteExt},
     net::TcpStream,
 };
+use tokio_util::task::AbortOnDropHandle;
 use url::Url;
 
 /// How long an address may take before the next one is tried beside it.
@@ -46,7 +49,7 @@ pub async fn open(url: &Url) -> io::Result<Stream> {
         None => Box::new(connect(&target).await?),
     };
     if secure {
-        start_tls(url, s).await
+        start_tls(tls::client_config(), url, s).await
     } else {
         Ok(s)
     }
@@ -103,10 +106,13 @@ where
     }
 }
 
-async fn start_tls(url: &Url, s: Stream) -> io::Result<Stream> {
+/// Checking the certificate can block for seconds ([`tls::client_config`]). So
+/// that is in a task of its own: whatever else the caller's task does goes on.
+async fn start_tls(config: Arc<ClientConfig>, url: &Url, s: Stream) -> io::Result<Stream> {
     let host = url.host_str().unwrap_or_default().trim_matches(['[', ']']).to_string();
     let name = rustls::pki_types::ServerName::try_from(host).map_err(io::Error::other)?;
-    Ok(Box::new(tokio_rustls::TlsConnector::from(tls::client_config()).connect(name, s).await?))
+    let connect = tokio::spawn(tokio_rustls::TlsConnector::from(config).connect(name, s));
+    Ok(Box::new(AbortOnDropHandle::new(connect).await.map_err(io::Error::other)??))
 }
 
 /// A connection to `target` (host:port) through `proxy`.
@@ -118,7 +124,7 @@ async fn tunnel(proxy: &Url, target: &str) -> io::Result<Stream> {
     };
     let mut s: Stream = Box::new(connect(&host_port(proxy)?).await?);
     if secure {
-        s = start_tls(proxy, s).await?;
+        s = start_tls(tls::client_config(), proxy, s).await?;
     }
     let mut request = format!("CONNECT {target} HTTP/1.1\r\nHost: {target}\r\n");
     let (user, password) = (proxy.username(), proxy.password());
@@ -198,7 +204,16 @@ fn no_proxy(entry: &str, host: &str, ip: Option<IpAddr>, port: u16) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use tokio::{net::TcpListener, time::Instant};
+    use rustls::{
+        client::danger::{HandshakeSignatureValid, ServerCertVerified, ServerCertVerifier},
+        pki_types::{CertificateDer, PrivatePkcs8KeyDer, ServerName, UnixTime},
+        DigitallySignedStruct, ServerConfig, SignatureScheme,
+    };
+    use std::{
+        pin::pin,
+        sync::atomic::{AtomicBool, Ordering::SeqCst},
+    };
+    use tokio::{net::TcpListener, sync::Notify, time::Instant};
 
     #[tokio::test(start_paused = true)]
     async fn the_first_address_that_answers() {
@@ -228,6 +243,77 @@ mod tests {
         let l = TcpListener::bind("127.0.0.1:0").await.unwrap();
         let s = connect(&l.local_addr().unwrap().to_string()).await.unwrap();
         assert!(SockRef::from(&s).keepalive().unwrap());
+    }
+
+    /// Takes any certificate, after a while.
+    #[derive(Clone, Debug, Default)]
+    struct Slow {
+        checking: Arc<Notify>,
+        done: Arc<AtomicBool>,
+    }
+
+    impl ServerCertVerifier for Slow {
+        fn verify_server_cert(
+            &self,
+            _: &CertificateDer<'_>,
+            _: &[CertificateDer<'_>],
+            _: &ServerName<'_>,
+            _: &[u8],
+            _: UnixTime,
+        ) -> Result<ServerCertVerified, rustls::Error> {
+            self.checking.notify_one();
+            std::thread::sleep(Duration::from_millis(500));
+            self.done.store(true, SeqCst);
+            Ok(ServerCertVerified::assertion())
+        }
+
+        fn verify_tls12_signature(
+            &self,
+            _: &[u8],
+            _: &CertificateDer<'_>,
+            _: &DigitallySignedStruct,
+        ) -> Result<HandshakeSignatureValid, rustls::Error> {
+            Ok(HandshakeSignatureValid::assertion())
+        }
+
+        fn verify_tls13_signature(
+            &self,
+            _: &[u8],
+            _: &CertificateDer<'_>,
+            _: &DigitallySignedStruct,
+        ) -> Result<HandshakeSignatureValid, rustls::Error> {
+            Ok(HandshakeSignatureValid::assertion())
+        }
+
+        fn supported_verify_schemes(&self) -> Vec<SignatureScheme> {
+            vec![SignatureScheme::ECDSA_NISTP384_SHA384]
+        }
+    }
+
+    /// The caller's task goes on while the certificate is being checked.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn a_slow_certificate_check_holds_up_nothing() {
+        let made = rcgen::generate_simple_self_signed(["localhost".to_string()]).unwrap();
+        #[allow(deprecated)] // as in tls
+        let provider = Arc::new(rustls::crypto::ring::default_provider());
+        let key = PrivatePkcs8KeyDer::from(made.signing_key.serialize_der()).into();
+        let server = ServerConfig::builder_with_provider(provider.clone()).with_safe_default_protocol_versions();
+        let server = server.unwrap().with_no_client_auth().with_single_cert(vec![made.cert.der().clone()], key);
+        let slow = Slow::default();
+        let config = ClientConfig::builder_with_provider(provider).with_safe_default_protocol_versions();
+        let verifier = Arc::new(tls::MayBlock(slow.clone()));
+        let config = config.unwrap().dangerous().with_custom_certificate_verifier(verifier).with_no_client_auth();
+
+        let (ours, theirs) = tokio::io::duplex(1 << 16);
+        let accept = tokio_rustls::TlsAcceptor::from(Arc::new(server.unwrap())).accept(theirs);
+        let url = Url::parse("https://localhost").unwrap();
+        let mut dial = pin!(futures_util::future::join(start_tls(Arc::new(config), &url, Box::new(ours)), accept));
+        tokio::select! {
+            _ = &mut dial => panic!("no check"),
+            _ = slow.checking.notified() => assert!(!slow.done.load(SeqCst), "held up"),
+        }
+        let (s, accepted) = dial.await;
+        assert!(s.is_ok() && accepted.is_ok());
     }
 
     #[test]

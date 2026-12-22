@@ -40,9 +40,10 @@ impl Service {
     /// again at [`UNKNOWN_MIN`]: a new PC is reachable within seconds of its
     /// registration, not after minutes.
     ///
-    /// A relay that knew the device and does not any more is how the supporter
-    /// revokes the access: until the relay knows it again, or a new pairing,
-    /// nobody can connect in the local network either.
+    /// A relay that knew the device and says that it was removed is how the
+    /// supporter revokes the access: until the relay knows it again, or a new
+    /// pairing, nobody can connect in the local network either. One that merely
+    /// does not know it any more may have lost its registry.
     pub(super) async fn device_loop(
         self: &Arc<Self>,
         stop: &CancellationToken,
@@ -92,7 +93,10 @@ impl Service {
                 Some(Err(_)) => Err(RelayError::Conn("timed out".into())),
                 Some(Ok(r)) => r,
             };
-            if matches!(connected, Ok(_) | Err(RelayError::UnknownDevice | RelayError::BadDeviceKey)) {
+            if matches!(
+                connected,
+                Ok(_) | Err(RelayError::UnknownDevice | RelayError::DeviceRemoved | RelayError::BadDeviceKey)
+            ) {
                 self.works().await; // the relay answered
             }
             let ended = match connected {
@@ -110,7 +114,7 @@ impl Service {
                     ended
                 }
             };
-            if matches!(ended, Some(RelayError::UnknownDevice)) && st.registration == Registration::Known {
+            if matches!(ended, Some(RelayError::DeviceRemoved)) && st.registration == Registration::Known {
                 self.register(&mut st, Registration::Removed).await;
                 lan.offer(&st);
                 if let Some(session) = self.current() {
@@ -119,7 +123,7 @@ impl Service {
             }
             last = Some(st);
             let d = match ended {
-                Some(RelayError::UnknownDevice) => double(&mut unknown, UNKNOWN_MAX),
+                Some(RelayError::UnknownDevice | RelayError::DeviceRemoved) => double(&mut unknown, UNKNOWN_MAX),
                 _ => double(&mut backoff, CONNECT_MAX),
             };
             wait(stop, d).await;

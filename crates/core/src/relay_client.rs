@@ -2,7 +2,8 @@
 //! with permanent access (a "device") and as a supporter, and the REST calls
 //! for the device registry.
 //!
-//! None of the functions bounds its time; callers use `tokio::time::timeout`.
+//! Connecting takes as long as the relay does; callers use [`within`]. The REST
+//! calls give up by themselves.
 
 use crate::{
     connect, gojson, tls,
@@ -12,7 +13,7 @@ use base64::{engine::general_purpose::STANDARD, Engine};
 use chrono::{DateTime, SecondsFormat, Utc};
 use ed25519_dalek::{Signer, SigningKey, VerifyingKey};
 use serde::{Deserialize, Serialize};
-use std::sync::Arc;
+use std::{future::Future, sync::Arc, time::Duration};
 use tokio_tungstenite::tungstenite::{
     client::IntoClientRequest,
     http::{
@@ -30,6 +31,10 @@ pub mod close_code {
     pub const BAD_DEVICE_KEY: u16 = 4403;
     /// Unknown, expired or used channel; also an unknown device.
     pub const NOT_FOUND: u16 = 4404;
+    /// The reason that comes with it for a device that the supporter removed,
+    /// as opposed to one that the relay has never heard of (it may have lost its
+    /// registry).
+    pub const DEVICE_REMOVED: &str = "device removed";
     pub const DEVICE_BUSY: u16 = 4409;
     pub const DEVICE_OFFLINE: u16 = 4410;
     pub const RATE_LIMITED: u16 = 4429;
@@ -46,9 +51,12 @@ pub enum RelayError {
     /// To a supporter: no such device for this account.
     #[error("relay: unknown device")]
     NoSuchDevice,
-    /// To a device: the relay does not know it (any more).
+    /// To a device: the relay does not know it.
     #[error("relay: device is not registered")]
     UnknownDevice,
+    /// To a device: the supporter removed it.
+    #[error("relay: device was removed")]
+    DeviceRemoved,
     #[error("relay: device key rejected")]
     BadDeviceKey,
     #[error("relay: device already has a supporter")]
@@ -114,6 +122,23 @@ fn conn_err(e: impl std::fmt::Display) -> RelayError {
     RelayError::Conn(e.to_string())
 }
 
+fn no_answer() -> RelayError {
+    RelayError::Conn("no answer".into())
+}
+
+fn http_err(e: reqwest::Error) -> RelayError {
+    if e.is_timeout() {
+        no_answer()
+    } else {
+        conn_err(e)
+    }
+}
+
+/// Gives `f`, which connects, up after `limit`.
+pub async fn within<T>(limit: Duration, f: impl Future<Output = Result<T, RelayError>>) -> Result<T, RelayError> {
+    tokio::time::timeout(limit, f).await.unwrap_or_else(|_| Err(no_answer()))
+}
+
 /// How many redirects are followed.
 const MAX_REDIRECTS: usize = 10;
 
@@ -175,6 +200,7 @@ async fn read_control(c: &WsConn, not_found: RelayError) -> Result<ControlMsg, R
         Ok(Ok(_)) => Err(RelayError::Protocol("expected a text control message".into())),
         Err(ConnError::CloseCode { code, reason }) => Err(match code {
             close_code::BAD_TOKEN => RelayError::BadToken,
+            close_code::NOT_FOUND if reason == close_code::DEVICE_REMOVED => RelayError::DeviceRemoved,
             close_code::NOT_FOUND => not_found,
             close_code::BAD_DEVICE_KEY => RelayError::BadDeviceKey,
             close_code::DEVICE_BUSY => RelayError::DeviceBusy,
@@ -251,9 +277,9 @@ pub struct DeviceConn(Arc<WsConn>);
 
 impl DeviceConn {
     /// Connects as device `id` and proves possession of `key`.
-    /// [`RelayError::UnknownDevice`] if the relay does not know the device
-    /// (also after the supporter removed it), [`RelayError::BadDeviceKey`] if
-    /// the key does not match.
+    /// [`RelayError::UnknownDevice`] if the relay does not know the device,
+    /// [`RelayError::DeviceRemoved`] if the supporter removed it,
+    /// [`RelayError::BadDeviceKey`] if the key does not match.
     pub async fn dial(base: &str, id: &str, key: &SigningKey) -> Result<DeviceConn, RelayError> {
         let conn = dial(base, "/v1/device", None, None).await?;
         let msg = expect(&conn, "challenge", RelayError::UnknownDevice).await?;
@@ -268,8 +294,9 @@ impl DeviceConn {
     }
 
     /// Blocks until a supporter wants a session and returns the token to open
-    /// it with [`dial_device_session`]; [`RelayError::UnknownDevice`] when the
-    /// relay drops the registration. Keep calling it: the relay's pings are
+    /// it with [`dial_device_session`]; [`RelayError::DeviceRemoved`] when the
+    /// supporter removes the device, [`RelayError::UnknownDevice`] when the
+    /// relay forgets it otherwise. Keep calling it: the relay's pings are
     /// answered only while a read is pending.
     pub async fn next(&self) -> Result<String, RelayError> {
         loop {
@@ -363,10 +390,13 @@ pub async fn forget_device(base: &str, id: &str, key: &SigningKey) -> Result<(),
     }
 }
 
+/// How long a REST call may take (each time, if it is redirected).
+const REST_TIMEOUT: Duration = Duration::from_secs(30);
+
 /// The client for the REST calls. [`send`] follows the redirects.
 fn http() -> reqwest::Client {
     let b = tls::http_client_builder(tls::client_config()).redirect(reqwest::redirect::Policy::none());
-    b.build().expect("an HTTP client")
+    b.timeout(REST_TIMEOUT).build().expect("an HTTP client")
 }
 
 /// Sends the request; a status that is not 2xx is an error. After a redirect
@@ -378,7 +408,7 @@ async fn send(req: reqwest::RequestBuilder) -> Result<Vec<u8>, RelayError> {
     let mut redirects = 0;
     let mut resp = loop {
         let again = req.try_clone();
-        let resp = http.execute(req).await.map_err(conn_err)?;
+        let resp = http.execute(req).await.map_err(http_err)?;
         let next = redirected(resp.url(), resp.status(), resp.headers());
         let (Some(next), Some(mut again)) = (next, again) else { break resp };
         redirects += 1;
@@ -393,7 +423,7 @@ async fn send(req: reqwest::RequestBuilder) -> Result<Vec<u8>, RelayError> {
     };
     let status = resp.status();
     let mut body = Vec::new();
-    while let Some(c) = resp.chunk().await.map_err(conn_err)? {
+    while let Some(c) = resp.chunk().await.map_err(http_err)? {
         body.extend_from_slice(&c[..c.len().min(MAX - body.len())]);
         if body.len() == MAX {
             break;

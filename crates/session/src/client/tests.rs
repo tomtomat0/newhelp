@@ -37,13 +37,15 @@ struct Relay {
     waiting: Mutex<HashMap<String, Ws>>,
     /// Drops every new connection.
     down: AtomicBool,
+    /// Gives out the same channel each time.
+    same: AtomicBool,
 }
 
 impl Relay {
     async fn start(down: bool) -> Arc<Relay> {
         let tcp = TcpListener::bind("127.0.0.1:0").await.unwrap();
         let url = format!("http://{}", tcp.local_addr().unwrap());
-        let relay = Arc::new(Relay { url, waiting: Default::default(), down: down.into() });
+        let relay = Arc::new(Relay { url, waiting: Default::default(), down: down.into(), same: false.into() });
         let r = relay.clone();
         tokio::spawn(async move {
             while let Ok((conn, _)) = tcp.accept().await {
@@ -65,7 +67,7 @@ impl Relay {
         let Ok(mut ws) = tokio_tungstenite::accept_hdr_async(conn, take_uri).await else { return };
         let Some(channel) = uri.strip_prefix("/v1/supporter?channel=") else {
             assert_eq!(uri, "/v1/helper");
-            let channel = code::new_digits();
+            let channel = if self.same.load(SeqCst) { "1234".into() } else { code::new_digits() };
             ws.send(Message::text(format!(r#"{{"type":"channel","channel":"{channel}"}}"#))).await.unwrap();
             self.waiting.lock().unwrap().insert(channel, ws);
             return;
@@ -235,6 +237,30 @@ async fn relay_alone() {
     r.session(&fifth, false, "Tom").await;
 }
 
+/// Two codes in a row with the same first half, by chance.
+#[tokio::test]
+async fn same_channel_again() {
+    let relay = Relay::start(false).await;
+    relay.same.store(true, SeqCst);
+    let mut r = Rig::new(Some(&relay), true);
+    let first = r.code(Reach::Everywhere).await;
+    not_found(relay.take(&first)).await;
+    let second = r.code(Reach::Everywhere).await;
+    assert!(first[..4] == second[..4] && first != second);
+    r.session(&second, false, "Tom").await;
+}
+
+#[tokio::test(start_paused = true)]
+async fn what_lasted_starts_the_backoff_over() {
+    let mut way = Way::<(), ()>::default();
+    for (up, next) in [(1, 1), (59, 2), (1, 4), (60, 1), (0, 2)] {
+        way.up();
+        tokio::time::advance(Duration::from_secs(up)).await;
+        way.lost();
+        assert_eq!(way.backoff.next().as_secs(), next);
+    }
+}
+
 #[tokio::test]
 async fn relay_alone_unreachable() {
     let relay = Relay::start(true).await;
@@ -384,6 +410,7 @@ async fn nobody_holds_up_the_others() {
         url: format!("http://{}", silent.local_addr().unwrap()),
         waiting: Default::default(),
         down: false.into(),
+        same: false.into(),
     });
     let mut r = Rig::with(Some(&relay), true, free_port(), |_, t| t.patience = Duration::from_millis(300));
     let code = r.code(Reach::LanRelayDown).await;

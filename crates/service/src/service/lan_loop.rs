@@ -3,13 +3,20 @@
 
 use super::*;
 use nh_platform::device::Pairing;
-use tokio::sync::Semaphore;
+use std::future::pending;
+use tokio::{sync::Semaphore, time::sleep};
 
 /// How long a supporter in the local network has for the handshake.
 const HANDSHAKE_TIMEOUT: Duration = Duration::from_secs(10);
 /// Connections in the local network that have not proved yet who they are, at
 /// most.
 const MAX_HANDSHAKES: usize = 8;
+/// When a PC has listened this long while its relay did not answer, this version
+/// counts as working: the relay may be gone for good. It is long enough for an
+/// update that can't reach a relay that does answer to be taken back first, and
+/// ends before the watchdog gives up waiting ([`nh_update::MAX_BLAME_WAIT`]).
+const WORKS_WITHOUT_RELAY: Duration = Duration::from_secs(20 * 60);
+const _: () = assert!(WORKS_WITHOUT_RELAY.as_secs() < nh_update::MAX_BLAME_WAIT.as_secs());
 /// The waits after a failed attempt to open the firewall. At a PC's start the
 /// firewall may not run yet.
 const FIREWALL_RETRY: [Duration; 3] =
@@ -99,24 +106,35 @@ impl Service {
                 None => return,
                 Some(Err(e)) => e,
                 Some(Ok(mut incoming)) => {
-                    if st.relay_url.is_empty() {
-                        self.works().await; // no relay will ever answer
-                    }
-                    loop {
-                        let next = async {
+                    let works = async {
+                        if !st.relay_url.is_empty() {
+                            sleep(WORKS_WITHOUT_RELAY).await;
+                        }
+                        self.works().await;
+                        pending().await
+                    };
+                    let serve = async {
+                        loop {
                             // While too many are at it, further ones are refused.
                             let slot = handshakes.clone().acquire_owned().await.ok();
-                            (incoming.next().await, slot)
-                        };
-                        match stop.run_until_cancelled(next).await {
-                            None => return,
-                            Some((Err(e), _)) => break e,
-                            Some((Ok(conn), slot)) => {
-                                if !self.start_session(running, st, HANDSHAKE_TIMEOUT, async { Some(conn) }, slot) {
-                                    return;
-                                }
+                            let conn = match incoming.next().await {
+                                Ok(conn) => async { Some(conn) },
+                                Err(e) => return Some(e),
+                            };
+                            if !self.start_session(running, st, HANDSHAKE_TIMEOUT, conn, slot) {
+                                return None;
                             }
                         }
+                    };
+                    let ended = async {
+                        tokio::select! {
+                            e = serve => e,
+                            e = works => e,
+                        }
+                    };
+                    match stop.run_until_cancelled(ended).await.flatten() {
+                        Some(e) => e,
+                        None => return,
                     }
                 }
             };

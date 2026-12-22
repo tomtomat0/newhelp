@@ -615,7 +615,7 @@ async fn sessions_end_with_the_registration() {
         let want = match how {
             "remove" => {
                 api(&r).remove_device(&d.id).await.unwrap();
-                RelayError::UnknownDevice
+                RelayError::DeviceRemoved
             }
             "forget" => {
                 rc::forget_device(&r.url, &d.id, &d.key).await.unwrap();

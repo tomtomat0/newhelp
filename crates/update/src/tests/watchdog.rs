@@ -43,7 +43,7 @@ fn blamed() -> Pending {
 }
 
 fn not_blamed() -> Pending {
-    Pending { skip: "0.9.0".into(), ..Default::default() }
+    Pending { skip: "0.9.0".into(), started: Some(t0()), ..Default::default() }
 }
 
 /// What the new service does to update.json.

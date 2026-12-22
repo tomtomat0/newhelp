@@ -125,8 +125,8 @@ pub enum Registration {
     /// Nothing yet: the pairing is new, and the supporter may not have (or not
     /// even use) the relay.
     New,
-    /// It knew the device and does not any more: the supporter removed it, so
-    /// nobody may connect, not in the local network either.
+    /// It knew the device, and the supporter has removed it there since: nobody
+    /// may connect, not in the local network either.
     Removed,
 }
 

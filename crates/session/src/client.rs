@@ -10,7 +10,7 @@ use futures_util::{
 use nh_core::{
     code,
     lan::{Host, Offer, Offered, Peer},
-    relay_client::{dial_helper, HelperConn, RelayError},
+    relay_client::{dial_helper, within, HelperConn, RelayError},
     secure::{handshake, Channel, Role},
     transport::DynConn,
 };
@@ -21,6 +21,9 @@ use tokio::time::{sleep, sleep_until, timeout, Instant};
 /// second, doubling with each failure in a row.
 const MIN_BACKOFF: Duration = Duration::from_secs(1);
 const MAX_BACKOFF: Duration = Duration::from_secs(30);
+/// A connection to the relay, or listening in the local network, that lasted
+/// this long starts the wait over.
+const LASTED: Duration = Duration::from_secs(60);
 /// How many failed attempts in a row to reach the relay, or to listen in the
 /// local network, are accepted before giving up, if the other is no help.
 const MAX_CONNECT_FAILURES: u32 = 10;
@@ -270,11 +273,25 @@ struct Way<'a, T, E> {
     /// Failed attempts in a row.
     failures: u32,
     backoff: Backoff,
+    /// When it was last there.
+    since: Option<Instant>,
 }
 
 impl<T, E> Default for Way<'_, T, E> {
     fn default() -> Self {
-        Way { next: None, failures: 0, backoff: Backoff::default() }
+        Way { next: None, failures: 0, backoff: Backoff::default(), since: None }
+    }
+}
+
+impl<T, E> Way<'_, T, E> {
+    fn up(&mut self) {
+        (self.failures, self.since) = (0, Some(Instant::now()));
+    }
+
+    fn lost(&mut self) {
+        if self.since.is_some_and(|t| t.elapsed() >= LASTED) {
+            self.backoff = Backoff::default();
+        }
     }
 }
 
@@ -299,7 +316,7 @@ struct Waiting<'a, F> {
     timing: &'a Timing,
     /// The codes that can still be claimed, the newest last.
     codes: Vec<Code>,
-    /// The channel of the code that is on the screen.
+    /// The code that is on the screen.
     shown: Option<(String, Reach)>,
     /// With the supporters who have claimed a code.
     handshakes: FuturesUnordered<BoxFuture<'static, Shaken>>,
@@ -338,10 +355,6 @@ async fn failed(host: &Option<Host>) {
     }
 }
 
-async fn dial(url: &str, limit: Duration) -> Result<HelperConn, RelayError> {
-    timeout(limit, dial_helper(url)).await.unwrap_or_else(|_| Err(RelayError::Conn("no answer".into())))
-}
-
 impl<F: Fn(&str, Reach)> Waiting<'_, F> {
     async fn run(mut self) -> Result<(Channel, Supporter), ClientError> {
         loop {
@@ -360,6 +373,7 @@ impl<F: Fn(&str, Reach)> Waiting<'_, F> {
                 r = wait(&mut self.lan.next) => self.started(r)?,
                 _ = failed(&self.host) => {
                     self.host = None;
+                    self.lan.lost();
                     self.relay.failures = 0; // it was not alone before
                     self.codes.iter_mut().for_each(|c| c.offered = None);
                 }
@@ -414,10 +428,10 @@ impl<F: Fn(&str, Reach)> Waiting<'_, F> {
             if self.has_relay() && self.relay.next.is_none() && (self.code_missing() || !at_relay) {
                 let url = &self.opts.relay_url;
                 self.relay.next = Some(if self.relay_down {
-                    (timing.sleep)(self.relay.backoff.next()).then(|()| dial(url, timing.dial)).boxed()
+                    (timing.sleep)(self.relay.backoff.next()).then(|()| within(timing.dial, dial_helper(url))).boxed()
                 } else {
                     self.patience = Some(Instant::now() + timing.patience);
-                    dial(url, timing.dial).boxed()
+                    within(timing.dial, dial_helper(url)).boxed()
                 });
             }
             if self.code_missing() && self.lan_on() && self.host.is_some() && (!self.has_relay() || self.relay_down) {
@@ -457,9 +471,10 @@ impl<F: Fn(&str, Reach)> Waiting<'_, F> {
             (None, Some(_)) => Reach::LanNoRelay,
             (None, None) => return, // until the local network is back
         };
-        if !self.shown.as_ref().is_some_and(|(channel, r)| *channel == c.channel && *r == reach) {
-            (self.on_code)(&code::format_code(&c.channel, &c.secret), reach);
-            self.shown = Some((c.channel.clone(), reach));
+        let now = (code::format_code(&c.channel, &c.secret), reach);
+        if self.shown.as_ref() != Some(&now) {
+            (self.on_code)(&now.0, reach);
+            self.shown = Some(now);
         }
     }
 
@@ -468,7 +483,7 @@ impl<F: Fn(&str, Reach)> Waiting<'_, F> {
         self.relay_down = r.is_err();
         match r {
             Ok(conn) => {
-                self.relay.failures = 0;
+                self.relay.up();
                 self.add(conn.channel.clone(), Some(conn));
             }
             Err(e) => {
@@ -484,7 +499,10 @@ impl<F: Fn(&str, Reach)> Waiting<'_, F> {
     fn started(&mut self, r: io::Result<Host>) -> Result<(), ClientError> {
         self.lan.next = None;
         match r {
-            Ok(host) => (self.host, self.lan.failures) = (Some(host), 0),
+            Ok(host) => {
+                self.host = Some(host);
+                self.lan.up();
+            }
             Err(e) => {
                 self.lan.failures += 1;
                 if !self.has_relay() && self.lan.failures >= MAX_CONNECT_FAILURES {
@@ -508,6 +526,7 @@ impl<F: Fn(&str, Reach)> Waiting<'_, F> {
             Claim::Relay(Err(_)) => {
                 c.relay = None;
                 self.relay_down = true;
+                self.relay.lost();
                 self.codes.retain(|c| c.lan || c.relay.is_some());
             }
             Claim::Lan(Peer { conn, supporter: name, .. }) => {

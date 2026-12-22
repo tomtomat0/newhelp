@@ -304,7 +304,8 @@ pub fn remove_permanent(sys: &dyn System) -> Result<()> {
 /// deletes the service, asks the relay to forget the device (best effort, with
 /// `forget`; not without a relay), deletes the device state, the other files
 /// in the data folder, the Start menu entries, the firewall rules and the Apps &
-/// features entry. It goes on after a failed step and returns every error.
+/// features entry. It goes on after a failed step and returns every error but
+/// those of the firewall.
 ///
 /// `progress` is called after each group, even a failed one.
 pub fn uninstall(
@@ -344,8 +345,10 @@ pub fn uninstall(
         check("Start menu entry", sys.remove_file(&lnk));
     }
     progress(UninstallStep::Shortcuts);
-    check("firewall rule", sys.firewall_remove(firewall::RULE_INSTALLED));
-    check("old firewall rules", sys.firewall_clean());
+    // Best effort: without the firewall's service they can't be removed, and a
+    // rule for a program that is gone lets nobody in.
+    let _ = sys.firewall_remove(firewall::RULE_INSTALLED);
+    let _ = sys.firewall_clean();
     check("Apps & features entry", sys.remove_uninstall_entry());
     progress(UninstallStep::Entry);
     join_errors(errs)

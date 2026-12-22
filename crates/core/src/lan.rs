@@ -397,7 +397,9 @@ impl Answers {
 
 /// Runs until the socket has failed for good.
 async fn answer_questions(udp: UdpSocket, shared: Arc<Shared>) {
-    let mut buf = [0u8; 2048];
+    // For any datagram: Windows reports one that does not fit as an error, and
+    // strangers must not be able to make the network look failed.
+    let mut buf = vec![0u8; 1 << 16];
     let mut rejoin = tokio::time::interval(Duration::from_secs(30));
     let mut answers = Answers::new();
     let mut failing = Failing::default();
@@ -1065,6 +1067,20 @@ mod tests {
             }
         }
         panic!("the places are not free again");
+    }
+
+    /// They are read in full, so they are no error on Windows either.
+    #[tokio::test]
+    async fn large_datagrams_are_no_trouble() {
+        let port = free_port();
+        let h = Host::start("PC", port).await.unwrap();
+        let _code = h.offer(Offer::Code { channel: "1111".into() });
+        let s = UdpSocket::bind((Ipv4Addr::LOCALHOST, 0)).await.unwrap();
+        let q = format!(r#"{:3000}{{"nh":1,"ask":"code","id":"x","channel":"1111"}}"#, "");
+        s.send_to(q.as_bytes(), (Ipv4Addr::LOCALHOST, port)).await.unwrap();
+        let mut b = [0; 2048];
+        let answer = tokio::time::timeout(Duration::from_secs(5), s.recv(&mut b)).await;
+        assert!(answer.expect("no answer").is_ok());
     }
 
     #[test]

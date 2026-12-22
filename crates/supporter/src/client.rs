@@ -16,7 +16,7 @@ use nh_core::{
     code,
     lan::{self, Finder},
     proto::{self, cap, typ, Envelope, Mode},
-    relay_client::{self as relay, RelayError},
+    relay_client::{self as relay, within, RelayError},
     secure::{self, Channel, Role, SecureError},
     transport::DynConn,
     CancellationToken,
@@ -35,6 +35,10 @@ use tokio::{
     time::timeout,
 };
 
+/// How long the relay has to connect to a helper, and to a PC with permanent
+/// access, which itself has 30 s to answer the relay.
+const RELAY_TIMEOUT: Duration = Duration::from_secs(30);
+const RELAY_DEVICE_TIMEOUT: Duration = Duration::from_secs(45);
 const HANDSHAKE_TIMEOUT: Duration = Duration::from_secs(60);
 /// In the local network the PC answers at once, or it is not the PC.
 const LAN_HANDSHAKE_TIMEOUT: Duration = Duration::from_secs(5);
@@ -211,7 +215,7 @@ impl Client {
             return Err(missed.map_or(Error::NoWayToConnect, |m| m.or(Error::CodeNotInLan)));
         };
         let through_relay = async {
-            let conn = relay::dial_supporter(&r.url, &r.token, channel).await?;
+            let conn = within(RELAY_TIMEOUT, relay::dial_supporter(&r.url, &r.token, channel)).await?;
             pair(conn, secret, HANDSHAKE_TIMEOUT).await
         };
         match through_relay.await {
@@ -270,7 +274,7 @@ impl Client {
         let Some(r) = &self.relay else {
             return Err(missed.map_or(Error::NoWayToConnect, |m| m.or(Error::DeviceNotInLan(d.name.clone()))));
         };
-        match relay::dial_supporter_device(&r.url, &r.token, &d.id).await {
+        match within(RELAY_DEVICE_TIMEOUT, relay::dial_supporter_device(&r.url, &r.token, &d.id)).await {
             Ok(conn) => shake(conn, HANDSHAKE_TIMEOUT).await,
             Err(e) => match missed {
                 Some(Missed::Failed(m))

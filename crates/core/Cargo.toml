@@ -37,6 +37,7 @@ url.workspace = true
 x25519-dalek.workspace = true
 
 [dev-dependencies]
+rcgen = { version = "0.14", default-features = false, features = ["pem", "ring"] }
 tokio = { workspace = true, features = ["test-util"] }
 
 [target.'cfg(windows)'.dependencies]
