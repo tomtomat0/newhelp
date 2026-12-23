@@ -1,8 +1,9 @@
-# Writes THIRD_PARTY_NOTICES.txt: the licences of the Rust standard library and
-# of every crate built into the programs. Run it from the repo root whenever
-# Cargo.lock changes; the file goes with every release.
+# Writes THIRD_PARTY_NOTICES.txt: the licences of the Rust standard library, of
+# musl (the C library inside the Linux programs) and of every crate built into
+# the programs for Windows or Linux. Run it from the repo root whenever
+# Cargo.lock or the Rust version changes; the file goes with every release.
 # Works in Windows PowerShell 5.1 and in PowerShell 7 on any system, with the
-# same result.
+# same result: on Linux pwsh -File scripts/notices.ps1.
 $ErrorActionPreference = 'Stop'
 if (-not (Test-Path 'Cargo.lock')) { throw 'Run this script from the repo root (Cargo.lock not found).' }
 
@@ -16,17 +17,16 @@ function Get-Metadata($target) {
 }
 
 # The crates reachable through normal dependencies (not build or test ones)
-# from the programs handed out.
+# from the programs handed out, which are the same ones on both systems.
+$roots = 'helper', 'supporter', 'nh-relay'
 $crates = @{}
-foreach ($t in @(
-        @{ target = 'x86_64-pc-windows-msvc'; roots = 'helper', 'supporter', 'nh-relay' },
-        @{ target = 'x86_64-unknown-linux-musl'; roots = @('nh-relay') })) {
-    $meta = Get-Metadata $t.target
+foreach ($target in 'x86_64-pc-windows-msvc', 'x86_64-unknown-linux-musl') {
+    $meta = Get-Metadata $target
     $packages = @{}; foreach ($p in $meta.packages) { $packages[$p.id] = $p }
     $nodes = @{}; foreach ($n in $meta.resolve.nodes) { $nodes[$n.id] = $n }
     $queue = New-Object Collections.Queue
-    foreach ($p in $meta.packages) { if (-not $p.source -and $t.roots -contains $p.name) { $queue.Enqueue($p.id) } }
-    if ($queue.Count -ne $t.roots.Count) { throw "Not all of $($t.roots -join ', ') found in the workspace." }
+    foreach ($p in $meta.packages) { if (-not $p.source -and $roots -contains $p.name) { $queue.Enqueue($p.id) } }
+    if ($queue.Count -ne $roots.Count) { throw "Not all of $($roots -join ', ') found in the workspace." }
     $seen = @{}
     while ($queue.Count) {
         $id = $queue.Dequeue()
@@ -50,6 +50,9 @@ $doc = Join-Path (& rustc --print sysroot) 'share/doc/rust'
 $std = [IO.File]::ReadAllText((Join-Path $doc 'COPYRIGHT-library.html'))
 $std = [Net.WebUtility]::HtmlDecode(($std -replace '(?s)<(style|script|title)\b.*?</\1>', '' -replace '<[^>]+>', ''))
 Add-Text 'the Rust standard library and the crates it contains' ($std -replace '[ \t]+(?=\r?\n)', '' -replace '(\r?\n){3,}', "`n`n")
+# Rust brings the musl it links into the Linux programs, but not its licence.
+$musl = [IO.File]::ReadAllText((Join-Path (Get-Location) 'scripts/licences/musl.txt'))
+Add-Text 'musl, the C library in the programs for Linux (MIT)' $musl
 $mit = [IO.File]::ReadAllText((Join-Path $doc 'licenses/MIT.txt'))
 foreach ($key in $crates.Keys) {
     $p = $crates[$key]
@@ -77,4 +80,4 @@ $sorted = $blocks.ToArray()
 $head = "NewHelp contains the following third-party software. Each part is under its`nown licence, reproduced below; these licences are not changed by NewHelp's own.`n`n"
 $path = Join-Path (Get-Location) 'THIRD_PARTY_NOTICES.txt'
 [IO.File]::WriteAllText($path, $head + ($sorted -join ''), (New-Object Text.UTF8Encoding $false))
-Write-Host "Wrote THIRD_PARTY_NOTICES.txt ($($crates.Count) crates and the Rust standard library)."
+Write-Host "Wrote THIRD_PARTY_NOTICES.txt ($($crates.Count) crates, the Rust standard library and musl)."

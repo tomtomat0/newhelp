@@ -71,8 +71,9 @@ relay for a Linux server: one static file for any x86-64 Linux.
 
 ### Building
 
-You need [Rust](https://rustup.rs) with the Visual Studio C++ build tools;
-rustup fetches the version in `rust-toolchain.toml` by itself.
+You need [Rust](https://rustup.rs); rustup fetches the version in
+`rust-toolchain.toml` by itself. The programs for Windows are built on Windows,
+with the Visual Studio C++ build tools:
 
 ```powershell
 $env:NEWHELP_RELAY = "wss://relay.example.com"   # baked into helper.exe
@@ -83,16 +84,32 @@ Output: `bin\relay.exe`, `bin\helper.exe`, `bin\NewHelp.exe` (a copy of
 `helper.exe`: the file the client receives), `bin\supporter.exe`. Without
 `NEWHELP_RELAY` the program works in the local network only, unless it is
 started with `--relay URL`: clients you help over the internet should get a
-build with the relay built in. The relay for a Linux server is built on Linux
-or in WSL with `scripts/build-relay-linux.sh`. If `NEWHELP_SIGN_CERT`
+build with the relay built in. If `NEWHELP_SIGN_CERT`
 (and `NEWHELP_SIGN_PASS`) are set, `helper.exe` and `supporter.exe` are
 signed with `signtool`. Only a certificate from a trusted code-signing
 authority reduces SmartScreen warnings (planned for milestone 4); a
 self-signed certificate does not avoid them.
 
-`cargo test --workspace` runs the tests, on Windows and on Linux. CI does so
-for every push, and tries the built programs on a real Windows
-(`scripts/smoke.ps1`, only for test PCs: it installs and removes NewHelp).
+The programs for Linux are built on Linux or in WSL, with a C compiler for musl
+(Debian, Ubuntu: `apt install musl-tools`):
+
+```bash
+export NEWHELP_RELAY=wss://relay.example.com     # as on Windows
+scripts/build-linux.sh
+```
+
+Output: `dist/NewHelp-linux-amd64` (the file the client receives),
+`dist/supporter-linux-amd64`, `dist/relay-linux-amd64`. Each is one static file
+that runs on any x86-64 Linux.
+
+`cargo test --workspace` runs the tests, on Windows and on Linux. On Linux the
+tests of the windows need Xvfb and are skipped without it:
+`scripts/test-linux.sh` runs all tests and fails if it is missing (Debian,
+Ubuntu: `apt install xvfb dbus-daemon fonts-dejavu-core desktop-file-utils`).
+CI runs the tests on both systems for every push, and tries the built programs
+on both: `scripts/smoke.ps1` installs and removes NewHelp on the Windows it runs
+on (only for test PCs), `scripts/smoke.sh dist` in two containers that stand in
+for Linux PCs (it needs Docker).
 
 ### GitHub releases
 
@@ -111,6 +128,19 @@ key and publish. **Installed programs update themselves to what you
 approve**, so approve only runs you started. You can edit the release text on
 GitHub afterwards. A release you mark as pre-release updates nobody.
 
+A release has these programs, and a signed manifest for each one that updates
+itself:
+
+| | Windows | Linux |
+|---|---|---|
+| Helper | `NewHelp.exe` | `NewHelp-linux-amd64` |
+| Supporter | `supporter.exe` | `supporter-linux-amd64` |
+| Relay | `relay.exe` | `relay-linux-amd64` |
+
+A downloaded file can't be started on Linux until it is marked as a program:
+`chmod +x NewHelp-linux-amd64`, or in the file manager under Properties. The
+release text says so, too.
+
 The files on GitHub have no relay address built in: anyone can download
 them. They work in the local network as they are; over the internet they need
 `--relay URL`. For your clients, build a copy with your relay, as above.
@@ -125,7 +155,9 @@ for that user, not for the folder name).
 
 `THIRD_PARTY_NOTICES.txt` must go with every copy you hand out: the licences
 of the bundled crates require it. Run `.\scripts\notices.ps1` when
-`Cargo.lock` or the Rust version changes.
+`Cargo.lock` or the Rust version changes (on Linux with PowerShell 7:
+`pwsh -File scripts/notices.ps1`; the result is the same). It covers the
+programs for both systems.
 
 ### Updates
 
@@ -137,8 +169,8 @@ GitHub account protects every installed PC, see "The release key".
 |---|---|---|
 | Installed, with permanent access | 2 minutes after the service starts, then every 6 hours, never during a session | at once, with rollback if it does not work |
 | Installed, without permanent access | after its help window is closed | from the next start |
-| `supporter.exe` | 15 seconds after `supporter mcp` starts, then every 6 hours; or `supporter update` | from the next start of Claude Code |
-| One-time `helper.exe` (not installed), `relay` | never | give out, or install, the current one |
+| `supporter` | 15 seconds after `supporter mcp` starts, then every 6 hours; or `supporter update` | from the next start of Claude Code |
+| One-time helper (not installed), `relay` | never | give out, or install, the current one |
 
 **The release key.** It was made once with `.\scripts\release-key.ps1`. The
 secret half is only on GitHub, as a secret of the environment `release`:
@@ -164,6 +196,8 @@ update themselves to GitHub releases:
 .\scripts\build.ps1 -Version 1.0.1
 ```
 
+On Linux: `scripts/build-linux.sh --version 1.0.1`.
+
 Without a version (developer builds), and in 0.9.0 and older, a program never
 looks for updates: install a newer one by hand once.
 
@@ -188,8 +222,13 @@ files publishes the next version; no restart.
 
 Linux PCs ask the same relay for two other files in that folder:
 `helper-linux-amd64` and `manifest-linux.json` (served at
-`/v1/update/helper-linux-amd64` and `/v1/update/manifest-linux.json`), signed
-with `nhsign sign --product helper-linux`.
+`/v1/update/helper-linux-amd64` and `/v1/update/manifest-linux.json`). This
+writes them to `dist/release/`; copy `manifest-linux.json` last:
+
+```bash
+export NEWHELP_RELEASE_KEY=/media/usb/release.key
+scripts/build-linux.sh --release --version 1.0.1
+```
 
 **On a PC with permanent access.** If a session runs, the service tries again
 in 10 minutes. It installs a version only if the manifest's signature matches the built-in
@@ -230,6 +269,12 @@ file; the previous one stays as `helper.old.exe` or `supporter.old.exe` until
 a later check. There is no later rollback. `supporter.exe` must be in a
 folder you can write to. `supporter mcp --no-update` switches its updates
 off.
+
+**On a Linux PC** it is the same with other names: the program is
+`/opt/newhelp/bin/helper`, next to it are `helper.old` and `helper.bad`, and
+problems go to the journal (`journalctl -t newhelp`). The helper without the
+service and `supporter` keep no previous version there: the new file replaces
+the old one in one step.
 
 **PCs set up before updates existed** (M3a builds, version 0.0.0, no release
 key) never update: reinstall them once by hand with a current `helper.exe`

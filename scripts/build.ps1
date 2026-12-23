@@ -17,7 +17,7 @@
 # manifest: bin\release\manifest.json and bin\release\helper.exe, to be put in
 # the relay's updates folder. GitHub releases are
 # made by .github\workflows\release.yml.
-# The relay for a Linux server is built on Linux: scripts/build-relay-linux.sh.
+# The programs for Linux are built on Linux: scripts/build-linux.sh.
 param([string]$Version = $env:NEWHELP_VERSION, [switch]$Release)
 $ErrorActionPreference = 'Stop'
 

@@ -74,33 +74,37 @@ jobs:
           if-no-files-found: error
           retention-days: 7
 
-  relay-linux:
+  linux:
     if: github.ref == 'refs/heads/main'
     runs-on: ubuntu-latest
-    timeout-minutes: 30
+    timeout-minutes: 45
     permissions:
       contents: read
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
+      # No cache here either. Xvfb is the screen for the tests of the windows.
+      - run: >-
+          sudo apt-get update && sudo apt-get install -y --no-install-recommends
+          musl-tools xvfb dbus-daemon fonts-dejavu-core desktop-file-utils
       - name: Test
-        run: cargo test --locked -p nh-core -p nh-relay
+        run: |
+          cargo clippy --workspace --all-targets --locked -- -D warnings
+          ./scripts/test-linux.sh
       - name: Build
         env:
-          NEWHELP_VERSION: ${{ inputs.version }}
-        run: |
-          sudo apt-get update && sudo apt-get install -y --no-install-recommends musl-tools
-          ./scripts/build-relay-linux.sh
+          VERSION: ${{ inputs.version }}
+        run: ./scripts/build-linux.sh --version "$VERSION"
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
-          name: relay-linux
-          path: bin/relay-linux-amd64
+          name: programs-linux
+          path: dist
           if-no-files-found: error
           retention-days: 7
 
   publish:
-    needs: [build, relay-linux]
+    needs: [build, linux]
     environment: release # waits for the owner's approval
     runs-on: ubuntu-latest
     timeout-minutes: 15
@@ -124,22 +128,41 @@ jobs:
           NEWHELP_RELEASE_SEED: ${{ secrets.NEWHELP_RELEASE_SEED }}
         run: |
           url="https://github.com/$GITHUB_REPOSITORY/releases/download/v$VERSION"
-          "$RUNNER_TEMP/nhsign" sign --key-env NEWHELP_RELEASE_SEED --product helper --exe dist/NewHelp.exe \
-            --version "$VERSION" --url "$url/NewHelp.exe" --out dist/helper-manifest.json
-          "$RUNNER_TEMP/nhsign" sign --key-env NEWHELP_RELEASE_SEED --product supporter --exe dist/supporter.exe \
-            --version "$VERSION" --url "$url/supporter.exe" --out dist/supporter-manifest.json
+          sign() { # PRODUCT FILE
+            "$RUNNER_TEMP/nhsign" sign --key-env NEWHELP_RELEASE_SEED --product "$1" --exe "dist/$2" \
+              --version "$VERSION" --url "$url/$2" --out "dist/$1-manifest.json"
+          }
+          sign helper NewHelp.exe
+          sign supporter supporter.exe
+          sign helper-linux NewHelp-linux-amd64
+          sign supporter-linux supporter-linux-amd64
       - name: Check the signatures against release.pub
         run: |
           pub="$(tr -d '\r\n' < release.pub)"
-          "$RUNNER_TEMP/nhsign" verify --pub "$pub" --product helper --manifest dist/helper-manifest.json --exe dist/NewHelp.exe
-          "$RUNNER_TEMP/nhsign" verify --pub "$pub" --product supporter --manifest dist/supporter-manifest.json --exe dist/supporter.exe
-          cd dist && sha256sum NewHelp.exe supporter.exe relay.exe relay-linux-amd64 | tee SHA256SUMS.txt
+          verify() { # PRODUCT FILE
+            "$RUNNER_TEMP/nhsign" verify --pub "$pub" --product "$1" --manifest "dist/$1-manifest.json" --exe "dist/$2"
+          }
+          verify helper NewHelp.exe
+          verify supporter supporter.exe
+          verify helper-linux NewHelp-linux-amd64
+          verify supporter-linux supporter-linux-amd64
+          cd dist && sha256sum NewHelp.exe supporter.exe relay.exe \
+            NewHelp-linux-amd64 supporter-linux-amd64 relay-linux-amd64 | tee SHA256SUMS.txt
       - name: Publish
         env:
           VERSION: ${{ inputs.version }}
           GH_TOKEN: ${{ github.token }}
+          NOTES: |
+            | | Windows | Linux |
+            |---|---|---|
+            | The PC that gets help | `NewHelp.exe` | `NewHelp-linux-amd64` |
+            | The supporter's PC | `supporter.exe` | `supporter-linux-amd64` |
+            | Relay (only for help over the internet) | `relay.exe` | `relay-linux-amd64` |
+
+            A downloaded file can't be started on Linux until it is marked as a program: `chmod +x NewHelp-linux-amd64`, or in the file manager under Properties.
         # gh uploads into a draft and publishes it last, which also makes the
         # tag: a run that fails leaves neither behind.
+        # The generated list of changes comes after the notes given here.
         run: |
           gh release create "v$VERSION" dist/* --repo "$GITHUB_REPOSITORY" --target "$GITHUB_SHA" \
-            --latest --title "NewHelp $VERSION" --generate-notes
+            --latest --title "NewHelp $VERSION" --generate-notes --notes "$NOTES"
