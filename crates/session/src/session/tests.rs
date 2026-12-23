@@ -1,7 +1,7 @@
 use super::*;
 use crate::{
     exec::ExecResult,
-    testing::{fakes, Harness},
+    testing::{fakes, run_here, Harness},
 };
 use nh_core::proto::*;
 use std::sync::atomic::{AtomicUsize, Ordering::SeqCst};
@@ -28,6 +28,7 @@ async fn hello_describes_the_pc() {
     assert_eq!((&*hello.computer, &*hello.user, &*hello.lang, hello.mode), ("PC-OMA", "oma", "de", Auto));
     assert_eq!(hello.version, nh_core::version::VERSION);
     assert_eq!(hello.caps.unwrap(), LEGACY_CAPS);
+    assert_eq!(hello.shell, Shell::HERE);
     assert_eq!(h.ui.get().asked, [("Tom".into(), Auto)]);
     assert_eq!(h.ui.last_act(), (Act::Connected, "Tom".into()));
 
@@ -240,10 +241,9 @@ async fn supervised_runs_only_what_reads() {
     // The hash must be the script's own.
     let script = note("Restart-Service Audiosrv");
     let run = |of: &str| Run {
-        script: script.clone(),
         approved_sha256: script_hash(of),
         note: "Restart the\u{202e} sound".into(),
-        ..Default::default()
+        ..run_here(&script)
     };
     h.send(typ::RUN, "3", &run("Get-Date")).await;
     h.expect::<ApprovalRequired>(typ::APPROVAL_REQUIRED, "3").await;
@@ -265,7 +265,7 @@ async fn auto_runs_everything() {
     let h = Harness::started(Auto).await;
     let secs = |s| Duration::from_secs(s);
     for (i, (asked, want)) in [(0, 120), (-5, 120), (30, 30), (3600, 3600), (i64::MAX, 3600)].into_iter().enumerate() {
-        h.send(typ::RUN, "1", &Run { script: "Stop-Service x".into(), timeout_sec: asked, ..Default::default() }).await;
+        h.send(typ::RUN, "1", &Run { timeout_sec: asked, ..run_here("Stop-Service x") }).await;
         h.expect::<RunResult>(typ::RESULT, "1").await;
         assert_eq!(h.exec.calls.lock().unwrap()[i], (note("Stop-Service x"), secs(want)));
     }
@@ -274,7 +274,31 @@ async fn auto_runs_everything() {
 
     *h.exec.result.lock().unwrap() = Err("not found".into());
     h.run("e", "Get-Date").await;
-    assert_eq!(h.error("e").await, "start PowerShell: not found");
+    assert_eq!(h.error("e").await, "start the shell: not found");
+}
+
+/// Neither run nor judged nor asked about, also if approved.
+#[tokio::test(start_paused = true)]
+async fn scripts_for_another_shell() {
+    let (other, tool) = if cfg!(windows) { (Shell::Bash, "run_powershell") } else { (Shell::PowerShell, "run_shell") };
+    for mode in [Auto, Supervised] {
+        let h = Harness::started(mode).await;
+        let acts = h.ui.get().acts.len();
+        for shell in [other, Shell::Unknown] {
+            let r = Run { shell, approved_sha256: script_hash("ls"), ..run_here("ls") };
+            h.send(typ::RUN, "1", &r).await;
+            let e = h.error("1").await;
+            assert!(e.starts_with(ERR_WRONG_SHELL) && e.ends_with(&format!("use {tool}")), "{e}");
+        }
+        assert_eq!((h.cls.calls.load(SeqCst), h.exec.count(), h.ui.get().acts.len()), (0, 0, acts));
+        // What an old supporter sends is for PowerShell.
+        h.send_raw(r#"{"type":"run","id":"2","body":{"script":"ls"}}"#).await;
+        if cfg!(windows) {
+            h.expect::<RunResult>(typ::RESULT, "2").await;
+        } else {
+            assert!(h.error("2").await.starts_with(ERR_WRONG_SHELL));
+        }
+    }
 }
 
 #[tokio::test(start_paused = true)]
@@ -294,7 +318,7 @@ async fn bad_messages_do_not_end_the_session() {
     }
     for (typ, id) in [(typ::READ_FILE, "r"), (typ::LIST_DIR, "l"), (typ::WRITE_FILE, "w")] {
         h.send_raw(&format!(r#"{{"type":"{typ}","id":"{id}"}}"#)).await;
-        assert!(h.error(id).await.contains("full local path"));
+        assert!(h.error(id).await.starts_with("path must be a full "));
     }
     h.run("ok", "Get-Date").await;
     h.expect::<RunResult>(typ::RESULT, "ok").await;
@@ -337,7 +361,8 @@ async fn large_output_is_cut() {
     }
     h.exec.set_stdout("small");
     // A reply too large whatever is cut is an error, and the session goes on.
-    h.run(&"i".repeat(MAX_PLAINTEXT - 60), "Get-Date").await;
+    let rest = encode(typ::RUN, "i", &run_here("x")).unwrap().len();
+    h.run(&"i".repeat(MAX_PLAINTEXT - rest), "x").await;
     assert_eq!(h.error("").await, "result too large");
     h.run("next", "Get-Date").await;
     let r: RunResult = h.expect(typ::RESULT, "next").await;
@@ -697,12 +722,13 @@ async fn system_info_request() {
         timed_out,
         ..Default::default()
     };
+    let shell = Shell::HERE.name();
     for (res, want) in [
         (res("half", "", -1, true), "no answer within 60s: half"),
-        (res("", " boom \n", 1, false), "PowerShell exited with 1: boom"),
+        (res("", " boom \n", 1, false), &*format!("{shell} exited with 1: boom")),
         (res("[1]", "", 0, false), "unexpected output: [1]"),
         (res("", "", 0, false), "unexpected output"),
-        (res(&"ä".repeat(900), "", 2, false), &*format!("PowerShell exited with 2: {}", "ä".repeat(500))),
+        (res(&"ä".repeat(900), "", 2, false), &*format!("{shell} exited with 2: {}", "ä".repeat(500))),
     ] {
         *h.exec.result.lock().unwrap() = Ok(res);
         h.send(typ::SYSTEM_INFO, "3", &SystemInfo::default()).await;
@@ -801,8 +827,11 @@ async fn pairing_stopped() {
 async fn writes_need_approval() {
     let h = Harness::started(Supervised).await;
     // A folder that is on no PC, so that nothing is written.
-    let w = WriteFile { path: r"C:/no-such-folder-nh\\x\a.txt".into(), data: b"hi".to_vec(), ..Default::default() };
-    let shown = note(r"C:\no-such-folder-nh\x\a.txt");
+    let (path, shown) = match Shell::HERE {
+        Shell::PowerShell => (r"C:/no-such-folder-nh\\x\a.txt", note(r"C:\no-such-folder-nh\x\a.txt")),
+        _ => ("/no-such-folder-nh//x/./a.txt", note("/no-such-folder-nh/x/a.txt")),
+    };
+    let w = WriteFile { path: path.into(), data: b"hi".to_vec(), ..Default::default() };
     for hash in [String::new(), write_hash(&w.path, b"ho"), write_hash(&shown, b"hi")] {
         h.send(typ::WRITE_FILE, "1", &WriteFile { approved_sha256: hash, ..w.clone() }).await;
         assert_eq!(h.expect::<ApprovalRequired>(typ::APPROVAL_REQUIRED, "1").await.reason, "writes a file");

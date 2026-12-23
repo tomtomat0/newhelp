@@ -9,6 +9,10 @@ use super::sys::{rect, size_of, system_fn};
 use super::system::{shield_icon, style_font};
 use super::window::Window;
 use crate::button::{button_colors, check_colors, ButtonKind, ButtonState};
+use crate::metrics::{
+    BUTTON_RADIUS, CHECK_GAP, CHECK_RADIUS, CHECK_SIZE, CHOICE_GAP, CHOICE_PAD, CHOICE_RADIUS, GLYPH_SIZE, LABEL_PAD,
+    RING_INSET, RING_WIDTH, SHIELD_GAP,
+};
 use crate::theme::{Palette, TextStyle};
 use std::cell::RefCell;
 use std::collections::HashMap;
@@ -33,23 +37,6 @@ system_fn! {
     remove_window_subclass = "comctl32.dll", c"RemoveWindowSubclass", fn(HWND, SubclassProc, usize) -> i32;
     def_subclass_proc = "comctl32.dll", c"DefSubclassProc", fn(HWND, u32, WPARAM, LPARAM) -> LRESULT;
 }
-
-// Layout of the drawn controls, in DIPs.
-/// The shape sits this far inside the control: 2 ring + 1 gap.
-const RING_INSET: i32 = 3;
-pub(crate) const RING_WIDTH: i32 = 2;
-const BUTTON_RADIUS: i32 = 6;
-const CHOICE_RADIUS: i32 = 8;
-const CHECK_SIZE: i32 = 16;
-const CHECK_RADIUS: i32 = 4;
-/// Between the box and the label.
-const CHECK_GAP: i32 = 8;
-const GLYPH_SIZE: i32 = 32;
-const CHOICE_PAD: i32 = 16;
-const CHOICE_GAP: i32 = 14;
-const SHIELD_GAP: i32 = 6;
-/// Between a button's border and its text.
-const LABEL_PAD: i32 = 8;
 
 pub(crate) const UISF_HIDEFOCUS: isize = 0x1;
 const UISF_HIDEACCEL: isize = 0x2;

@@ -15,6 +15,8 @@ const MENU: &str = r"C:\ProgramData\Microsoft\Windows\Start Menu\Programs";
 const DE: &str = "NewHelp – Zugriff beenden";
 const EN: &str = "NewHelp – Turn off access";
 
+const LINUX_EXE: &str = "/opt/newhelp/bin/helper";
+
 fn main_lnk() -> String {
     format!(r"{MENU}\NewHelp.lnk")
 }
@@ -67,6 +69,14 @@ fn names() {
     assert_eq!(turn_off_shortcut(&sys, "de"), Path::new(&lnk(DE)));
     assert_eq!(turn_off_shortcut(&sys, "en"), Path::new(&lnk(EN)));
     assert_eq!(turn_off_shortcut(&sys, "fr"), Path::new(&lnk(EN)));
+    let linux = FakeSystem::linux();
+    assert_eq!(exe_path(&linux), Path::new(LINUX_EXE));
+    assert!(is_installed_program(&linux, Path::new("/opt/newhelp/bin/../bin/./helper")));
+    for other in
+        ["/opt/newhelp/bin/Helper", "/opt/newhelp/bin/helper.old", "/opt/newhelp/helper", "opt/newhelp/bin/helper"]
+    {
+        assert!(!is_installed_program(&linux, Path::new(other)), "{other}");
+    }
     // Only the program in its place is the installed one, whatever is in it.
     sys.set_same(true);
     assert!(is_installed_program(&sys, Path::new(r"c:\PROGRAM FILES\NewHelp\.\Helper.exe")));
@@ -216,6 +226,65 @@ fn install_shortcut_relay() {
         let sys = FakeSystem::new();
         assert!(install_as(&sys, "1.2.3", bad).is_err());
         assert!(sys.calls().is_empty());
+    }
+}
+
+#[test]
+fn install_on_linux() {
+    let sys = FakeSystem::linux();
+    let this = Path::new("/home/u/Downloads/NewHelp-linux-amd64");
+    let _ = install(&sys, this, "1.2.3", "wss://r.example/a b?c=$1&d=50%", true, &mut |_| {}).unwrap();
+    let menu = "/usr/local/share/applications";
+    let args = r#"--relay "wss://r.example/a b?c=\\$1&d=50%%""#;
+    let want = [
+        format!("SameFile {} {LINUX_EXE}", this.display()),
+        "InstalledVersion".into(),
+        "Service".into(),
+        format!("CopyFile {} {LINUX_EXE}", this.display()),
+        format!("FileSize {LINUX_EXE}"),
+        format!("CreateShortcut {menu}/newhelp.desktop {LINUX_EXE} {args} NewHelp"),
+        "SetUninstallEntry".into(),
+        "FirewallClean".into(),
+        format!("FirewallAllow NewHelp (local network) {LINUX_EXE}"),
+    ];
+    assert_eq!(sys.calls(), want);
+
+    // One turn-off entry has both languages, and it stays when that changes.
+    let store = MemStore::new();
+    for lang in ["de", "en"] {
+        enable_permanent(&sys, &store, &test_state(lang)).unwrap();
+        assert_eq!(sys.shortcuts().len(), 2);
+    }
+    // The program folder goes too: nothing is left for finish_uninstall.
+    sys.reset();
+    uninstall(&sys, &store, None, &mut |_| {}).unwrap();
+    let want = [
+        "Service".to_string(),
+        "StopService".into(),
+        "DeleteService".into(),
+        format!("RemoveFile {menu}/newhelp.desktop"),
+        format!("RemoveFile {menu}/newhelp-turn-off.desktop"),
+        "FirewallRemove NewHelp (local network)".into(),
+        "FirewallClean".into(),
+        "RemoveUninstallEntry".into(),
+        "RemoveAll /opt/newhelp".into(),
+    ];
+    assert_eq!(sys.calls(), want);
+    assert!(sys.shortcuts().is_empty());
+}
+
+#[test]
+fn desktop_quoting() {
+    for (arg, want) in [
+        ("ws://10.0.0.5:8080", "ws://10.0.0.5:8080"),
+        ("wss://müller.example/x_y-z", "wss://müller.example/x_y-z"),
+        ("50%", "50%%"),
+        ("", r#""""#),
+        ("a b;c", r#""a b;c""#),
+        ("a`b", r#""a\\`b""#),
+        (r"a\b", r#""a\\\\b""#),
+    ] {
+        assert_eq!(desktop_quote(arg), want, "{arg}");
     }
 }
 
@@ -396,6 +465,8 @@ fn finish_uninstall_only_program_dir() {
     for dir in [r"c:\program files\newhelp\", "C:/Program Files/x/../NewHelp/."] {
         finish_uninstall(&sys, dir, 4242).unwrap();
     }
+    let linux = FakeSystem::linux();
+    assert!(finish_uninstall(&linux, "/opt/newhelp/bin", 4242).is_err() && linux.calls().is_empty());
 }
 
 /// The service removing itself at turn-off: both turn-off entries and the
@@ -663,6 +734,15 @@ async fn pair_one_at_a_time() {
     assert_eq!(f.asked().len(), 1);
     drop(first);
     assert!(f.deps.busy.try_lock().is_ok());
+}
+
+/// Nobody is asked for what can't be done.
+#[tokio::test]
+async fn pair_without_systemd() {
+    let f = fixture(YES);
+    f.sys.set_services(false);
+    check_err(f.pair("Anna", &supporter_key()).await, i18n::t("de", "no_systemd"));
+    assert!(f.asked().is_empty() && f.sys.calls().is_empty() && f.store.state().is_none());
 }
 
 #[tokio::test]

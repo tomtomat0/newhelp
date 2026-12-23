@@ -27,6 +27,7 @@ const QUEUE: usize = 256;
 
 const LOG_NAME: &str = "activity.log";
 const OLD_LOG_NAME: &str = "activity.log.1";
+const LINE_END: &str = if cfg!(windows) { "\r\n" } else { "\n" };
 
 /// What is logged where, and the checks; tests change it.
 struct Config {
@@ -45,6 +46,9 @@ struct Config {
     file_sddl: String,
     #[cfg_attr(not(windows), allow(dead_code))]
     trusted: device::Trusted,
+    /// The user the folder and activity.log must belong to.
+    #[cfg(not(windows))]
+    owner: u32,
     /// Runs in the writer before each item.
     hook: Option<Box<dyn Fn() + Send + Sync>>,
 }
@@ -82,6 +86,9 @@ enum Item {
 /// to that handle. activity.log and activity.log.1 must not be links, and
 /// activity.log must be owned by Administrators or SYSTEM. Otherwise nothing
 /// is logged for the rest of the run.
+///
+/// On Linux the folder and the files are root's in the same way; everybody
+/// may read them.
 pub struct ActivityLog {
     shared: Arc<Shared>,
     tx: SyncSender<Item>,
@@ -103,6 +110,8 @@ impl ActivityLog {
             sddl: device::DATA_DIR_SDDL.into(),
             file_sddl: device::OWNER_SDDL.into(),
             trusted: device::trusted_owners(),
+            #[cfg(not(windows))]
+            owner: 0,
             hook: None,
         })
     }
@@ -172,7 +181,7 @@ impl ActivityLog {
 
 impl Shared {
     fn stamp(&self, line: &str) -> String {
-        format!("{}  {line}\r\n", (self.config.now)().format("%Y-%m-%d %H:%M:%S"))
+        format!("{}  {line}{LINE_END}", (self.config.now)().format("%Y-%m-%d %H:%M:%S"))
     }
 }
 
@@ -360,53 +369,9 @@ mod os {
     }
 }
 
-/// The helper runs on Windows; this keeps the log working in tests elsewhere.
 #[cfg(not(windows))]
-mod os {
-    use super::{Config, LogError, LOG_NAME};
-    use std::{
-        fs::{self, File, OpenOptions},
-        io,
-        path::PathBuf,
-    };
-
-    pub struct Dir(PathBuf);
-
-    impl Dir {
-        pub fn open(c: &Config) -> Result<Dir, LogError> {
-            match fs::create_dir(&c.dir) {
-                Err(e) if e.kind() == io::ErrorKind::AlreadyExists && fs::symlink_metadata(&c.dir)?.is_dir() => {}
-                Err(e) if e.kind() == io::ErrorKind::AlreadyExists => return Err(LogError::Unsafe),
-                r => r?,
-            }
-            Ok(Dir(c.dir.clone()))
-        }
-
-        pub fn open_log(&self, _: &Config) -> Result<(File, u64), LogError> {
-            self.check_not_link(LOG_NAME)?;
-            let f = OpenOptions::new().append(true).create(true).open(self.0.join(LOG_NAME))?;
-            let info = f.metadata()?;
-            if !info.is_file() {
-                return Err(LogError::Unsafe);
-            }
-            Ok((f, info.len()))
-        }
-
-        pub fn check_not_link(&self, name: &str) -> Result<(), LogError> {
-            match fs::symlink_metadata(self.0.join(name)) {
-                Err(e) if e.kind() == io::ErrorKind::NotFound => Ok(()),
-                r => match r?.is_symlink() {
-                    true => Err(LogError::Unsafe),
-                    false => Ok(()),
-                },
-            }
-        }
-
-        pub fn rename(&self, _: &File, name: &str) -> io::Result<()> {
-            fs::rename(self.0.join(LOG_NAME), self.0.join(name))
-        }
-    }
-}
+#[path = "activitylog/linux.rs"]
+mod os;
 
 #[cfg(test)]
 impl ActivityLog {
@@ -441,6 +406,8 @@ mod tests {
             sddl: format!("{}(A;OICI;FA;;;{user})", device::DATA_DIR_DACL),
             file_sddl: String::new(),
             trusted: Arc::new(move |sid| sid == user || device::trusted_sid(sid)),
+            #[cfg(not(windows))]
+            owner: rustix::process::geteuid().as_raw(),
             hook: None,
         };
         edit(&mut c);
@@ -477,7 +444,10 @@ mod tests {
         let c = &ActivityLog::new("x", "en").shared.config;
         assert_eq!((&*c.sddl, &*c.file_sddl), (device::DATA_DIR_SDDL, device::OWNER_SDDL));
         assert_eq!((c.max.load(SeqCst), c.limit.load(SeqCst)), (1 << 20, 2 << 20));
+        #[cfg(windows)]
         assert!((c.trusted)(device::SID_SYSTEM) && !(c.trusted)("S-1-1-0"));
+        #[cfg(not(windows))]
+        assert_eq!(c.owner, 0);
     }
 
     #[test]
@@ -485,14 +455,15 @@ mod tests {
         let base = tempfile::tempdir().unwrap();
         let l = log_in(&base, |_| ());
         l.lines(&["Sitzung mit Tom begonnen (automatisch – Änderungen ohne Rückfrage).", "Geprüft: Drucker"]);
-        let want = "2026-11-25 09:30:05  Sitzung mit Tom begonnen (automatisch – Änderungen ohne Rückfrage).\r\n\
-                    2026-11-25 09:30:05  Geprüft: Drucker\r\n";
+        let want = "2026-11-25 09:30:05  Sitzung mit Tom begonnen (automatisch – Änderungen ohne Rückfrage).\n\
+                    2026-11-25 09:30:05  Geprüft: Drucker\n"
+            .replace('\n', LINE_END);
         assert_eq!(l.read(LOG_NAME), want);
         // The next line does not fit: the old file moves, replacing an older one.
         l.shared.config.max.store(want.len() as u64 + 10, SeqCst);
         l.lines(&[r"Datei gelesen: C:\x"]);
         assert_eq!(l.read(OLD_LOG_NAME), want);
-        assert_eq!(l.read(LOG_NAME), "2026-11-25 09:30:05  Datei gelesen: C:\\x\r\n");
+        assert_eq!(l.read(LOG_NAME), format!("2026-11-25 09:30:05  Datei gelesen: C:\\x{LINE_END}"));
         assert!(!Path::new(OLD_LOG_NAME).exists()); // not in the current folder
         l.shared.config.max.store(50, SeqCst);
         l.lines(&["xxxxxxxxxxxxxxxxxxxx"]);
@@ -584,6 +555,55 @@ mod tests {
         l.close(CLOSE);
     }
 
+    #[cfg(not(windows))]
+    #[test]
+    fn whose_files() {
+        use std::os::unix::fs::{lchown, MetadataExt, PermissionsExt};
+        let mode = |p: &Path| fs::symlink_metadata(p).unwrap().mode() & 0o7777;
+        let setup = |edit: &dyn Fn(&Path)| {
+            let base = tempfile::tempdir().unwrap();
+            let l = log_in(&base, |_| ());
+            fs::create_dir(&l.shared.config.dir).unwrap();
+            edit(&l.shared.config.dir);
+            l.lines(&["line"]);
+            (l, base)
+        };
+        // Too much access is taken away.
+        let (l, _base) = setup(&|dir| {
+            fs::write(dir.join(LOG_NAME), "old\n").unwrap();
+            fs::set_permissions(dir.join(LOG_NAME), fs::Permissions::from_mode(0o666)).unwrap();
+            fs::set_permissions(dir, fs::Permissions::from_mode(0o777)).unwrap();
+        });
+        let dir = &l.shared.config.dir;
+        assert!(!l.is_off() && l.read(LOG_NAME).starts_with("old\n2026") && l.read(LOG_NAME).ends_with("line\n"));
+        assert_eq!((mode(dir), mode(&dir.join(LOG_NAME))), (0o755, 0o644));
+
+        // A second name, a pipe, a folder.
+        let (l, base) = setup(&|dir| {
+            fs::write(dir.with_file_name("other"), "keep").unwrap();
+            fs::hard_link(dir.with_file_name("other"), dir.join(LOG_NAME)).unwrap();
+        });
+        assert!(l.is_off() && fs::read(base.path().join("other")).unwrap() == b"keep");
+        let fifo = |dir: &Path| {
+            assert!(std::process::Command::new("mkfifo").arg(dir.join(LOG_NAME)).status().unwrap().success());
+        };
+        assert!(setup(&fifo).0.is_off());
+        assert!(setup(&|dir| fs::create_dir(dir.join(LOG_NAME)).unwrap()).0.is_off());
+
+        if !rustix::process::geteuid().is_root() {
+            eprintln!("skipped: not root");
+            return;
+        }
+        // Another user's folder or file.
+        let (l, _base) = setup(&|dir| lchown(dir, Some(1234), None).unwrap());
+        assert!(l.is_off() && fs::read_dir(&l.shared.config.dir).unwrap().count() == 0);
+        let (l, _base) = setup(&|dir| {
+            fs::write(dir.join(LOG_NAME), "").unwrap();
+            lchown(dir.join(LOG_NAME), Some(1234), None).unwrap();
+        });
+        assert!(l.is_off() && l.read(LOG_NAME).is_empty());
+    }
+
     /// The folder is held: it cannot be renamed away and replaced meanwhile.
     #[cfg(windows)]
     #[test]
@@ -641,7 +661,7 @@ mod tests {
         assert!(n == 49 || n == 50, "{n}");
         drop(release);
         l.flush();
-        let (log, note) = (l.read(LOG_NAME), format!("({n} Zeilen wurden nicht aufgezeichnet)\r\n"));
+        let (log, note) = (l.read(LOG_NAME), format!("({n} Zeilen wurden nicht aufgezeichnet){LINE_END}"));
         assert!(log.ends_with(&note) && log.matches(&note).count() == 1, "{log}");
         assert_eq!(l.shared.dropped.load(SeqCst), 0);
         l.close(CLOSE);

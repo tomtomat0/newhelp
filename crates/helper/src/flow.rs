@@ -6,6 +6,7 @@
 
 use crate::{
     args::{install_wizard_args, started_args, uninstall_wizard_args, At},
+    setup::relaunch_error,
     setup_window::{Act, SetupWindow},
 };
 use nh_core::i18n::{t, tf};
@@ -56,7 +57,7 @@ impl Elevator {
             match result {
                 Ok(Elevation::Started) => e.window.destroy(),
                 Ok(Elevation::Declined) => e.window.show_notice(t(&e.lang, "admin_needed")),
-                Err(_) => e.window.show_notice(t(&e.lang, "error_generic")),
+                Err(why) => e.window.show_notice(relaunch_error(&e.lang, &why)),
             }
         });
     }

@@ -81,7 +81,7 @@ const RESTORE: [&str; 3] = ["Copy helper.old.exe helper.exe.tmp", "Replace helpe
 
 impl Rig {
     fn path(&self, name: &str) -> PathBuf {
-        self.dir.path().join(name)
+        self.dir.path().join(here(name))
     }
     fn pending(&self) -> Pending {
         self.store.load_json(STATE_FILE).unwrap()
@@ -133,7 +133,7 @@ async fn confirmed() {
     r.scm.on_start(move || confirm(&store));
     assert!(r.run().await <= Duration::from_secs(10));
     r.kept();
-    assert_eq!(r.sys.calls(), START);
+    assert_calls(&r.sys, &START);
     assert_eq!(r.w.run().await.unwrap_err().to_string(), UpdateError::NoSwap.to_string());
 }
 
@@ -143,7 +143,7 @@ async fn rolled_back() {
     let took = r.run().await;
     r.restored(true);
     assert_eq!(fs::read(r.path("helper.bad.exe")).unwrap(), NEW_BODY);
-    assert_eq!(r.sys.calls(), [&START[..], &["Stop", "Copy helper.exe helper.bad.exe"], &RESTORE].concat());
+    assert_calls(&r.sys, &[&START[..], &["Stop", "Copy helper.exe helper.bad.exe"], &RESTORE].concat());
     assert!(took >= CONFIRM_WINDOW && took <= CONFIRM_WINDOW + min(0.5), "{took:?}");
     // Right after the start, every 30 s during the window, and at its end.
     assert_eq!(r.relay.probes(), 5);
@@ -197,7 +197,7 @@ async fn relay_outages() {
         match end {
             Kept => {
                 r.kept();
-                assert_eq!(r.sys.calls(), START);
+                assert_calls(&r.sys, &START);
             }
             Blamed => r.restored(true),
             NotBlamed => r.restored(false),
@@ -230,14 +230,14 @@ async fn late_confirmations() {
     });
     r.run().await;
     r.kept();
-    assert_eq!(r.sys.calls(), START);
+    assert_calls(&r.sys, &START);
     // Just before the stop: it is started again and kept.
     let r = rig().await;
     let store = r.store.clone();
     r.scm.on_stop(move || confirm(&store));
     r.run().await;
     r.kept();
-    assert_eq!(r.sys.calls(), [&START[..], &["Stop", "Start"]].concat());
+    assert_calls(&r.sys, &[&START[..], &["Stop", "Start"]].concat());
 }
 
 #[tokio::test]
@@ -263,7 +263,7 @@ async fn replace_fails() {
     let r = rig().await;
     r.files.fail("Replace", 3);
     assert!(r.w.run().await.is_err());
-    assert_eq!(r.sys.calls(), ["WaitStopped", START[1], START[1], START[1], "Remove helper.new.exe", "Start"]);
+    assert_calls(&r.sys, &["WaitStopped", START[1], START[1], START[1], "Remove helper.new.exe", "Start"]);
     assert_eq!(r.clock.elapsed(), Duration::from_secs(10));
     r.restored(false);
 
@@ -283,7 +283,7 @@ async fn restore_fails() {
     r.scm.on_stop(move || files.fail("Replace", 3));
     assert!(r.w.run().await.is_err());
     let calls = r.sys.calls();
-    assert_eq!(calls[calls.len() - 2..], ["Remove helper.exe.tmp", "Start"]);
+    assert_eq!(calls[calls.len() - 2..], [&*here("Remove helper.exe.tmp"), "Start"]);
     assert_eq!(r.pending(), swap());
     assert_eq!(fs::read(r.path("helper.exe")).unwrap(), NEW_BODY);
 }
@@ -294,7 +294,7 @@ async fn new_version_does_not_start() {
     r.scm.fail("Start", 1);
     assert_eq!(r.run().await, Duration::ZERO);
     r.restored(true);
-    assert_eq!(r.sys.calls(), [&START[..], &["Stop", "Copy helper.exe helper.bad.exe"], &RESTORE].concat());
+    assert_calls(&r.sys, &[&START[..], &["Stop", "Copy helper.exe helper.bad.exe"], &RESTORE].concat());
 }
 
 #[tokio::test]
@@ -302,7 +302,7 @@ async fn unfit_files() {
     let r = rig().await;
     fs::write(r.path("helper.new.exe"), vec![b'y'; NEW_BODY.len()]).unwrap();
     assert!(r.w.run().await.is_err());
-    assert_eq!(r.sys.calls(), ["WaitStopped", "Remove helper.new.exe", "Start"]);
+    assert_calls(&r.sys, &["WaitStopped", "Remove helper.new.exe", "Start"]);
     r.restored(false);
     let r = rig().await;
     fs::remove_file(r.path("helper.old.exe")).unwrap();

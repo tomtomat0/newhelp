@@ -1,15 +1,18 @@
 //! The windows' behaviour, on real (mostly hidden) windows.
 
 use super::control::Control;
-use super::dialog::{DialogWindow, PressDialog, DIALOG_WIDTH};
 use super::sys::{from_wide, rect, size, size_of, wide, WindowDc};
 use super::system::{app_icon, override_palette, AppIcon};
 use super::tray::{menu_id, Menu};
-use super::window::{allow_taskbar_created, lock, scale, window_rect, work_area_of, WM_TRAY};
+use super::window::{allow_taskbar_created, window_rect, work_area_of, WM_TRAY};
 use super::*;
 use crate::button::ButtonKind;
+use crate::dialog::{DialogWindow, PressDialog, DIALOG_WIDTH, IDNO, IDOK, IDYES};
+use crate::handle::lock;
+use crate::metrics::scale;
 use crate::surface::{CardKind, StepState};
 use crate::theme::{rgb, Palette, TextStyle};
+use crate::*;
 use nh_core::CancellationToken;
 use std::cell::{Cell, RefCell};
 use std::collections::BTreeSet;

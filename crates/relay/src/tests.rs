@@ -443,6 +443,8 @@ async fn no_registry_no_device_endpoints() {
         "/v1/device/session?token=x",
         "/v1/update/manifest",
         "/v1/update/helper.exe",
+        "/v1/update/manifest-linux.json",
+        "/v1/update/helper-linux-amd64",
     ] {
         assert_eq!(http_get(format!("{}{p}", r.url)).await.unwrap().status(), 404, "{p}");
     }
@@ -714,6 +716,23 @@ async fn update_files() {
         assert_eq!(e.headers()["content-type"], "application/octet-stream");
         assert_eq!(e.text().await.unwrap(), body);
     }
+    // The Linux helper's are others: neither gets what is for the other.
+    for p in ["/v1/update/manifest-linux.json", "/v1/update/helper-linux-amd64"] {
+        assert_eq!(get(p).await.status(), 404, "{p}");
+    }
+    write("manifest-linux.json", "{\"b\":2}");
+    write("helper-linux-amd64", "ELF");
+    let m = get("/v1/update/manifest-linux.json").await;
+    assert_eq!(
+        (&m.headers()["content-type"], &m.headers()["cache-control"]),
+        (&"application/json".parse().unwrap(), &"no-cache".parse().unwrap())
+    );
+    assert_eq!(m.text().await.unwrap(), "{\"b\":2}");
+    let e = get("/v1/update/helper-linux-amd64").await;
+    assert_eq!(e.headers()["content-type"], "application/octet-stream");
+    assert_eq!(e.text().await.unwrap(), "ELF");
+    assert_eq!(get("/v1/update/manifest").await.text().await.unwrap(), "{\"a\":1}");
+    assert_eq!(get("/v1/update/helper.exe").await.text().await.unwrap(), "MZ-two!");
     for p in [
         "/v1/update/accounts.json",
         "/v1/update/..%2faccounts.json",

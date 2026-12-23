@@ -58,9 +58,15 @@ impl Service {
         });
     }
 
+    /// The user has logged off: their part exits as its pipe closes, and is
+    /// killed if it does not within [`PART_GRACE`].
     pub(super) fn stop_launcher(&self, session: u32) {
         if let Some(l) = self.state().launchers.remove(&session) {
             l.stop();
+            tokio::spawn(async move {
+                tokio::time::sleep(PART_GRACE).await;
+                l.kill();
+            });
         }
     }
 

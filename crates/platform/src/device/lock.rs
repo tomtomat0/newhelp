@@ -2,7 +2,6 @@ use std::path::PathBuf;
 
 use super::{data_dir, trusted_owners, Result, Trusted, DATA_DIR_SDDL, FILE_SDDL};
 
-#[cfg(windows)]
 const LOCK_NAME: &str = "session.lock";
 
 /// The session lock: only one session may run on the PC at a time.
@@ -32,6 +31,7 @@ impl Drop for Release {
 
 /// The [`Lock`] on `session.lock` in `dir`. [`FileLock::new`] has the
 /// production values; tests set their own to run without administrator rights.
+/// `sddl` and `dir_sddl` mean nothing on Linux.
 #[derive(Clone)]
 pub struct FileLock {
     pub dir: PathBuf,
@@ -53,9 +53,35 @@ impl Default for FileLock {
 }
 
 impl Lock for FileLock {
+    /// Locks `session.lock` with flock(2), making the folder and the file as
+    /// `FileStore` does. A second `try_lock`, from this process or another,
+    /// finds it locked; the lock is also let go when the process dies. Only
+    /// root can open the file (0600): anybody else gets an error.
     #[cfg(not(windows))]
     fn try_lock(&self) -> Result<Option<Release>> {
-        Err(super::Error::WindowsOnly)
+        use super::linux;
+        use rustix::fs::{flock, FlockOperation, OFlags};
+        use rustix::io::Errno;
+
+        let dir = linux::open_trusted_dir(&self.dir, true, &*self.trusted)?;
+        // An uninstall may remove the file while another program opens it: the
+        // lock counts only on the file that has the name.
+        for _ in 0..100 {
+            let file = linux::open_rel(&dir, LOCK_NAME, OFlags::RDWR | OFlags::CREATE)?;
+            let ours = linux::check_plain_file(&file, LOCK_NAME, &*self.trusted)?;
+            match flock(&file, FlockOperation::NonBlockingLockExclusive) {
+                Err(Errno::WOULDBLOCK) => return Ok(None),
+                r => r.map_err(std::io::Error::from)?,
+            }
+            if linux::is_named(&dir, LOCK_NAME, &ours) {
+                return Ok(Some(Release::new(move || {
+                    // Not only closed: a program that is just being started
+                    // has the file open too until it runs.
+                    let _ = flock(&file, FlockOperation::Unlock);
+                })));
+            }
+        }
+        Err(super::Error::Invalid(format!("{LOCK_NAME} does not stay")))
     }
 
     /// Opens `session.lock` exclusively (no sharing), making the folder and

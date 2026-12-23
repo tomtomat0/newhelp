@@ -25,7 +25,7 @@ use nh_session::{
     host::{relaunch_elevated, Elevation},
     host_info, is_elevated, run_client, screen, session_lock, system_info,
     text::busy_name,
-    ActivityLog, CancelReason, ClientError, ClientOpts, Deps, LogFn, PairFn, PowerShellClassifier, PowerShellExecutor,
+    ActivityLog, CancelReason, ClientError, ClientOpts, Deps, LogFn, PairFn, ScriptClassifier, ScriptExecutor,
     ServeError, Ui, WaitRetryFn,
 };
 use nh_winui::DialogIcon;
@@ -34,7 +34,11 @@ use std::{
     sync::{Arc, Mutex, OnceLock},
     time::Duration,
 };
-use tokio::{runtime::Runtime, signal::windows as signals, task::spawn_blocking, time::timeout};
+#[cfg(not(windows))]
+use tokio::signal::unix as signals;
+#[cfg(windows)]
+use tokio::signal::windows as signals;
+use tokio::{runtime::Runtime, task::spawn_blocking, time::timeout};
 
 /// The most each of a command's stdout and stderr may be.
 pub const MAX_OUTPUT: usize = 1 << 20;
@@ -52,17 +56,22 @@ pub const LOG_CLOSE_WAIT: Duration = Duration::from_secs(2);
 /// How long a code waits for the firewall to be changed.
 const FIREWALL_WAIT: Duration = Duration::from_secs(10);
 
-const NO_RELAY: &str = "This helper.exe has no relay address built in, and --no-lan switches the local network off. Start it with --relay URL.
-Diese helper.exe enthält keine Relay-Adresse, und --no-lan schaltet das lokale Netzwerk aus. Starten Sie sie mit --relay URL.";
+const NO_RELAY: &str = "This program has no relay address built in, and --no-lan switches the local network off. Start it with --relay URL.
+Dieses Programm enthält keine Relay-Adresse, und --no-lan schaltet das lokale Netzwerk aus. Starten Sie es mit --relay URL.";
 
 /// Runs the one-time helper. `args` are this process's arguments, which `o`
 /// was read from. Returns the exit code.
 pub fn run(o: OneTime, args: &[String]) -> i32 {
     if o.console {
-        run_console(o, args)
-    } else {
-        run_window(o, args)
+        return run_console(o, args);
     }
+    #[cfg(not(windows))]
+    if !nh_winui::has_display() {
+        // No screen a window can be shown on, for instance through SSH.
+        let args = [args, &["--console".into()]].concat();
+        return run_console(OneTime { console: true, ..o }, &args);
+    }
+    run_window(o, args)
 }
 
 fn run_window(o: OneTime, args: &[String]) -> i32 {
@@ -97,7 +106,7 @@ fn run_start(o: OneTime, args: &[String]) -> i32 {
         relay: o.relay.clone(),
         lan: o.lan,
         builtin: DEFAULT_RELAY,
-        program_dir: install::windows().program_dir(),
+        program_dir: install::system().program_dir(),
         installed: setup::is_installed_copy(),
         install_here,
         help_at: Mutex::new(None),
@@ -167,6 +176,15 @@ fn show_code(o: OneTime) -> i32 {
             ui.destroy();
         }
     });
+    // The PC shuts down, or the user logs off.
+    #[cfg(not(windows))]
+    rt.spawn({
+        let done = ui.done().clone();
+        async move {
+            interrupted().await;
+            done.cancel();
+        }
+    });
     ui.status("connecting");
     w.run();
 
@@ -190,8 +208,8 @@ fn deps<R: Clone + Send + Sync + 'static>(
     wait_retry: fn(R) -> futures_util::future::BoxFuture<'static, anyhow::Result<()>>,
     retry: R,
 ) -> Deps {
-    let exec = Arc::new(PowerShellExecutor::new(MAX_OUTPUT));
-    let mut d = Deps::new(ui, exec.clone(), Arc::new(PowerShellClassifier::new()), host_info(lang));
+    let exec = Arc::new(ScriptExecutor::new(MAX_OUTPUT));
+    let mut d = Deps::new(ui, exec.clone(), Arc::new(ScriptClassifier::new()), host_info(lang));
     d.capture = Some(screen::capture_fn(screen::MAX_SHOT));
     d.system_info = Some(system_info(exec));
     d.log = log;
@@ -213,7 +231,7 @@ fn lock() -> nh_session::LockFn {
 fn pair(o: &OneTime, ui: &CodeWindow) -> Option<PairFn> {
     let ui = ui.clone();
     let d = Arc::new(PairDeps {
-        sys: install::windows(),
+        sys: install::system(),
         store: Arc::new(FileStore::new()),
         this_exe: std::env::current_exe().ok()?,
         version: VERSION.into(),
@@ -238,7 +256,7 @@ fn pair(o: &OneTime, ui: &CodeWindow) -> Option<PairFn> {
 /// Lets the local network reach this program while it shows a code or serves a
 /// session, with a rule of this process: another helper may run too. Without
 /// administrator rights nothing is changed: Windows may then ask the user, or
-/// block it.
+/// block it; Linux may block it.
 struct Firewall {
     elevated: bool,
     exe: Option<PathBuf>,
@@ -325,7 +343,11 @@ impl Log {
 
 /// The console instead of the window.
 fn run_console(o: OneTime, args: &[String]) -> i32 {
-    let (Ok((ui, _code_page)), Ok(rt)) = (console::open(o.lang), Runtime::new()) else { return 1 };
+    let (Ok((ui, _restore)), Ok(rt)) = (console::open(o.lang), Runtime::new()) else {
+        #[cfg(not(windows))]
+        eprintln!("NewHelp: neither a desktop nor a terminal / weder Desktop noch Terminal");
+        return 1;
+    };
     let ui = Arc::new(ui);
     let code = rt.block_on(console_session(&o, args, &ui));
     rt.shutdown_background(); // a read may wait for ever
@@ -344,6 +366,9 @@ async fn console_session(o: &OneTime, args: &[String], ui: &Arc<ConsoleUi>) -> i
             Ok(Elevation::Started) => return 0, // it has its own console
             Ok(Elevation::Declined) => {}
             Err(e) => ui.say("error", &[&e]),
+        }
+        if cfg!(not(windows)) {
+            return 1; // the terminal stays open
         }
         ui.wait_enter().await;
         return 1;
@@ -406,17 +431,24 @@ async fn console_session(o: &OneTime, args: &[String], ui: &Arc<ConsoleUi>) -> i
 }
 
 /// Waits for Ctrl+C, Ctrl+Break, or the console being closed (also by logging
-/// off).
+/// off); on Linux for the signals of the same.
 async fn interrupted() {
     macro_rules! wait {
         ($($signal:ident),*) => {
             tokio::select! { $(_ = async {
-                match signals::$signal() {
+                #[cfg(windows)]
+                let signal = signals::$signal();
+                #[cfg(not(windows))]
+                let signal = signals::signal(signals::SignalKind::$signal());
+                match signal {
                     Ok(mut s) => drop(s.recv().await),
                     Err(_) => std::future::pending().await,
                 }
             } => {})* }
         };
     }
-    wait!(ctrl_c, ctrl_break, ctrl_close, ctrl_logoff, ctrl_shutdown)
+    #[cfg(windows)]
+    wait!(ctrl_c, ctrl_break, ctrl_close, ctrl_logoff, ctrl_shutdown);
+    #[cfg(not(windows))]
+    wait!(interrupt, terminate, hangup, quit)
 }

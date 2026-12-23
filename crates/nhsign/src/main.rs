@@ -4,9 +4,11 @@
 //! ```text
 //! nhsign keygen --out DIR
 //! nhsign keygen --pub FILE    (the secret key goes to stdout: pipe it on)
-//! nhsign sign   --key FILE|--key-env NAME --exe FILE --version V [--product helper|supporter] [--url /v1/update/helper.exe] --out FILE
-//! nhsign verify --pub BASE64 --manifest FILE [--product helper|supporter] [--exe FILE]
+//! nhsign sign   --key FILE|--key-env NAME --exe FILE --version V [--product P] [--url /v1/update/helper.exe] --out FILE
+//! nhsign verify --pub BASE64 --manifest FILE [--product P] [--exe FILE]
 //! ```
+//!
+//! P is helper (the default), supporter, helper-linux or supporter-linux.
 
 mod key_file;
 #[cfg(test)]
@@ -17,7 +19,7 @@ use base64::{engine::general_purpose::STANDARD, Engine};
 use ed25519_dalek::SigningKey;
 use nh_core::flags::{FlagError, Flags};
 use nh_update::{
-    manifest::{self, Manifest, HELPER, MAX_SIZE, SUPPORTER},
+    manifest::{self, Manifest, HELPER, HELPER_LINUX, MAX_SIZE, SUPPORTER, SUPPORTER_LINUX},
     UpdateError,
 };
 use sha2::{Digest, Sha256};
@@ -58,7 +60,7 @@ fn run(args: &[String], stdout: &mut dyn Write, stderr: &mut dyn Write) -> u8 {
                 .string("key-env", "", "environment variable with the content of release.key, instead of --key")
                 .string("exe", "", "the program to publish")
                 .string("version", "", "its version, major.minor.patch")
-                .string("url", "/v1/update/helper.exe", "where it is downloaded from")
+                .string("url", "", "where it is downloaded from (default: where the relay serves the helper)")
                 .string("out", "", "manifest.json to write"),
             sign,
         ),
@@ -175,14 +177,25 @@ fn hash_file(path: &str) -> anyhow::Result<(String, u64)> {
 }
 
 fn product_flag(f: Flags) -> Flags {
-    f.string("product", "helper", "the program: helper or supporter")
+    f.string("product", "helper", "the program: helper, supporter, helper-linux or supporter-linux")
 }
 
 fn product(f: &Get) -> anyhow::Result<&'static str> {
     match f.get("product").unwrap_or_default().as_str() {
         "helper" => Ok(HELPER),
         "supporter" => Ok(SUPPORTER),
-        name => bail!("--product must be helper or supporter, not {name:?}"),
+        "helper-linux" => Ok(HELPER_LINUX),
+        "supporter-linux" => Ok(SUPPORTER_LINUX),
+        name => bail!("--product must be helper, supporter, helper-linux or supporter-linux, not {name:?}"),
+    }
+}
+
+/// Where the relay serves `product`, for a manifest without --url.
+fn on_relay(product: &str) -> anyhow::Result<String> {
+    match product {
+        HELPER_LINUX => Ok("/v1/update/helper-linux-amd64".into()),
+        SUPPORTER_LINUX => bail!("sign: supporter-linux needs --url: the relay does not serve it"),
+        _ => Ok("/v1/update/helper.exe".into()),
     }
 }
 
@@ -194,6 +207,7 @@ fn sign(f: &Get, stdout: &mut dyn Write) -> anyhow::Result<()> {
         bail!("sign: need --key or --key-env, --exe, --version and --out");
     };
     let product = product(f)?;
+    let url = f.get("url").map_or_else(|| on_relay(product), Ok)?;
     // Neither error echoes the content.
     let key = if let Some(name) = key_env {
         parse_key(env::var(&name).unwrap_or_default()).ok_or_else(|| anyhow!("{name} has no release key"))?
@@ -203,7 +217,7 @@ fn sign(f: &Get, stdout: &mut dyn Write) -> anyhow::Result<()> {
         String::from_utf8(content).ok().and_then(parse_key).ok_or_else(|| anyhow!("{path}: not a release key file"))?
     };
     let (sha256, size) = hash_file(&exe)?;
-    let m = Manifest { product: product.into(), version, sha256, size, url: f.get("url").unwrap_or_default() };
+    let m = Manifest { product: product.into(), version, sha256, size, url };
     let b = manifest::sign(&m, &key)?;
     // Check our own output the way the program will.
     manifest::verify(&b, &key.verifying_key(), product).map_err(plain)?;

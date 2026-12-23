@@ -1,6 +1,6 @@
 use super::*;
 use crate::testing::*;
-use nh_core::proto::{typ, Mode};
+use nh_core::proto::{typ, Mode, Shell};
 use serde_json::json;
 
 /// A client of the server.
@@ -84,6 +84,8 @@ async fn protocol() {
     assert_eq!(r["result"]["protocolVersion"], "2025-03-26");
     assert_eq!(r["result"]["serverInfo"], json!({"name": "newhelp", "version": VERSION}));
     assert!(r["result"]["capabilities"]["tools"].is_object());
+    let instructions = r["result"]["instructions"].as_str().unwrap();
+    assert!(instructions.contains("run_shell with bash") && instructions.contains(r"C:\Users\oma"), "{instructions}");
     assert!(a.request("initialize", hello("2025-03-26")).await["error"].is_object());
     a.send(json!({"jsonrpc": "2.0", "method": "notifications/initialized"}));
     assert_eq!(a.request("ping", json!(null)).await["result"], json!({}));
@@ -186,11 +188,12 @@ async fn protocol_without_a_session() {
     let r = a.request("server/discover", with(REQUEST_VERSION)).await["result"].take();
     assert_eq!((&r["resultType"], &r["supportedVersions"][0]), (&json!("complete"), &json!(REQUEST_VERSION)));
     assert_eq!(r["_meta"][meta::SERVER]["name"], "newhelp");
+    assert!(r["instructions"].as_str().unwrap().contains("run_shell"));
     let r = a.request("tools/list", with(REQUEST_VERSION)).await["result"].take();
     assert!(
         r["resultType"] == "complete"
             && r["_meta"][meta::SERVER]["name"] == "newhelp"
-            && r["tools"].as_array().unwrap().len() == 13
+            && r["tools"].as_array().unwrap().len() == 14
     );
     let mut call = with(REQUEST_VERSION);
     call["name"] = "list_sessions".into();
@@ -238,6 +241,7 @@ async fn tools_and_arguments() {
             "request_permanent_access",
             "request_screen_view",
             "run_powershell",
+            "run_shell",
             "screenshot",
             "system_info",
             "write_file"
@@ -257,6 +261,7 @@ async fn tools_and_arguments() {
         ("connect", json!({"code": 5}), r#"validating /properties/code: type: 5 has type "integer", want "string""#),
         ("connect", json!({"code": "x", "extra": 1}), r#"unexpected additional properties ["extra"]"#),
         ("list_sessions", json!({"a": 1}), r#"unexpected additional properties ["a"]"#),
+        ("run_shell", json!({"note": "x"}), r#"required: missing properties: ["session" "script"]"#),
         ("run_powershell", json!({"note": "x"}), r#"required: missing properties: ["session" "script"]"#),
         (
             "run_powershell",
@@ -275,7 +280,7 @@ async fn tools_and_arguments() {
             (true, format!("validating \"arguments\": validating root: {want}"), json!(null))
         );
     }
-    let empty = json!({"session": "", "computer": "", "user": "", "os_version": "", "lang": "", "mode": "", "permanent": false,
+    let empty = json!({"session": "", "computer": "", "user": "", "os_version": "", "shell": "", "lang": "", "mode": "", "permanent": false,
         "locked": false, "idle_sec": 0, "screen_away": false, "version": "", "caps": null});
     assert_eq!(a.call("connect", json!({"code": "1234"})).await, (true, "code must be 8 digits".into(), empty.clone()));
     assert_eq!(
@@ -374,8 +379,13 @@ async fn a_session() {
     );
     let (_, text, out) = a.call("list_sessions", json!({})).await;
     assert_eq!(
-        (text.as_str(), &out["sessions"][0]["id"], &out["sessions"][0]["mode"]),
-        ("1 open session(s).", &json!("s1"), &json!("supervised"))
+        (text.as_str(), &out["sessions"][0]["id"], &out["sessions"][0]["mode"], &out["sessions"][0]["shell"]),
+        (
+            "1 open session(s).\ns1  OMA-PC  powershell  supervised",
+            &json!("s1"),
+            &json!("supervised"),
+            &json!("powershell")
+        )
     );
 
     *desk.human.yes.lock().unwrap() = false;
@@ -385,6 +395,84 @@ async fn a_session() {
     assert_eq!((e, text.as_str()), (true, "The supporter did not confirm permanent access."));
     assert_eq!(a.call("end_session", s(json!({}))).await, (false, "Session s1 ended.".into(), json!({})));
     assert_eq!(a.call("end_session", s(json!({}))).await.1, "Unknown session s1.");
+}
+
+/// Each kind of PC has its tool; the other one names it, and nothing reaches
+/// the PC or the supporter.
+#[tokio::test]
+async fn the_tool_for_the_pc() {
+    let args = |script: &str| json!({"session": "s1", "script": script, "note": "Druck"});
+    for (shell, right, wrong, name, script, wants) in [
+        (
+            Shell::Bash,
+            "run_shell",
+            "run_powershell",
+            "bash",
+            "systemctl restart cups",
+            "This is a Linux PC: it runs bash, not PowerShell. Use run_shell,",
+        ),
+        (
+            Shell::PowerShell,
+            "run_powershell",
+            "run_shell",
+            "powershell",
+            "Restart-Service Spooler",
+            "This is a Windows PC: it runs PowerShell, not bash. Use run_powershell,",
+        ),
+    ] {
+        let desk = desk(Mode::Supervised, true);
+        let (m, _s, mut pc) = desk.session(helpful_on(hello_of(shell))).await;
+        pc.expect(typ::START).await;
+        let mut a = Agent::new(m).await;
+        let (e, text, out) = a.call(wrong, args(script)).await;
+        assert!(e && text.starts_with(wants), "{text}");
+        assert_eq!(out["stdout"], "");
+        assert!(pc.quiet() && desk.human.asked.lock().unwrap().is_empty());
+        let (e, text, _) = a.call(right, args(script)).await;
+        assert!(!e && text.contains(&format!("ran {script}")), "{text}");
+        assert_eq!(desk.human.asked.lock().unwrap().len(), 1);
+        let run: nh_core::proto::Run = pc.expect(typ::RUN).await.parse().unwrap();
+        assert_eq!((run.shell, run.timeout_sec, run.note.as_str()), (shell, 120, "Druck"));
+        assert_eq!(a.call("list_sessions", json!({})).await.2["sessions"][0]["shell"], name);
+    }
+
+    let desk = desk(Mode::Supervised, true);
+    let (m, _s, mut pc) = desk.session(helpful_on(hello_of(Shell::Unknown))).await;
+    pc.expect(typ::START).await;
+    let mut a = Agent::new(m).await;
+    for tool in ["run_powershell", "run_shell"] {
+        let (e, text, _) = a.call(tool, args("x")).await;
+        assert!(e && text.contains("update the supporter"), "{text}");
+    }
+    assert!(pc.quiet());
+    assert_eq!(a.call("list_sessions", json!({})).await.2["sessions"][0]["shell"], "unknown");
+}
+
+/// The agent learns from connect which PC it is and which tool to use.
+#[tokio::test]
+async fn connecting_says_the_shell() {
+    use nh_core::lan::{Host, Offer};
+    for (shell, name, says) in [
+        (Shell::Bash, "bash", "It is a Linux PC: use run_shell"),
+        (Shell::PowerShell, "powershell", "It is a Windows PC: use run_powershell."),
+        (Shell::Unknown, "unknown", "update the supporter"),
+    ] {
+        let port = std::net::UdpSocket::bind("0.0.0.0:0").unwrap().local_addr().unwrap().port();
+        let host = Host::start("oma-linux", port).await.unwrap();
+        let mut offered = host.offer(Offer::Code { channel: "4829".into() });
+        tokio::spawn(async move {
+            let ch = helper_side(offered.next().await.conn).await.unwrap();
+            drop(Pc::serve(ch, helpful_on(hello_of(shell))));
+        });
+        let desk = desk(Mode::Auto, true);
+        let mut a =
+            Agent::new(desk.manager(crate::Options { lan_port: Some(port), name: "Tom".into(), ..Default::default() }))
+                .await;
+        let (e, text, out) = a.call("connect", json!({"code": "48295678"})).await;
+        assert!(!e && text.contains(says) && text.contains("Logged in: oma"), "{text}");
+        assert_eq!(text.contains("SYSTEM"), shell == Shell::PowerShell, "{text}");
+        assert_eq!((&out["shell"], &out["computer"]), (&json!(name), &json!(hello_of(shell).computer)));
+    }
 }
 
 #[tokio::test]
@@ -419,7 +507,7 @@ async fn giving_up_calls() {
     let slow = |id: u64| json!({"jsonrpc": "2.0", "id": id, "method": "tools/call", "params": {"name": "run_powershell", "arguments": {"session": "s1", "script": "slow"}}});
     a.send(slow(50));
     let run = pc.expect(typ::RUN).await;
-    assert_eq!(a.call("list_sessions", json!({})).await.1, "1 open session(s).");
+    assert!(a.call("list_sessions", json!({})).await.1.starts_with("1 open session(s)."));
     a.send(slow(50));
     assert_eq!(error(&a.next().await), (-32600, "invalid request: the id is in use"));
     a.send(json!({"jsonrpc": "2.0", "method": "notifications/cancelled", "params": {"requestId": 50}}));

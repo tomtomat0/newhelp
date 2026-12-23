@@ -1,5 +1,5 @@
 use super::*;
-use crate::{SelfUpdate, UpdateError, SUPPORTER};
+use crate::{SelfUpdate, UpdateError, SUPPORTER_HERE, VERSION_ARG};
 use anyhow::ensure;
 use nh_core::version;
 use std::{fs, time::Duration};
@@ -15,14 +15,14 @@ struct Rig {
 async fn rig(v: &str) -> Rig {
     let (public, key) = new_key();
     let g = GitHub::new(NEW_BODY).await;
-    g.publish(SUPPORTER, v, NEW_BODY, &key);
+    g.publish(SUPPORTER_HERE, v, NEW_BODY, &key);
     let dir = tempfile::tempdir().unwrap();
     let exe = dir.path().join("supporter.exe");
     fs::write(&exe, OLD_BODY).unwrap();
     let s = SelfUpdate {
         clients: vec![g.client()],
         key: Some(public),
-        product: SUPPORTER,
+        product: SUPPORTER_HERE,
         current: version::parse("1.0.0").unwrap(),
         exe,
         log: Arc::new(|_| {}),
@@ -61,7 +61,8 @@ async fn installs() {
     }));
     assert_eq!(r.run().await.unwrap().as_deref(), Some("1.1.0"));
     assert_eq!(fs::read(&r.s.exe).unwrap(), NEW_BODY);
-    assert_eq!(r.files(), ["supporter.exe", "supporter.old.exe"]);
+    // Linux has no use for the old one: it goes on running without a name.
+    assert_eq!(r.files(), if cfg!(windows) { &["supporter.exe", "supporter.old.exe"][..] } else { &["supporter.exe"] });
     // The same (old) process, or another one, checks again: done already, and
     // the old one goes when it is not running.
     assert_eq!(r.run().await.unwrap(), None);
@@ -139,12 +140,56 @@ async fn in_a_loop() {
     assert_eq!(r.s.run_loop(&cancel, Duration::from_secs(3600)).await, None);
 }
 
-#[cfg(windows)]
+/// A program as it is downloaded, without an extension: the new one can be run
+/// and has the same owner.
+#[cfg(not(windows))]
+#[tokio::test]
+async fn on_linux() {
+    use std::os::unix::fs::{lchown, MetadataExt, PermissionsExt};
+    let mut r = rig("1.1.0").await;
+    let dir = r.dir.path().to_owned();
+    let exe = dir.join("supporter-linux-amd64");
+    fs::rename(&r.s.exe, &exe).unwrap();
+    fs::set_permissions(&exe, fs::Permissions::from_mode(0o700)).unwrap();
+    let root = rustix::process::geteuid().is_root();
+    if root {
+        lchown(&exe, Some(1234), Some(1235)).unwrap();
+    }
+    let owner = |m: &fs::Metadata| (m.uid(), m.gid());
+    let old = owner(&fs::metadata(&exe).unwrap());
+    r.s.exe = exe.clone();
+    r.s.try_new = Some(Arc::new(move |p| {
+        ensure!(p == dir.join("supporter-linux-amd64.new"), "{}", p.display());
+        ensure!(p.metadata()?.permissions().mode() & 0o777 == 0o755);
+        Ok(())
+    }));
+    assert_eq!(r.run().await.unwrap().as_deref(), Some("1.1.0"));
+    assert_eq!(r.files(), ["supporter-linux-amd64"]);
+    let new = fs::metadata(&exe).unwrap();
+    assert_eq!((owner(&new), new.mode() & 0o7777), (old, 0o755));
+
+    if root {
+        eprintln!("skipped: root can write everywhere");
+        return;
+    }
+    fs::write(&exe, OLD_BODY).unwrap();
+    fs::set_permissions(r.dir.path(), fs::Permissions::from_mode(0o555)).unwrap();
+    let e = r.run().await.unwrap_err().to_string();
+    fs::set_permissions(r.dir.path(), fs::Permissions::from_mode(0o755)).unwrap();
+    assert!(e.contains("this user can't replace programs in"), "{e}");
+    assert_eq!(fs::read(&exe).unwrap(), OLD_BODY);
+}
+
 mod running {
     use super::*;
-    use crate::VERSION_ARG;
 
     const CHILD: &str = "NEWHELP_SELF_CHILD";
+
+    fn write_program(exe: &std::path::Path, body: &[u8]) {
+        fs::write(exe, body).unwrap();
+        #[cfg(not(windows))]
+        fs::set_permissions(exe, std::os::unix::fs::PermissionsExt::from_mode(0o755)).unwrap();
+    }
 
     /// In a copy of this test program (see `replaced`): updates it.
     #[tokio::test]
@@ -157,7 +202,7 @@ mod running {
         let body = [&fs::read(&exe).unwrap()[..], b"the new one"].concat();
         let (public, key) = new_key();
         let g = GitHub::new(&body).await;
-        g.publish(SUPPORTER, "1.1.0", &body, &key);
+        g.publish(SUPPORTER_HERE, "1.1.0", &body, &key);
         let s = SelfUpdate { clients: vec![g.client()], key: Some(public), exe, try_new: None, ..rig("1.1.0").await.s };
         println!("updated to {:?}", s.run(&CancellationToken::new()).await);
     }
@@ -185,11 +230,14 @@ mod running {
             let out = String::from_utf8_lossy(&out.stdout).into_owned();
             assert!(out.contains(r#"updated to Ok(Some("1.1.0"))"#), "{out}");
         };
-        fs::write(&exe, &body).unwrap();
+        write_program(&exe, &body);
         update();
         assert!(fs::read(&exe).unwrap().ends_with(b"the new one"));
-        assert!(fs::read(file("supporter.old.exe")).unwrap() == body);
         assert!(Command::new(&exe).arg(VERSION_ARG).stdout(Stdio::null()).status().unwrap().success());
+        if cfg!(not(windows)) {
+            return; // the rest is about the old programs, which are not kept
+        }
+        assert!(fs::read(file("supporter.old.exe")).unwrap() == body);
         // Again, while the previous program still runs.
         fs::write(&exe, &body).unwrap();
         let mut old = Command::new(file("supporter.old.exe"))

@@ -18,6 +18,10 @@ use std::{
     sync::{Arc, LazyLock},
 };
 
+/// The name of the manifest for this system's helper on the relay, whose
+/// /v1/update/manifest is the Windows helper's.
+const ON_RELAY: &str = if cfg!(windows) { "manifest" } else { "manifest-linux.json" };
+
 /// Fetches the update manifest and file from one source: the relay
 /// (`base_url`) or a fixed address (`manifest_url`, see [`crate::github`]).
 #[derive(Clone, Default)]
@@ -82,7 +86,7 @@ impl Client {
 
     pub(crate) fn manifest_url(&self) -> String {
         if self.manifest_url.is_empty() {
-            return self.on_relay(&format!("{URL_PREFIX}manifest"));
+            return self.on_relay(&format!("{URL_PREFIX}{ON_RELAY}"));
         }
         self.manifest_url.clone()
     }

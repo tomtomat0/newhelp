@@ -1,8 +1,11 @@
 //! The names of the session pipes.
 //!
-//! Pipe names are global across sessions and any user may create a new one, so
-//! a fixed name per session could be taken by another user before the session
-//! exists (the part would then refuse that server, and the client would see no
+//! On Linux a session's pipe is a socket in a folder that only root can change,
+//! so its name is fixed (see `linux::socket`).
+//!
+//! On Windows pipe names are global across sessions and any user may create a
+//! new one, so a fixed name per session could be taken by another user before
+//! the session exists (the part would then refuse that server, and the client would see no
 //! tray icon and could not turn off). Each time the service serves a session's
 //! pipe it therefore makes up a name nobody can guess,
 //! `\\.\pipe\NewHelp.<session ID>.<32 random hex>`, makes its first instance
@@ -48,6 +51,7 @@ pub fn new_pipe_name(session: u32) -> String {
 }
 
 /// Whether `name` is one that [`new_pipe_name`] could have made for `session`.
+#[cfg_attr(not(windows), allow(dead_code))]
 pub fn valid_pipe_name(session: u32, name: &str) -> bool {
     name.strip_prefix(&format!("{PIPE_PREFIX}{session}."))
         .is_some_and(|r| r.len() == 32 && r.bytes().all(|b| matches!(b, b'0'..=b'9' | b'a'..=b'f')))
@@ -57,6 +61,10 @@ pub fn valid_pipe_name(session: u32, name: &str) -> bool {
 /// `agent --turn-off`. Only SYSTEM (and Administrators) may write it, every
 /// user may read it.
 pub trait PipeDirectory: Send + Sync {
+    /// The name to serve a session's pipe under next.
+    fn new_name(&self, session: u32) -> String {
+        new_pipe_name(session)
+    }
     /// Makes `name` the session's pipe.
     fn publish(&self, session: u32, name: &str) -> anyhow::Result<()>;
     /// Removes the session's pipe if it is still `name`.
@@ -98,7 +106,7 @@ impl PipeTable {
 
     /// Makes up a new name for the session.
     pub(crate) fn fresh(&self, session: u32) -> String {
-        let name = new_pipe_name(session);
+        let name = self.dir.new_name(session);
         self.names().insert(session, name.clone());
         name
     }

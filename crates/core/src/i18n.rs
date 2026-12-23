@@ -6,15 +6,21 @@
 use std::fmt::Display;
 
 /// The text for `key` in `lang` ("de" or "en"). A language or key without a
-/// text falls back to English, then to the key itself.
+/// text falls back to English, then to the key itself. On Linux the texts that
+/// name something of Windows are other ones.
 pub fn t<'a>(lang: &str, key: &'a str) -> &'a str {
-    let find = |m: &'static [(&'static str, &'static str)]| m.iter().find(|(k, _)| *k == key).map(|(_, v)| *v);
+    text(lang, key, cfg!(not(windows)))
+}
+
+fn text<'a>(lang: &str, key: &'a str, linux: bool) -> &'a str {
+    let find = |m: Texts| m.iter().find(|(k, _)| *k == key).map(|(_, v)| *v);
+    let find = |ours: Texts, all| find(ours).filter(|_| linux).or_else(|| find(all));
     if lang == "de" {
-        if let Some(s) = find(DE) {
+        if let Some(s) = find(LINUX_DE, DE) {
             return s;
         }
     }
-    find(EN).unwrap_or(key)
+    find(LINUX_EN, EN).unwrap_or(key)
 }
 
 /// [`t`] with its placeholders (`%s`, `%d`, `%v`) replaced by `args` in order.
@@ -49,10 +55,26 @@ pub fn detect() -> &'static str {
     lang_from_id(unsafe { windows_sys::Win32::Globalization::GetUserDefaultUILanguage() })
 }
 
-/// "en": the helper runs only on Windows.
+/// "de" if the locale's language is German, else "en".
 #[cfg(not(windows))]
 pub fn detect() -> &'static str {
-    "en"
+    lang_from_locale(|name| std::env::var(name).ok())
+}
+
+/// Reads the variables of a locale as gettext does: the first set one of
+/// LC_ALL, LC_MESSAGES and LANG is the locale, and unless that is "C",
+/// LANGUAGE lists languages that come before it.
+#[cfg_attr(windows, allow(dead_code))]
+fn lang_from_locale(var: impl Fn(&str) -> Option<String>) -> &'static str {
+    let set = |name: &&str| var(name).filter(|v| !v.is_empty());
+    let locale = ["LC_ALL", "LC_MESSAGES", "LANG"].iter().find_map(set).unwrap_or_default();
+    let language = |l: &str| l.split(['_', '.', '@']).next().unwrap_or_default().to_ascii_lowercase();
+    if matches!(&*language(&locale), "" | "c" | "posix") {
+        return "en";
+    }
+    let list = set(&"LANGUAGE").unwrap_or_default();
+    let ours = |l: &str| ["de", "en"].into_iter().find(|ours| *ours == language(l));
+    list.split(':').find_map(ours).or_else(|| ours(&locale)).unwrap_or("en")
 }
 
 /// Maps a Windows LANGID to "de" (primary language 0x07) or "en".
@@ -65,7 +87,43 @@ fn lang_from_id(id: u16) -> &'static str {
     }
 }
 
-const EN: &[(&str, &str)] = &[
+type Texts = &'static [(&'static str, &'static str)];
+
+/// Replace those of [`EN`] on Linux.
+const LINUX_EN: Texts = &[
+    ("admin_needed", "NewHelp needs administrator rights. Please enter the password when Linux asks for it."),
+    ("admin_retry", "Start NewHelp again and enter the password when Linux asks for it."),
+    ("connected_console", "Connected: %s. Press Ctrl+C to end the session."),
+    ("press_enter", "Press Enter to close NewHelp."),
+    ("installed", "NewHelp is installed. You find it among the programs of this PC."),
+    ("perm_body", "%s will be able to fix problems on this PC without you, also with changes made without asking first. You'll see a NewHelp icon on the screen while this is on, and a summary of what was done. You can turn it off at any time."),
+    ("service_failed_info", "NewHelp cannot reach its service on this PC (%s), so it cannot show you here when someone connects. Permanent access may still be on: your supporter may be able to connect to this PC without you seeing it.\n\nRestart the PC. If this message comes back, an administrator can remove NewHelp with this command:\n/opt/newhelp/bin/helper uninstall"),
+    ("turn_off_unreachable", "Permanent access could not be turned off: the connection to the NewHelp service failed (%s). Another program may be in the way. Restart the PC and try again; if that does not help, an administrator can remove NewHelp with this command:\n/opt/newhelp/bin/helper uninstall"),
+    ("inst_text", "NewHelp will be installed on this PC and added to its program menu. Installing alone gives nobody access to this PC."),
+    ("inst_step_shortcut", "Add to the program menu"),
+    ("inst_step_entry", "Finish the installation"),
+    ("uninst_step_shortcuts", "Remove from the program menu"),
+    ("uninst_step_entry", "Remove the program"),
+];
+
+/// Replace those of [`DE`] on Linux.
+const LINUX_DE: Texts = &[
+    ("admin_needed", "NewHelp benötigt Administratorrechte. Bitte geben Sie das Passwort ein, wenn Linux danach fragt."),
+    ("admin_retry", "Starten Sie NewHelp erneut und geben Sie das Passwort ein, wenn Linux danach fragt."),
+    ("connected_console", "Verbunden: %s. Drücken Sie Strg+C, um die Sitzung zu beenden."),
+    ("press_enter", "Drücken Sie die Eingabetaste, um NewHelp zu schließen."),
+    ("installed", "NewHelp ist installiert. Sie finden es bei den Programmen dieses PCs."),
+    ("perm_body", "%s kann dann Probleme auf diesem PC ohne Sie beheben, auch mit Änderungen ohne vorherige Rückfrage. Solange das eingeschaltet ist, sehen Sie ein NewHelp-Symbol auf dem Bildschirm und eine Zusammenfassung dessen, was gemacht wurde. Sie können es jederzeit ausschalten."),
+    ("service_failed_info", "NewHelp erreicht seinen Dienst auf diesem PC nicht (%s) und kann Ihnen deshalb hier nicht zeigen, wenn sich jemand verbindet. Der dauerhafte Zugang ist vielleicht noch an: Ihr Helfer kann sich dann möglicherweise mit diesem PC verbinden, ohne dass Sie es sehen.\n\nStarten Sie den PC neu. Wenn diese Meldung wiederkommt, kann ein Administrator NewHelp mit diesem Befehl entfernen:\n/opt/newhelp/bin/helper uninstall"),
+    ("turn_off_unreachable", "Der dauerhafte Zugang konnte nicht ausgeschaltet werden: Die Verbindung zum NewHelp-Dienst ist fehlgeschlagen (%s). Möglicherweise ist ein anderes Programm im Weg. Starten Sie den PC neu und versuchen Sie es noch einmal; wenn das nicht hilft, kann ein Administrator NewHelp mit diesem Befehl entfernen:\n/opt/newhelp/bin/helper uninstall"),
+    ("inst_text", "NewHelp wird auf diesem PC installiert und im Programmmenü eingetragen. Die Installation allein gibt niemandem Zugriff auf diesen PC."),
+    ("inst_step_shortcut", "Im Programmmenü eintragen"),
+    ("inst_step_entry", "Installation abschließen"),
+    ("uninst_step_shortcuts", "Aus dem Programmmenü entfernen"),
+    ("uninst_step_entry", "Programm entfernen"),
+];
+
+const EN: Texts = &[
     ("code_title", "Your code:"),
     ("code_hint", "Read this code to your supporter."),
     ("wrong_code", "That code didn't work. New code:"),
@@ -128,6 +186,7 @@ const EN: &[(&str, &str)] = &[
     ("uninstalled", "NewHelp was removed. The activity log stays in %s."),
     ("install_failed", "NewHelp could not be installed: %v"),
     ("turn_off_shortcut", "NewHelp – Turn off access"),
+    ("no_systemd", "Permanent access is not possible on this PC: it needs systemd, which this Linux does not use. Help with a one-time code works."),
     ("perm_q", "Let %s connect to this PC later, even when you're not here?"),
     ("perm_body", "%s will be able to fix problems on this PC without you, also with changes made without asking first. You'll see an icon in the taskbar while this is on, and a summary of what was done. You can turn it off at any time."),
     ("perm_honest", "Screen view only governs screenshots: with administrator rights, %s can do anything on this PC. Only allow this for someone you trust."),
@@ -200,7 +259,7 @@ const EN: &[(&str, &str)] = &[
     ("lan_failed", "NewHelp could not connect to a network. Please check the network connection and try again."),
 ];
 
-const DE: &[(&str, &str)] = &[
+const DE: Texts = &[
     ("code_title", "Ihr Code:"),
     ("code_hint", "Lesen Sie diesen Code Ihrem Helfer vor."),
     ("wrong_code", "Der Code hat nicht funktioniert. Neuer Code:"),
@@ -263,6 +322,7 @@ const DE: &[(&str, &str)] = &[
     ("uninstalled", "NewHelp wurde entfernt. Das Aktivitätsprotokoll bleibt in %s."),
     ("install_failed", "NewHelp konnte nicht installiert werden: %v"),
     ("turn_off_shortcut", "NewHelp – Zugriff beenden"),
+    ("no_systemd", "Dauerhafter Zugang ist auf diesem PC nicht möglich: Er braucht systemd, das dieses Linux nicht verwendet. Hilfe mit einem einmaligen Code funktioniert."),
     ("perm_q", "Darf %s sich später mit diesem PC verbinden, auch wenn Sie nicht da sind?"),
     ("perm_body", "%s kann dann Probleme auf diesem PC ohne Sie beheben, auch mit Änderungen ohne vorherige Rückfrage. Solange das eingeschaltet ist, sehen Sie ein Symbol in der Taskleiste und eine Zusammenfassung dessen, was gemacht wurde. Sie können es jederzeit ausschalten."),
     ("perm_honest", "Die Bildschirmansicht regelt nur Bildschirmfotos: Mit Administratorrechten kann %s auf diesem PC alles tun. Erlauben Sie das nur jemandem, dem Sie vertrauen."),
@@ -350,6 +410,47 @@ mod tests {
             let (_, de) = DE.iter().find(|(d, _)| d == k).unwrap_or_else(|| panic!("{k} has no German text"));
             assert_eq!(placeholders(en), placeholders(de), "{k}");
             assert_eq!(EN.iter().filter(|(x, _)| x == k).count(), 1, "{k} twice");
+        }
+    }
+
+    #[test]
+    fn linux_has_its_own_words() {
+        assert_eq!(LINUX_EN.len(), LINUX_DE.len());
+        for (k, _) in EN {
+            for (lang, ours, all) in [("en", LINUX_EN, EN), ("de", LINUX_DE, DE)] {
+                let (windows, linux) = (text(lang, k, false), text(lang, k, true));
+                assert_eq!(placeholders(windows), placeholders(linux), "{k}");
+                assert_eq!(windows, all.iter().find(|(x, _)| x == k).unwrap().1);
+                assert_eq!(ours.iter().filter(|(x, _)| x == k).count(), usize::from(windows != linux), "{k}");
+                let foreign = ["Windows", "Start menu", "Startmenü", "Apps", "Program Files", "taskbar", "Taskleiste"];
+                if *k != "smartscreen_hint" {
+                    assert!(!foreign.iter().any(|word| linux.contains(word)), "{k}: {linux}");
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn locales() {
+        for (language, all, messages, lang, want) in [
+            ("", "", "", "de_DE.UTF-8", "de"),
+            ("", "", "", "de", "de"),
+            ("", "", "", "", "en"),
+            ("", "", "", "fr_FR.UTF-8", "en"),
+            ("", "", "de_AT@euro", "en_US.UTF-8", "de"),
+            ("", "en_GB.UTF-8", "de_DE", "de_DE", "en"),
+            ("de:en", "", "", "en_US.UTF-8", "de"),
+            ("fr:de_CH:en", "", "", "en_US.UTF-8", "de"),
+            ("en", "", "", "de_DE.UTF-8", "en"),
+            ("fr", "", "", "de_DE.UTF-8", "de"),
+            ("de", "C", "", "de_DE.UTF-8", "en"),
+            ("de", "", "", "C.UTF-8", "en"),
+            ("de", "", "", "", "en"),
+            ("", "POSIX", "", "de_DE", "en"),
+        ] {
+            let vars = [("LANGUAGE", language), ("LC_ALL", all), ("LC_MESSAGES", messages), ("LANG", lang)];
+            let var = |name: &str| vars.iter().find(|(n, _)| *n == name).map(|(_, v)| v.to_string());
+            assert_eq!(lang_from_locale(var), want, "{vars:?}");
         }
     }
 

@@ -100,8 +100,9 @@ pub trait Ui: Send + Sync {
     fn off(&self);
 }
 
-/// How long the client has not touched the PC.
-pub type IdleFn = Arc<dyn Fn() -> Duration + Send + Sync>;
+/// How long the client has not touched the PC, `None` if that is not known. It
+/// may block for a moment.
+pub type IdleFn = Arc<dyn Fn() -> Option<Duration> + Send + Sync>;
 
 /// The session part's end of the link: [`Link::run`] serves the service's
 /// messages, and its [`Actions`] send the client's.
@@ -189,9 +190,14 @@ impl Link {
 
     async fn report_idle(&self, idle: IdleFn) {
         loop {
-            let sec = idle().as_secs().try_into().unwrap_or(i64::MAX);
-            if self.conn.notify(typ::IDLE, Some(&link::Idle { sec })).await.is_err() {
-                return;
+            let ask = idle.clone();
+            let asked = tokio::task::spawn_blocking(move || ask());
+            let Some(idle_for) = self.stop.run_until_cancelled(asked).await else { return };
+            if let Some(idle_for) = idle_for.unwrap_or_default() {
+                let sec = idle_for.as_secs().try_into().unwrap_or(i64::MAX);
+                if self.conn.notify(typ::IDLE, Some(&link::Idle { sec })).await.is_err() {
+                    return;
+                }
             }
             if self.stop.run_until_cancelled(sleep(IDLE_EVERY)).await.is_none() {
                 return;
@@ -369,10 +375,13 @@ pub async fn turn_off<F: Future<Output = bool>>(
     }
 }
 
+#[cfg(not(windows))]
+pub use crate::linux::idle;
+
 /// How long the client has not touched this session's keyboard or mouse; 0 if
 /// Windows can't say.
 #[cfg(windows)]
-pub fn idle() -> Duration {
+pub fn idle() -> Option<Duration> {
     use windows_sys::Win32::{
         System::SystemInformation::GetTickCount,
         UI::Input::KeyboardAndMouse::{GetLastInputInfo, LASTINPUTINFO},
@@ -381,10 +390,10 @@ pub fn idle() -> Duration {
     // SAFETY: last is a LASTINPUTINFO of the size it says.
     let (ok, now) = unsafe { (GetLastInputInfo(&mut last), GetTickCount()) };
     if ok == 0 {
-        return Duration::ZERO;
+        return Some(Duration::ZERO);
     }
     // The ticks wrap every 49.7 days.
-    Duration::from_millis(now.wrapping_sub(last.dwTime).into())
+    Some(Duration::from_millis(now.wrapping_sub(last.dwTime).into()))
 }
 
 #[cfg(test)]

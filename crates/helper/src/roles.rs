@@ -3,7 +3,7 @@
 use crate::{
     agent_ui::{FallbackUi, PartUi},
     args::Agent,
-    eventlog::EventLog,
+    eventlog,
     one_time::{LOG_CLOSE_WAIT, MAX_OUTPUT},
     ui::{message, TITLE},
     update::service_updater,
@@ -18,17 +18,15 @@ use nh_core::{
 };
 use nh_platform::{
     device::{self, FileLock, FileStore, State, Store},
-    install::{self, exe_path, SERVICE_NAME},
+    install::{self, exe_path},
 };
 use nh_service::{
     agent::{self, display_name, Link, Ui as _},
-    net_relay, valid_pipe_name,
-    win::{
-        dial_pipe, is_windows_service, own_session, run_service, service_pid, RegistryPipes, UserLauncher, WtsSessions,
-    },
-    Deps, NetLan, PipeDirectory, PipeError, PipeTable,
+    net_relay,
+    os::{dial_pipe, is_service, own_session, run_service, service_pid, OsSessions, SessionPipes, UserLauncher},
+    valid_pipe_name, Deps, NetLan, PipeDirectory, PipeError, PipeTable,
 };
-use nh_session::{host_info, screen, system_info, ActivityLog, LogFn, PowerShellClassifier, PowerShellExecutor};
+use nh_session::{host_info, screen, system_info, ActivityLog, LogFn, ScriptClassifier, ScriptExecutor};
 use nh_winui::{ask_yes_no, DialogIcon};
 use std::{io, sync::Arc, time::Duration};
 use tokio::{
@@ -47,24 +45,27 @@ const FALLBACK_RETRY: Duration = Duration::from_secs(10);
 /// How long each of these tries waits.
 const FALLBACK_DIAL: Duration = Duration::from_secs(2);
 
+/// Who the service, and so every script, runs as.
+const SERVICE_USER: &str = if cfg!(windows) { r"NT AUTHORITY\SYSTEM" } else { "root" };
+
 /// The `service` role: the NewHelp service, started by the service control
-/// manager as LocalSystem. Started any other way it does nothing (exit code
+/// manager as LocalSystem, on Linux by systemd as root. Started any other way it does nothing (exit code
 /// 2).
 ///
 /// The client's activity log is activity.log in the data folder, in the
 /// language the PC was paired in. The service's own problems (a file in the
 /// data folder that could not be read or written, a pipe that could not be
-/// made) go to the Application event log, which lies outside the data folder,
-/// so a folder that fails is still reported.
+/// made) go to the system's log ([`eventlog`]), which lies outside the data
+/// folder, so a folder that fails is still reported.
 pub fn service() -> i32 {
-    if !is_windows_service() {
+    if !is_service() {
         return 2;
     }
-    let diag = EventLog::open(SERVICE_NAME).log_fn();
+    let diag = eventlog::log_fn();
     let store = FileStore::new();
     let lang = service_lang(store.load());
     let log = Arc::new(ActivityLog::new(device::data_dir(), lang));
-    let pipes = Arc::new(PipeTable::new(Arc::new(RegistryPipes::default()), Some(diag.clone())));
+    let pipes = Arc::new(PipeTable::new(Arc::new(SessionPipes::default()), Some(diag.clone())));
     let activity = log.clone();
     let deps = service_deps(store, pipes.clone(), lang, Arc::new(move |line| activity.add(line)), diag.clone());
     if let Err(e) = run_service(deps, pipes, Some(Box::new(move || log.close(LOG_CLOSE_WAIT)))) {
@@ -74,7 +75,7 @@ pub fn service() -> i32 {
     0
 }
 
-/// The activity log's language: the one the PC was paired in, else the Windows
+/// The activity log's language: the one the PC was paired in, else the
 /// display language.
 fn service_lang(state: device::Result<State>) -> &'static str {
     match state.as_ref().map(|st| st.lang.as_str()) {
@@ -88,11 +89,11 @@ fn service_lang(state: device::Result<State>) -> &'static str {
 /// `names` has the session pipes (for the parts' command lines), `log` is the
 /// client's activity log (in `lang`), `diag` the diagnostic log.
 fn service_deps(store: FileStore, names: Arc<PipeTable>, lang: &str, log: LogFn, diag: LogFn) -> Deps {
-    let sys = install::windows();
+    let sys = install::system();
     let lock = Arc::new(FileLock::new());
     let updater = service_updater(&store, &sys, lock.clone(), lang, log.clone(), diag.clone());
     let store = Arc::new(store);
-    let exec = Arc::new(PowerShellExecutor::new(MAX_OUTPUT));
+    let exec = Arc::new(ScriptExecutor::new(MAX_OUTPUT));
     let exe = exe_path(&*sys);
     let firewall = sys.clone();
     Deps {
@@ -102,14 +103,14 @@ fn service_deps(store: FileStore, names: Arc<PipeTable>, lang: &str, log: LogFn,
         new_relay: Arc::new(net_relay),
         lan: Some(Arc::new(NetLan { port: lan::port() })),
         open_firewall: Some(Arc::new(move || install::allow_lan(&*firewall))),
-        sessions: Arc::new(WtsSessions::default()),
+        sessions: Arc::new(OsSessions::default()),
         launcher: Arc::new(UserLauncher { exe, names }),
         exec: exec.clone(),
-        classify: Arc::new(PowerShellClassifier::new()),
+        classify: Arc::new(ScriptClassifier::new()),
         system_info: Some(system_info(exec)),
         info: Arc::new(|lang| {
             let mut info = host_info(lang);
-            info.user = r"NT AUTHORITY\SYSTEM".into(); // scripts run as the service
+            info.user = SERVICE_USER.into();
             info
         }),
         log: Some(log),
@@ -121,7 +122,7 @@ fn service_deps(store: FileStore, names: Arc<PipeTable>, lang: &str, log: LogFn,
 }
 
 /// The `agent [--pipe NAME] [--turn-off] [--lang de|en]` role, in the user's
-/// session, in the Windows display language unless `--lang` says otherwise.
+/// session, in the display language unless `--lang` says otherwise.
 ///
 /// Plain `agent` is the session part the service starts in every session while
 /// permanent access is on (tray icon, banner, questions, summary), with its
@@ -129,7 +130,7 @@ fn service_deps(store: FileStore, names: Arc<PipeTable>, lang: &str, log: LogFn,
 /// (it stops, or permanent access is turned off), so an uninstall can delete
 /// the program.
 ///
-/// `agent --turn-off` is the Start menu entry: it asks, then turns permanent
+/// `agent --turn-off` is the entry in the Start menu (the program menu): it asks, then turns permanent
 /// access off through the service, without administrator rights; it finds the
 /// session's pipe in the directory the service publishes.
 pub fn agent(o: Agent) -> i32 {
@@ -139,7 +140,7 @@ pub fn agent(o: Agent) -> i32 {
         }
         return 1;
     };
-    let access: Arc<dyn Access> = Arc::new(Installed { session, pipes: RegistryPipes::default() });
+    let access: Arc<dyn Access> = Arc::new(Installed { session, pipes: SessionPipes::default() });
     let code = if o.turn_off {
         rt.block_on(turn_off(o.lang, &*access, Arc::new(Dialogs)))
     } else {
@@ -164,7 +165,7 @@ trait Access: Send + Sync {
 
 struct Installed {
     session: u32,
-    pipes: RegistryPipes,
+    pipes: SessionPipes,
 }
 
 #[async_trait]

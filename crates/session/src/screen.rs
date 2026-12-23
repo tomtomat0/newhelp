@@ -129,9 +129,9 @@ fn from_bgrx(bgrx: &[u8], w: u32, h: u32) -> anyhow::Result<RgbImage> {
 }
 
 #[cfg(not(windows))]
-pub fn capture() -> anyhow::Result<RgbImage> {
-    bail!(NoDesktop("the screen can be read on Windows only".into()))
-}
+mod linux;
+#[cfg(not(windows))]
+pub use linux::{capture, capture_role};
 
 /// Takes a picture of the whole virtual desktop (every monitor) of the session
 /// the program runs in, at the resolution Windows reports to it. It fails,
@@ -288,7 +288,6 @@ mod tests {
         assert!(from_bgrx(&black, 4, 4).is_ok());
     }
 
-    #[cfg(windows)]
     #[test]
     fn real_desktop() {
         match shot(2 << 20) {

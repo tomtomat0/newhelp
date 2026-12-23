@@ -10,12 +10,16 @@ pub trait Protector: Send + Sync {
 
 /// Ties secrets to this machine: the service can read them whichever account
 /// it runs as, but they do not leave the PC. Any local account can unprotect
-/// them, so the file they are in must be protected by its access. Windows only.
+/// them, so the file they are in must be protected by its access.
+///
+/// Linux has nothing like it that is always there: the secret stays as it is,
+/// and only the access of the file it is in (0600) protects it.
 pub fn machine_dpapi() -> Arc<dyn Protector> {
     Arc::new(Dpapi { machine: true })
 }
 
-/// Ties secrets to the current user. Windows only.
+/// Ties secrets to the current user. On Linux as [`machine_dpapi`]: the file
+/// they are in must be readable by the user alone.
 pub fn user_dpapi() -> Arc<dyn Protector> {
     Arc::new(Dpapi { machine: false })
 }
@@ -25,13 +29,17 @@ struct Dpapi {
     machine: bool,
 }
 
+/// The secret as it is, see [`machine_dpapi`].
 #[cfg(not(windows))]
 impl Protector for Dpapi {
-    fn protect(&self, _: &[u8]) -> Result<Vec<u8>> {
-        Err(super::Error::WindowsOnly)
+    fn protect(&self, secret: &[u8]) -> Result<Vec<u8>> {
+        if secret.is_empty() {
+            return Err(super::Error::Invalid("nothing to protect or unprotect".into()));
+        }
+        Ok(secret.to_vec())
     }
-    fn unprotect(&self, _: &[u8]) -> Result<Vec<u8>> {
-        Err(super::Error::WindowsOnly)
+    fn unprotect(&self, blob: &[u8]) -> Result<Vec<u8>> {
+        self.protect(blob)
     }
 }
 

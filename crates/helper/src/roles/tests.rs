@@ -236,10 +236,10 @@ fn service_collaborators() {
     assert_eq!(service_lang(Err(device::Error::NoState)), detect());
 
     let nothing: LogFn = Arc::new(|_| ());
-    let names = Arc::new(PipeTable::new(Arc::new(RegistryPipes::default()), None));
+    let names = Arc::new(PipeTable::new(Arc::new(SessionPipes::default()), None));
     let d = service_deps(FileStore::new(), names, "de", nothing.clone(), nothing);
     let info = (d.info)("de");
-    assert_eq!((info.user.as_str(), info.lang.as_str()), (r"NT AUTHORITY\SYSTEM", "de"));
+    assert_eq!((info.user.as_str(), info.lang.as_str()), (SERVICE_USER, "de"));
     assert!(!info.computer.is_empty());
     assert!(d.lan.is_some() && d.updates.is_some() && d.open_firewall.is_some());
 }

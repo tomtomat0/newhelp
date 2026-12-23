@@ -5,14 +5,15 @@ use super::sys::{copy_wide, from_wide, rect, size, system_fn, wide, Gdi, Selecte
 use super::system::{message_font, style_font};
 use super::window::{window_rect, Callback, Window};
 use crate::button::ButtonKind;
+use crate::metrics::MAX_LINES;
 use crate::surface::StepState;
 use crate::theme::TextStyle;
 use std::cell::{Cell, RefCell};
 use std::rc::Rc;
 use windows_sys::Win32::Foundation::{HWND, LPARAM, LRESULT, SIZE, WPARAM};
 use windows_sys::Win32::Graphics::Gdi::{
-    DrawTextW, GetTextExtentPoint32W, InvalidateRect, MapWindowPoints, DRAW_TEXT_FORMAT, DT_CALCRECT, DT_EDITCONTROL,
-    DT_NOPREFIX, DT_WORDBREAK, HFONT,
+    DrawTextW, GetTextExtentPoint32W, InvalidateRect, MapWindowPoints, UpdateWindow, DRAW_TEXT_FORMAT, DT_CALCRECT,
+    DT_EDITCONTROL, DT_NOPREFIX, DT_WORDBREAK, HFONT,
 };
 use windows_sys::Win32::System::LibraryLoader::GetModuleHandleW;
 use windows_sys::Win32::UI::Controls::EM_LIMITTEXT;
@@ -28,8 +29,6 @@ const SS_ENDELLIPSIS: u32 = 0x4000;
 pub(crate) const SS_OWNERDRAW: u32 = 0x000D;
 
 const FIRST_CONTROL: usize = 100;
-/// How many lines a list box keeps.
-const MAX_LINES: usize = 500;
 
 system_fn! {
     set_window_theme = "uxtheme.dll", c"SetWindowTheme", fn(HWND, *const u16, *const u16) -> i32;
@@ -237,6 +236,11 @@ impl Window {
         self.add_edit((x, y, cx, cy), 0, true, read_only)
     }
 
+    /// Adds a step's marker.
+    pub(crate) fn add_marker(&self, place: (i32, i32, i32, i32)) -> Control {
+        self.add(Kind::Marker, "STATIC", SS_OWNERDRAW, 0, place, "", false)
+    }
+
     fn add_edit(&self, place: (i32, i32, i32, i32), mut style: u32, multiline: bool, read_only: bool) -> Control {
         style |= WS_TABSTOP;
         if multiline {
@@ -285,6 +289,12 @@ impl Control {
     pub(crate) fn redraw(&self) {
         // SAFETY: null for the whole control.
         unsafe { InvalidateRect(self.hwnd(), std::ptr::null(), 0) };
+    }
+
+    /// Paints what waits to be repainted at once.
+    pub(crate) fn update_now(&self) {
+        // SAFETY: no pointers.
+        unsafe { UpdateWindow(self.hwnd()) };
     }
 
     /// Repaints the control, its background too.

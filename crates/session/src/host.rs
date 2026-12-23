@@ -1,25 +1,45 @@
 //! This PC and this process: the description for hello, administrator rights,
 //! and starting programs with other rights.
 
-use nh_core::proto::Hello;
+use nh_core::proto::{Hello, Shell};
+
+#[cfg(not(windows))]
+mod linux;
+#[cfg(not(windows))]
+use linux as os;
 
 /// Describes this PC for the hello message: computer name, DOMAIN\user of the
-/// account running the helper, Windows version (e.g. "10.0.19045") and the
-/// helpee's language.
+/// account running the helper (on Linux, who sits at the PC, also when it runs
+/// as root), Windows version (e.g. "10.0.19045") or Linux (e.g. "Ubuntu
+/// 24.04.5 LTS (Linux 6.8.0)"), the language of its scripts and the helpee's
+/// language.
 pub fn host_info(lang: &str) -> Hello {
     let (computer, user, os_version) = os::describe();
-    Hello { computer, user, os_version, lang: lang.into(), ..Default::default() }
+    Hello { computer, user, os_version, lang: lang.into(), shell: Shell::HERE, ..Default::default() }
 }
 
-/// Whether this process runs with administrator rights.
+/// Whether this process runs with administrator rights (on Linux: root's).
 pub fn is_elevated() -> bool {
     os::is_elevated()
 }
 
 #[cfg(all(windows, test))]
 pub(crate) use os::user_sid;
+#[cfg(all(test, not(windows)))]
+pub(crate) use os::PATH;
+#[cfg(not(windows))]
+pub use os::{adopt_elevated, desktop_user, relaunch_elevated, start_as_shell_user, DesktopUser, SESSION_VARS};
+#[cfg(not(windows))]
+pub(crate) use os::{as_user, clean_env, own_account, wait};
 #[cfg(windows)]
-pub use os::{program_files, relaunch_elevated, start_as_shell_user, system_directory, Elevation};
+pub use os::{program_files, relaunch_elevated, start_as_shell_user, system_directory};
+
+/// The user's answer to [`relaunch_elevated`]'s question.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Elevation {
+    Started,
+    Declined,
+}
 
 /// `args` as one command line that Windows programs split into the same
 /// arguments again.
@@ -57,7 +77,7 @@ fn command_line<S: AsRef<str>>(args: impl IntoIterator<Item = S>) -> String {
 
 #[cfg(windows)]
 mod os {
-    use super::command_line;
+    use super::{command_line, Elevation};
     use anyhow::{anyhow, bail, Context};
     use nh_platform::winutil::{check, from_wide_ptr, wide};
     use std::{
@@ -219,13 +239,6 @@ mod os {
         known_folder(&FOLDERID_ProgramFiles)
     }
 
-    /// The user's answer to [`relaunch_elevated`]'s question.
-    #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-    pub enum Elevation {
-        Started,
-        Declined,
-    }
-
     /// Starts this program again with administrator rights and the given
     /// arguments, which shows one UAC prompt. Call it on a thread that may
     /// block: it returns once the user has answered.
@@ -344,19 +357,6 @@ mod os {
     }
 }
 
-/// The helper runs on Windows; this keeps the package building elsewhere.
-#[cfg(not(windows))]
-mod os {
-    pub fn is_elevated() -> bool {
-        false
-    }
-
-    pub fn describe() -> (String, String, String) {
-        let host = std::fs::read_to_string("/etc/hostname").unwrap_or_default();
-        (host.trim().into(), std::env::var("USER").unwrap_or_default(), String::new())
-    }
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -371,6 +371,14 @@ mod tests {
         ] {
             assert_eq!(command_line(args), want);
         }
+    }
+
+    #[cfg(not(windows))]
+    #[test]
+    fn host() {
+        let i = host_info("de");
+        assert!(!i.computer.is_empty() && !i.user.is_empty() && i.lang == "de", "{i:?}");
+        assert!(i.os_version.contains("(Linux ") && i.shell == Shell::Bash, "{i:?}");
     }
 
     #[cfg(windows)]

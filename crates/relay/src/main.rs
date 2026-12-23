@@ -18,7 +18,8 @@ Usage:
   relay serve --db accounts.json --listen :8080 [--tls-cert cert.pem --tls-key key.pem]
       Run the relay. Accounts are read at start; restart after adduser.
       Permanent-access devices are kept in --devices (default: devices.json next to --db).
-      --updates DIR serves DIR\\manifest.json and DIR\\helper.exe as the helper's signed update.
+      --updates DIR serves DIR\\manifest.json and DIR\\helper.exe as the helper's signed update,
+      and DIR\\manifest-linux.json and DIR\\helper-linux-amd64 as the one for Linux.
 ";
 
 fn main() -> ExitCode {
@@ -37,7 +38,7 @@ fn main() -> ExitCode {
             .string("db", "accounts.json", "accounts file")
             .string("listen", ":8080", "listen address")
             .string("devices", "", "devices file (default devices.json beside --db)")
-            .string("updates", "", "folder with manifest.json and helper.exe to serve as the helper update")
+            .string("updates", "", "folder with manifest.json and helper.exe (for Linux manifest-linux.json and helper-linux-amd64) to serve as the helper update")
             .string("tls-cert", "", "TLS certificate file (enables HTTPS with --tls-key)")
             .string("tls-key", "", "TLS key file"),
         "-h" | "--help" | "help" => {

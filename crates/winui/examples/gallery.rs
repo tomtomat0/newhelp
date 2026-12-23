@@ -1,7 +1,11 @@
 //! Shows every control, or a dialog, to look at:
-//! `gallery [light|dark|hc] [DPI] [controls|dialog]`.
+//! `gallery [light|dark|hc] [DPI] [controls|dialog] [PNG]`. With a PNG file it writes a
+//! picture there and ends.
 
-#[cfg(windows)]
+use std::path::PathBuf;
+use std::sync::Arc;
+use std::time::Duration;
+
 fn main() -> std::io::Result<()> {
     use nh_winui::{testing, ButtonKind, CardKind, DialogButton, DialogIcon, DialogSpec, Options, Palette};
     use nh_winui::{StepState, TextStyle, Window};
@@ -22,6 +26,7 @@ fn main() -> std::io::Result<()> {
         _ => None,
     });
     testing::set_dpi(arg(1).parse().unwrap_or(0));
+    let png = args.get(3).map(PathBuf::from);
 
     if arg(2) == "dialog" {
         let spec = DialogSpec {
@@ -36,6 +41,13 @@ fn main() -> std::io::Result<()> {
             cancel_result: 1,
             ..DialogSpec::default()
         };
+        if let Some(png) = png {
+            testing::set_dialog_shot_hook(Some(Arc::new(move |w, press| {
+                std::thread::sleep(Duration::from_millis(500));
+                nh_winui::capture(&w, &png).expect("a picture");
+                press.press(1);
+            })));
+        }
         nh_winui::dialog(None, spec);
         return Ok(());
     }
@@ -113,9 +125,13 @@ fn main() -> std::io::Result<()> {
     flat.set_text("a flat box on a card whose long line wraps at the edge");
     flat.flatten(false);
     w.text_box(20, 640, 280, 24, false, false).set_text("one line");
+    if let Some(png) = png {
+        let me = w.handle().clone();
+        w.after(Duration::from_millis(500), move || {
+            nh_winui::capture(&me, &png).expect("a picture");
+            me.destroy();
+        });
+    }
     w.run();
     Ok(())
 }
-
-#[cfg(not(windows))]
-fn main() {}

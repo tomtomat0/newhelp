@@ -9,7 +9,7 @@ use std::time::Duration;
 use anyhow::{anyhow, Result};
 
 use crate::device::{self, Error, JsonStore, Lock, Release, State, Store};
-use crate::install::{ServiceState, System, UninstallEntry, SERVICE_NAME};
+use crate::install::{Layout, ServiceState, System, UninstallEntry, SERVICE_NAME};
 
 /// A shortcut the fake made.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -27,6 +27,7 @@ pub struct Shortcut {
 /// the service calls (create → stopped, start → running, stop → stopped,
 /// delete → missing).
 pub struct FakeSystem {
+    pub layout: Layout,
     pub program_dir: PathBuf,
     pub start_menu: PathBuf,
     inner: Mutex<Inner>,
@@ -37,6 +38,7 @@ struct Inner {
     calls: Vec<String>,
     fail: HashMap<String, String>,
     same: bool,
+    no_services: bool,
     size: u64,
     state: ServiceState,
     entry: Option<UninstallEntry>,
@@ -66,14 +68,27 @@ impl Default for FakeSystem {
 }
 
 impl FakeSystem {
-    /// Program folder `C:\Program Files\NewHelp`, Start menu
+    /// A Windows PC, whatever the tests run on: program folder
+    /// `C:\Program Files\NewHelp`, Start menu
     /// `C:\ProgramData\Microsoft\Windows\Start Menu\Programs`, no service, and
     /// every file 8 MiB large and different from every other.
     pub fn new() -> FakeSystem {
         FakeSystem {
+            layout: Layout::Windows,
             program_dir: r"C:\Program Files\NewHelp".into(),
             start_menu: r"C:\ProgramData\Microsoft\Windows\Start Menu\Programs".into(),
             inner: Mutex::new(Inner { size: 8 << 20, ..Default::default() }),
+        }
+    }
+
+    /// The same as a Linux PC: `/opt/newhelp/bin` and
+    /// `/usr/local/share/applications`.
+    pub fn linux() -> FakeSystem {
+        FakeSystem {
+            layout: Layout::Linux,
+            program_dir: "/opt/newhelp/bin".into(),
+            start_menu: "/usr/local/share/applications".into(),
+            ..FakeSystem::new()
         }
     }
 
@@ -103,6 +118,11 @@ impl FakeSystem {
 
     pub fn set_state(&self, state: ServiceState) {
         self.lock().state = state;
+    }
+
+    /// `has_services`' answer, true at first.
+    pub fn set_services(&self, has: bool) {
+        self.lock().no_services = !has;
     }
 
     pub fn state(&self) -> ServiceState {
@@ -139,6 +159,13 @@ impl FakeSystem {
 }
 
 impl System for FakeSystem {
+    fn layout(&self) -> Layout {
+        self.layout
+    }
+    /// Not recorded.
+    fn has_services(&self) -> bool {
+        !self.lock().no_services
+    }
     fn program_dir(&self) -> PathBuf {
         self.program_dir.clone()
     }
@@ -161,7 +188,8 @@ impl System for FakeSystem {
     fn remove_all(&self, path: &Path) -> Result<()> {
         let mut s = self.lock();
         s.call("RemoveAll", &[&path.display()])?;
-        let folder = format!("{}\\", path.display()).to_lowercase();
+        let separator = if self.layout == Layout::Windows { '\\' } else { '/' };
+        let folder = format!("{}{separator}", path.display()).to_lowercase();
         s.shortcuts.retain(|k, _| !k.to_string_lossy().to_lowercase().starts_with(&folder));
         Ok(())
     }

@@ -20,6 +20,8 @@ fn github_urls() {
     let url = "https://github.com/tomtomat0/newhelp/releases/latest/download/";
     assert_eq!(github(HELPER).manifest_url, format!("{url}helper-manifest.json"));
     assert_eq!(github(SUPPORTER).manifest_url, format!("{url}supporter-manifest.json"));
+    assert_eq!(github(HELPER_LINUX).manifest_url, format!("{url}helper-linux-manifest.json"));
+    assert_eq!(github(SUPPORTER_LINUX).manifest_url, format!("{url}supporter-linux-manifest.json"));
 }
 
 #[tokio::test]

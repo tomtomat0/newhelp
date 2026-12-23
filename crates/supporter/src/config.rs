@@ -10,8 +10,8 @@ use std::{
     time::Duration,
 };
 
-/// Where the supporter's files are: `%APPDATA%\NewHelp` on Windows,
-/// `~/.config/newhelp` elsewhere.
+/// Where the supporter's files are: `%APPDATA%\NewHelp` on Windows, `newhelp` in
+/// `$XDG_CONFIG_HOME` or else `~/.config` on Linux.
 #[derive(Clone, Debug)]
 pub struct Files {
     dir: PathBuf,
@@ -19,13 +19,21 @@ pub struct Files {
 
 impl Default for Files {
     fn default() -> Self {
-        let env = |n| PathBuf::from(std::env::var_os(n).unwrap_or_default());
-        Files::in_dir(if cfg!(windows) {
-            env("APPDATA").join("NewHelp")
-        } else {
-            env("HOME").join(".config").join("newhelp")
-        })
+        #[cfg(windows)]
+        return Files::in_dir(PathBuf::from(std::env::var_os("APPDATA").unwrap_or_default()).join("NewHelp"));
+        #[cfg(not(windows))]
+        Files::in_dir(config_home(std::env::var_os("XDG_CONFIG_HOME"), std::env::home_dir()).join("newhelp"))
     }
+}
+
+/// The folder for the user's configuration. The variable counts only if it is a
+/// full path, as its specification says. Without a home it is one that only
+/// root can make: a key must not end up in whatever folder is the current one.
+#[cfg(not(windows))]
+fn config_home(xdg: Option<std::ffi::OsString>, home: Option<PathBuf>) -> PathBuf {
+    let full = |p: &PathBuf| p.is_absolute();
+    let home = || home.filter(full).unwrap_or("/".into()).join(".config");
+    xdg.map(PathBuf::from).filter(full).unwrap_or_else(home)
 }
 
 impl Files {
@@ -109,15 +117,44 @@ fn user_name() -> String {
         }
     }
     let env = |n| std::env::var(n).ok().filter(|v| !v.is_empty());
-    env("USERNAME").or_else(|| env("USER")).or_else(|| env("LOGNAME")).unwrap_or_default()
+    let name = env("USERNAME").or_else(|| env("USER")).or_else(|| env("LOGNAME"));
+    #[cfg(not(windows))]
+    let name = name.or_else(|| {
+        let users = std::fs::read_to_string("/etc/passwd").ok()?;
+        name_in_passwd(&users, rustix::process::getuid().as_raw())
+    });
+    name.unwrap_or_default()
 }
 
+/// A program may be started without the variables, for example by another one.
+#[cfg(not(windows))]
+fn name_in_passwd(users: &str, uid: u32) -> Option<String> {
+    let uid = uid.to_string();
+    users.lines().find_map(|line| {
+        let mut fields = line.split(':');
+        let name = fields.next().filter(|name| !name.is_empty())?;
+        (fields.nth(1) == Some(&*uid)).then(|| name.into())
+    })
+}
+
+/// Makes the folder for the files, on Linux closed to everyone else, also if it
+/// is there already.
 fn make_dir(dir: &Path) -> io::Result<()> {
     let mut b = std::fs::DirBuilder::new();
     b.recursive(true);
     #[cfg(unix)]
     std::os::unix::fs::DirBuilderExt::mode(&mut b, 0o700);
-    b.create(dir)
+    b.create(dir)?;
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        let mut p = std::fs::metadata(dir)?.permissions();
+        if p.mode() & 0o077 != 0 {
+            p.set_mode(0o700);
+            std::fs::set_permissions(dir, p)?;
+        }
+    }
+    Ok(())
 }
 
 /// Writes `data` to `path`, readable only by the current user, through a temp
@@ -157,6 +194,14 @@ mod tests {
     use super::*;
 
     #[test]
+    #[cfg(not(windows))]
+    fn names_of_users() {
+        let users = "root:x:0:0:root:/root:/bin/bash\n+::::::\noma:x:1001:1001:Oma,,,:/home/oma:/bin/bash\n";
+        assert_eq!(name_in_passwd(users, 1001).as_deref(), Some("oma"));
+        assert_eq!(name_in_passwd(users, 1), None);
+    }
+
+    #[test]
     fn round_trip() {
         let t = tempfile::tempdir().unwrap();
         let files = Files::in_dir(t.path().join("a").join("b"));
@@ -177,9 +222,31 @@ mod tests {
             assert_eq!(std::fs::metadata(files.config()).unwrap().permissions().mode() & 0o777, 0o600);
             files.open_audit().unwrap();
             assert_eq!(std::fs::metadata(files.audit()).unwrap().permissions().mode() & 0o777, 0o600);
+            // A folder others can look into is closed.
+            let dir = files.audit().parent().unwrap().to_path_buf();
+            let mode = || std::fs::metadata(&dir).unwrap().permissions().mode() & 0o777;
+            assert_eq!(mode(), 0o700);
+            std::fs::set_permissions(&dir, PermissionsExt::from_mode(0o755)).unwrap();
+            files.open_audit().unwrap();
+            assert_eq!(mode(), 0o700);
         }
         std::fs::write(files.config(), "{nope").unwrap();
         assert!(Config::load(&files).is_err());
+    }
+
+    #[cfg(not(windows))]
+    #[test]
+    fn folders() {
+        for (xdg, home, want) in [
+            (None, Some("/home/tom"), "/home/tom/.config"),
+            (Some("/x/y"), Some("/home/tom"), "/x/y"),
+            (Some(""), Some("/home/tom"), "/home/tom/.config"),
+            (Some("rel"), Some("/home/tom"), "/home/tom/.config"),
+            (None, Some(""), "/.config"),
+            (None, None, "/.config"),
+        ] {
+            assert_eq!(config_home(xdg.map(Into::into), home.map(Into::into)), Path::new(want), "{xdg:?} {home:?}");
+        }
     }
 
     #[test]

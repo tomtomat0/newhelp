@@ -1,7 +1,6 @@
 //! Allow/Deny questions in a window.
 
-use super::control::Control;
-use super::window::{Ui, Window};
+use crate::{Control, Ui, Window};
 use std::cell::{Cell, RefCell};
 use std::rc::Rc;
 use std::time::Duration;

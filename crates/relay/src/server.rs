@@ -71,7 +71,9 @@ pub struct Options {
     /// Reports non-fatal problems.
     pub log: Arc<dyn Fn(&str) + Send + Sync>,
     /// The folder with manifest.json and helper.exe that `/v1/update/manifest`
-    /// and `/v1/update/helper.exe` serve. `None`: both answer 404.
+    /// and `/v1/update/helper.exe` serve, and with manifest-linux.json and
+    /// helper-linux-amd64, which have their own names there. `None`: all
+    /// answer 404.
     pub updates_dir: Option<PathBuf>,
 }
 

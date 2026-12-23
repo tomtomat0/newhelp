@@ -9,7 +9,7 @@ use crate::{
     manager::Manager,
 };
 use nh_core::{
-    proto::{self, cap, typ, Envelope, Hello, Mode, Start},
+    proto::{self, cap, typ, ConsoleUser, Envelope, Hello, Mode, Shell, Start},
     secure::{self, Channel, Role},
     transport::{pipe, DynConn},
     CancellationToken,
@@ -64,8 +64,44 @@ pub fn hello(caps: Option<&[&str]>) -> impl Fn(&Envelope) -> Answer + Clone + Se
     }
 }
 
-/// A PC that does everything at once. A script that starts with "Restart"
-/// needs approval in Supervised mode, one called "slow" is left to the test.
+/// What a PC says that runs these scripts, somebody at it.
+pub fn hello_of(shell: Shell) -> Hello {
+    let linux = shell != Shell::PowerShell;
+    Hello {
+        computer: if linux { "oma-linux" } else { "OMA-PC" }.into(),
+        user: if linux { "root" } else { "SYSTEM" }.into(),
+        os_version: if linux { "Ubuntu 24.04" } else { "Windows 11" }.into(),
+        lang: "de".into(),
+        permanent: true,
+        console_user: Some(ConsoleUser {
+            name: "oma".into(),
+            sid: if linux { "1000" } else { "S-1-5-21-1" }.into(),
+            profile: if linux { "/home/oma" } else { r"C:\Users\oma" }.into(),
+        }),
+        version: "1.5.0".into(),
+        caps: Some(ALL_CAPS.map(String::from).into()),
+        shell,
+        ..Default::default()
+    }
+}
+
+/// [`helpful`] on a PC that says `h` and refuses scripts it does not run.
+pub fn helpful_on(h: Hello) -> impl FnMut(&Envelope) -> Answer + Send + 'static {
+    let mut answers = helpful();
+    move |env| match env.typ.as_str() {
+        typ::START => {
+            answers(env);
+            Some((typ::HELLO, json!(Hello { mode: env.parse::<Start>().unwrap().mode, ..h.clone() })))
+        }
+        typ::RUN if env.parse::<proto::Run>().unwrap().shell != h.shell => {
+            Some((typ::ERROR, json!({"message": proto::ERR_WRONG_SHELL})))
+        }
+        _ => answers(env),
+    }
+}
+
+/// A PC that does everything at once. A script that restarts something needs
+/// approval in Supervised mode, one called "slow" is left to the test.
 pub fn helpful() -> impl FnMut(&Envelope) -> Answer + Send + 'static {
     let hello = hello(Some(&ALL_CAPS));
     let mut supervised = false;
@@ -85,7 +121,8 @@ pub fn helpful() -> impl FnMut(&Envelope) -> Answer + Send + 'static {
                 if r.script == "slow" {
                     return None;
                 }
-                if supervised && r.script.starts_with("Restart") && r.approved_sha256 != proto::script_hash(&r.script) {
+                let restarts = r.script.starts_with("Restart") || r.script.starts_with("systemctl restart");
+                if supervised && restarts && r.approved_sha256 != proto::script_hash(&r.script) {
                     return ask("restarts a service");
                 }
                 (

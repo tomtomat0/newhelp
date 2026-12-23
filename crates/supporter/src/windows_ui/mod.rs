@@ -27,6 +27,14 @@ pub fn init() {
     nh_winui::set_language("en");
 }
 
+/// Whether windows can be shown: on Linux there may be no desktop.
+pub fn available() -> bool {
+    #[cfg(windows)]
+    return true;
+    #[cfg(not(windows))]
+    nh_winui::has_display()
+}
+
 /// Asks whether the session starts in Supervised mode, the default and what
 /// closing the window means, or in Auto. Dropping the future closes the
 /// window.

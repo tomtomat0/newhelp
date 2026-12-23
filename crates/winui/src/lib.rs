@@ -1,4 +1,4 @@
-//! A small layer over the Win32 user interface: top-level windows with
+//! A small layer over the desktop's user interface: top-level windows with
 //! labels, buttons, check boxes, list boxes, text boxes, cards, a status pill
 //! and a checklist, laid out in device-independent pixels (DIPs, pixels at
 //! 100 % scaling), a tray icon, dialogs, and Allow/Deny questions. It draws in
@@ -15,7 +15,7 @@
 //! typed handle [`Ui`] gives posted closures a reference to it:
 //!
 //! ```no_run
-//! # #[cfg(windows)] fn demo() -> std::io::Result<()> {
+//! # fn demo() -> std::io::Result<()> {
 //! use nh_winui::{Control, Options, Window};
 //! use std::rc::Rc;
 //! struct Hello { label: Control }
@@ -33,20 +33,40 @@
 //! Callbacks may do anything: open a dialog (which runs a nested message loop),
 //! move or replace controls, set other callbacks, or destroy their own window.
 //!
-//! The windows exist only on Windows; elsewhere the crate has just the colours
-//! and the look of the controls.
-
-#![cfg_attr(not(windows), allow(dead_code))]
+//! # Backends
+//!
+//! Win32 on Windows; on Linux the X11 protocol (which Wayland desktops speak
+//! through XWayland) with the crate's own drawing, and the tray icon over D-Bus.
+//! There, [`has_display`] tells whether there is a screen to show windows on, and
+//! [`set_display_user`] whose it is when the program runs as root.
 
 mod button;
+mod dialog;
+mod handle;
+mod menu;
+mod metrics;
+mod question;
+mod steps;
 mod surface;
 mod theme;
 
 #[cfg(windows)]
 mod win;
+#[cfg(not(windows))]
+mod x11;
+
+#[cfg(windows)]
+use win as imp;
+#[cfg(not(windows))]
+use x11 as imp;
 
 pub use button::ButtonKind;
+pub use dialog::{ask_yes_no, dialog, message, set_language, DialogButton, DialogIcon, DialogSpec};
+pub use handle::{Options, Ui, WindowHandle};
+pub use imp::*;
+pub use menu::{MenuItem, TrayIcon};
+pub use metrics::overlaps;
+pub use question::{Answer, Asker, AskerHandle, AskerHooks, ALLOW_DELAY};
+pub use steps::Steps;
 pub use surface::{CardKind, StepState};
 pub use theme::{rgb, Palette, TextStyle};
-#[cfg(windows)]
-pub use win::*;

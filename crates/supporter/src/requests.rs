@@ -4,14 +4,14 @@
 //! one leaves a line in the audit log.
 
 use crate::{
-    approval::{write_body, Action, Approval},
+    approval::{write_body, Action, Approval, CannotAsk},
     audit::{approval, op, Record, RunRecord},
     client::{Session, CONNECTION_LOST},
     error::{Error, Result},
     feed::{self, outcome},
 };
 use nh_core::{
-    proto::{self, cap, typ, Envelope},
+    proto::{self, cap, typ, Envelope, Shell},
     secure::{SecureError, MAX_PLAINTEXT},
     CancellationToken,
 };
@@ -45,10 +45,21 @@ pub(crate) struct Change<'a, B> {
     pub approved: Box<dyn FnOnce(&mut B) + Send + 'a>,
 }
 
+/// The supporter's answer to a question that takes a yes: what goes wrong is a
+/// no, unless they could not be asked at all.
+pub(crate) fn answer(r: anyhow::Result<bool>) -> Result<bool> {
+    match r {
+        Ok(yes) => Ok(yes),
+        Err(e) => match e.downcast::<CannotAsk>() {
+            Ok(e) => Err(Error::CannotAsk(e.0)),
+            Err(_) => Ok(false),
+        },
+    }
+}
+
 impl Session {
-    /// Runs `script` on the PC. If the helper asks for approval, the supporter
-    /// is asked once; [`Error::ApprovalDeclined`] if they decline. `note` says
-    /// in plain words what it is for; the helpee's activity list shows it.
+    /// [`Session::run_in`] with a script in the language of the PC, for whoever
+    /// knows what the PC is.
     pub async fn run(
         self: &Arc<Self>,
         cancel: &CancellationToken,
@@ -56,8 +67,30 @@ impl Session {
         limit: Duration,
         note: &str,
     ) -> Result<proto::RunResult> {
-        let mut rec =
-            Record { run: Some(RunRecord { script: script.into(), ..Default::default() }), ..Record::new(op::RUN) };
+        self.run_in(cancel, self.hello().shell, script, limit, note).await
+    }
+
+    /// Runs `script`, written in `shell`, on the PC; [`Error::WrongShell`] if
+    /// the PC does not run that, before anything is sent. If the helper asks
+    /// for approval, the supporter is asked once; [`Error::ApprovalDeclined`]
+    /// if they decline. `note` says in plain words what it is for; the helpee's
+    /// activity list shows it.
+    pub async fn run_in(
+        self: &Arc<Self>,
+        cancel: &CancellationToken,
+        shell: Shell,
+        script: &str,
+        limit: Duration,
+        note: &str,
+    ) -> Result<proto::RunResult> {
+        let run = RunRecord { script: script.into(), shell, ..Default::default() };
+        let mut rec = Record { run: Some(run), ..Record::new(op::RUN) };
+        let pc = self.hello().shell;
+        if pc == Shell::Unknown || pc != shell {
+            let e = Error::WrongShell { pc };
+            self.audit(&rec, Some(&e));
+            return Err(e);
+        }
         let r = Request {
             typ: typ::RUN,
             reply: typ::RESULT,
@@ -66,6 +99,7 @@ impl Session {
                 script: script.into(),
                 timeout_sec: limit.as_nanos().div_ceil(1_000_000_000) as i64,
                 note: note.into(),
+                shell,
                 ..Default::default()
             },
             need: None,
@@ -258,25 +292,31 @@ impl Session {
         let mut env = self.request(cancel, r.typ, &r.body, &mut turn).await?;
 
         if let (typ::APPROVAL_REQUIRED, Some(change)) = (env.typ.as_str(), r.change) {
+            let hello = self.hello();
             let a = Approval {
                 session_id: self.id().into(),
-                computer: self.hello().computer,
+                computer: hello.computer,
+                shell: hello.shell,
                 reason: env.parse::<proto::ApprovalRequired>().unwrap_or_default().reason,
                 ..(change.approval)()
             };
             self.publish(mode, rec.op, feed::request_detail(rec), outcome::WAITING.into(), false);
-            let yes = match &self.client.approver {
-                None => false,
+            let answer = match &self.client.approver {
+                None => Ok(false),
                 // The question closes, declined, when it is moot.
                 Some(ap) => tokio::select! {
-                    ok = ap.approve(&a) => ok.unwrap_or(false),
-                    _ = self.done().cancelled() => false,
-                    _ = cancel.cancelled() => false,
+                    r = ap.approve(&a) => answer(r),
+                    _ = self.done().cancelled() => Ok(false),
+                    _ = cancel.cancelled() => Ok(false),
                 },
             };
-            if !yes {
+            if !matches!(answer, Ok(true)) {
                 rec.approval = approval::DECLINED;
-                return Err(if self.has_ended() { self.ended_err() } else { Error::ApprovalDeclined });
+                return Err(match answer {
+                    _ if self.has_ended() => self.ended_err(),
+                    Err(e) => e,
+                    Ok(_) => Error::ApprovalDeclined,
+                });
             }
             rec.approval = approval::GIVEN;
             if cancel.is_cancelled() {

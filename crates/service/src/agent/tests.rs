@@ -230,10 +230,16 @@ async fn summary() {
 async fn idle_reports() {
     let secs = Arc::new(std::sync::atomic::AtomicU64::new(5));
     let s = secs.clone();
-    let mut r = start(None, Some(Arc::new(move || Duration::from_secs(s.load(Ordering::SeqCst))))).await;
+    let mut r =
+        start(None, Some(Arc::new(move || Some(s.load(Ordering::SeqCst)).filter(|s| *s > 0).map(Duration::from_secs))))
+            .await;
     assert_eq!(r.next(typ::IDLE).await, json!({"sec": 5}));
+    // Nothing is said while it is not known.
+    secs.store(0, Ordering::SeqCst);
+    sleep(IDLE_EVERY + Duration::from_secs(1)).await;
+    assert!(r.got.try_recv().is_err());
     secs.store(95, Ordering::SeqCst);
-    sleep(IDLE_EVERY - Duration::from_secs(1)).await;
+    sleep(IDLE_EVERY - Duration::from_secs(2)).await;
     assert!(r.got.try_recv().is_err());
     assert_eq!(r.next(typ::IDLE).await, json!({"sec": 95}));
 }

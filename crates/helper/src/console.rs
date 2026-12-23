@@ -261,8 +261,26 @@ fn lock<T: ?Sized>(m: &Mutex<T>) -> MutexGuard<'_, T> {
     m.lock().unwrap_or_else(|e| e.into_inner())
 }
 
-#[cfg(windows)]
 pub use os::open;
+
+/// The terminal this program was started in, also through sudo.
+#[cfg(not(windows))]
+mod os {
+    use super::ConsoleUi;
+    use rustix::termios::{tcflush, QueueSelector};
+    use std::{fs::OpenOptions, io};
+
+    /// The second value is what to keep while the console is used; there is
+    /// nothing to restore here.
+    pub fn open(lang: &str) -> io::Result<(ConsoleUi, ())> {
+        let input = OpenOptions::new().read(true).write(true).open("/dev/tty")?;
+        let (keys, out) = (input.try_clone()?, input.try_clone()?);
+        let flush = move || {
+            let _ = tcflush(&keys, QueueSelector::IFlush);
+        };
+        Ok((ConsoleUi::new(lang, input, flush, out), ()))
+    }
+}
 
 /// The console of this program without one.
 #[cfg(windows)]
@@ -482,8 +500,9 @@ mod tests {
         ui.ended("done");
         assert!(ui.has_ended());
         let got = out.take();
+        let how = if cfg!(windows) { "Schließen Sie dieses Fenster" } else { "Drücken Sie Strg+C" };
         for want in [
-            "  Verbunden: Tom. Schließen Sie dieses Fenster, um die Sitzung zu beenden.\n",
+            &*format!("  Verbunden: Tom. {how}, um die Sitzung zu beenden.\n"),
             "  Geändert: Restart-Service Spooler\n",
             "  Ausgeführt: Get-Service\n",
             "  Systeminformationen gelesen: Geräte prüfen\n",

@@ -8,11 +8,24 @@ use crate::{
 use base64::{engine::general_purpose::STANDARD, Engine};
 use nh_core::{
     lan::LanError,
-    proto::{self, cap, Hello},
+    proto::{self, cap, Hello, Shell},
     relay_client::RelayError,
     secure::SecureError,
     version,
 };
+
+/// What the server tells the agent about itself at the start.
+pub const INSTRUCTIONS: &str = "\
+NewHelp lets you help people with their PCs, together with the human supporter you work for. \
+connect with the code the helpee reads out (or the name of a PC with permanent access) and pass the session ID it returns to the other tools; end_session when you are done.
+
+A helped PC runs Windows or Linux; connect and list_sessions say which as `shell`. \
+powershell: a Windows PC. Use run_powershell with Windows PowerShell 5.1 scripts; paths look like C:\\Users\\oma\\notes.txt. \
+bash: a Linux PC. Use run_shell with bash scripts; paths look like /home/oma/notes.txt. The scripts run as root unless connect names another user, so they need no sudo, and ~ is /root, not the helpee's home. \
+Each of the two tools refuses the other kind of PC. The operating system of the supporter's own PC does not matter.
+
+In Supervised mode the human supporter approves every change before it runs; read-only scripts run at once. \
+A `note` is for the helpee: a few plain words in their language about what you are doing.";
 
 /// The end reasons the agent is told about. Others, such as a reason made up
 /// by the helper side, are left out.
@@ -45,12 +58,45 @@ pub fn session_err(e: &Error) -> String {
         Error::Stopped => "The supporter stopped this command.".into(),
         Error::ScreenViewOff => "Screen view is off. Ask the helpee with request_screen_view.".into(),
         Error::TooOld(cap) => too_old(cap),
+        Error::CannotAsk(why) => {
+            format!(
+                "The supporter could not be asked to approve this, so it was not done. Tell the human supporter: {why}"
+            )
+        }
+        Error::WrongShell { pc } => wrong_shell(*pc).into(),
         e => e.to_string(),
     }
 }
 
 fn too_old(cap: &str) -> String {
-    format!("This helper is too old for {}; ask the helpee to download the current helper.exe.", feature(cap))
+    format!("This helper is too old for {}; ask the helpee to download the current NewHelp.", feature(cap))
+}
+
+/// A script in another language than the PC's: which tool is the right one.
+fn wrong_shell(pc: Shell) -> &'static str {
+    match pc {
+        Shell::PowerShell => "This is a Windows PC: it runs PowerShell, not bash. Use run_powershell, with a script for Windows PowerShell 5.1. Nothing was run and nobody was asked.",
+        Shell::Bash => "This is a Linux PC: it runs bash, not PowerShell. Use run_shell, with a script for bash. Nothing was run and nobody was asked.",
+        Shell::Unknown => "This PC runs scripts in a language that this supporter does not know, because this supporter is too old for it. Nothing was run and nobody was asked. Tell the human supporter to update the supporter (`supporter update`) and restart Claude Code.",
+    }
+}
+
+/// The PC's shell in the results, as on the wire.
+pub fn shell(s: Shell) -> &'static str {
+    match s {
+        Shell::PowerShell => "powershell",
+        Shell::Bash => "bash",
+        Shell::Unknown => "unknown",
+    }
+}
+
+/// What connect says about the PC's scripts.
+pub fn scripts(s: Shell) -> &'static str {
+    match s {
+        Shell::PowerShell => "It is a Windows PC: use run_powershell.",
+        Shell::Bash => "It is a Linux PC: use run_shell (bash), and paths such as /etc/fstab.",
+        Shell::Unknown => "It runs scripts in a language that this supporter does not know: tell the human supporter to update the supporter (`supporter update`) and restart Claude Code. Until then no scripts can be run on it.",
+    }
 }
 
 const NO_RELAY: &str = "No relay is set up here, so only PCs in the same local network can be reached; a relay (the human supporter runs `supporter init --relay URL --token TOKEN`, and the helpee's NewHelp must use the same relay) also reaches PCs in other networks.";
@@ -82,8 +128,8 @@ pub fn connect_err(e: &Error, device: Option<&str>) -> String {
         Error::Denied if device.is_some() => "The person at the PC did not allow the session (they ended a session less than an hour ago).",
         Error::Denied => "The helpee did not allow the session.",
         Error::PcBusy => "Someone else is connected to this PC. Try again later.",
-        Error::PcDataFolder => r"The PC refused the session: its NewHelp data folder (%ProgramData%\NewHelp, usually C:\ProgramData\NewHelp) is not safe to use, because it was not made by NewHelp (it is a link, or is not owned by Administrators or SYSTEM). Nobody else is connected. Tell the human supporter: an administrator on that PC must delete the folder (permanent access, if it was set up, then has to be set up again); until then the PC refuses every session.",
-        Error::PcSessionLock => r"The PC refused the session: it could not check whether another session is running (its session lock in %ProgramData%\NewHelp failed). Try again; if it keeps failing, tell the human supporter that an administrator should check that folder on the PC.",
+        Error::PcDataFolder => r"The PC refused the session: its NewHelp data folder (%ProgramData%\NewHelp, usually C:\ProgramData\NewHelp; on Linux /var/lib/newhelp) is not safe to use, because it was not made by NewHelp (it is a link, or is not owned by Administrators or SYSTEM, on Linux by root). Nobody else is connected. Tell the human supporter: an administrator on that PC must delete the folder (permanent access, if it was set up, then has to be set up again); until then the PC refuses every session.",
+        Error::PcSessionLock => r"The PC refused the session: it could not check whether another session is running (its session lock in %ProgramData%\NewHelp, on Linux in /var/lib/newhelp, failed). Try again; if it keeps failing, tell the human supporter that an administrator should check that folder on the PC.",
         Error::PcRefused => "The connection to the PC ended before the session started: its permanent access may have been turned off or replaced, or the connection dropped. Try again; if it keeps failing, set permanent access up again in a live session.",
         Error::Relay(RelayError::DeviceOffline) => {
             return format!("{} is offline. The PC must be switched on and connected to the internet.", device.unwrap_or("The PC"))
@@ -180,18 +226,25 @@ pub fn language(lang: &str) -> String {
 
 /// What connect says about a permanent session.
 pub fn permanent_session(h: &Hello) -> String {
+    let who = match h.shell {
+        Shell::PowerShell => ": scripts run as SYSTEM, so HKCU and $env:USERPROFILE are SYSTEM's",
+        Shell::Bash => ": scripts run as root, so ~ and $HOME are root's",
+        Shell::Unknown => "",
+    };
     let user = match &h.console_user {
         None => "Nobody is logged in.".into(),
         Some(u) => {
             let lock = if h.locked { "locked" } else { "unlocked" };
             let idle = if h.idle_sec >= 0 { format!("{} min", h.idle_sec / 60) } else { "unknown".into() };
-            format!(
-                "Logged in: {} (SID {}, profile {}; screen {lock}; idle {idle}). Use Registry::HKEY_USERS\\{} for their registry.",
-                u.name, u.sid, u.profile, u.sid
-            )
+            let (id, home, how) = match h.shell {
+                Shell::PowerShell => ("SID", "profile", format!(r" Use Registry::HKEY_USERS\{} for their registry.", u.sid)),
+                Shell::Bash => ("UID", "home", " For what must run as them, such as their desktop's settings, use `runuser -u NAME -- env XDG_RUNTIME_DIR=/run/user/UID DBUS_SESSION_BUS_ADDRESS=unix:path=/run/user/UID/bus COMMAND`.".into()),
+                Shell::Unknown => ("ID", "home", String::new()),
+            };
+            format!("Logged in: {} ({id} {}, {home} {}; screen {lock}; idle {idle}).{how}", u.name, u.sid, u.profile)
         }
     };
-    format!("Permanent session: scripts run as SYSTEM, so HKCU and $env:USERPROFILE are SYSTEM's. {user} Screen view while away: {}.", allowed(h.screen_away))
+    format!("Permanent session{who}. {user} Screen view while away: {}.", allowed(h.screen_away))
 }
 
 /// How a part of a file is given to the agent: UTF-8 text (a leading BOM
@@ -242,16 +295,20 @@ mod tests {
             (Error::Helper("busy".into()), "helper: busy"),
             (Error::UnknownSession("s9".into()), "Unknown session s9."),
             (
+                Error::CannotAsk("no screen".into()),
+                "The supporter could not be asked to approve this, so it was not done. Tell the human supporter: no screen",
+            ),
+            (
                 Error::TooOld(cap::FILES),
-                "This helper is too old for file access; ask the helpee to download the current helper.exe.",
+                "This helper is too old for file access; ask the helpee to download the current NewHelp.",
             ),
             (
                 Error::TooOld(cap::SCREENSHOT),
-                "This helper is too old for screenshots; ask the helpee to download the current helper.exe.",
+                "This helper is too old for screenshots; ask the helpee to download the current NewHelp.",
             ),
             (
                 Error::TooOld(cap::SYSTEM_INFO),
-                "This helper is too old for system info; ask the helpee to download the current helper.exe.",
+                "This helper is too old for system info; ask the helpee to download the current NewHelp.",
             ),
         ] {
             assert_eq!(session_err(&e), want);
@@ -311,11 +368,11 @@ mod tests {
             (Error::PermanentDenied, "The helpee did not allow permanent access."),
             (
                 Error::PermanentNotSupported,
-                "This helper is too old for permanent access; ask the helpee to download the current helper.exe.",
+                "This helper is too old for permanent access; ask the helpee to download the current NewHelp.",
             ),
             (
                 Error::TooOld(cap::PERMANENT_SETUP),
-                "This helper is too old for permanent access; ask the helpee to download the current helper.exe.",
+                "This helper is too old for permanent access; ask the helpee to download the current NewHelp.",
             ),
         ] {
             assert_eq!(text(Err(e)).unwrap_err(), want);
@@ -367,6 +424,18 @@ mod tests {
         assert!(
             permanent_session(&h).contains("screen locked; idle unknown). Use")
                 && permanent_session(&h).ends_with("not allowed.")
+        );
+
+        // On Linux there is no registry.
+        h.shell = Shell::Bash;
+        h.console_user = Some(ConsoleUser { name: "oma".into(), sid: "1000".into(), profile: "/home/oma".into() });
+        let text = permanent_session(&h);
+        assert!(
+            text.starts_with("Permanent session: scripts run as root, so ~ and $HOME are root's. Logged in: oma (UID 1000, home /home/oma; screen locked; idle unknown). For")
+                && text.ends_with(" Screen view while away: not allowed.")
+                && !text.contains("SYSTEM")
+                && !text.contains("Registry"),
+            "{text}"
         );
     }
 

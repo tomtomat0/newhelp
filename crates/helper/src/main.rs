@@ -1,4 +1,4 @@
-//! helper.exe, the program of the PC that gets help.
+//! The helper, the program of the PC that gets help.
 
 #![cfg_attr(windows, windows_subsystem = "windows")]
 

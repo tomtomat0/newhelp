@@ -10,13 +10,12 @@
 
 use super::{process_session, wide_result};
 use crate::{
+    pipe_conn::PipeConn,
     pipe_names::{PipeError, PipeNames},
     service::PART_GRACE,
 };
-use async_trait::async_trait;
 use nh_core::{
-    link::MAX_FRAME,
-    transport::{ConnError, DynConn, MsgConn, StreamConn},
+    transport::{DynConn, MsgConn},
     CancellationToken,
 };
 use nh_platform::winutil::{check, SecurityDescriptor};
@@ -26,7 +25,7 @@ use std::{
     os::windows::io::{AsRawHandle, FromRawHandle, OwnedHandle},
     path::Path,
     pin::Pin,
-    sync::{Arc, Mutex, Weak},
+    sync::{Arc, Weak},
     task::{Context, Poll},
     time::Duration,
 };
@@ -35,7 +34,7 @@ use tokio::{
     net::windows::named_pipe::{ClientOptions, NamedPipeServer, ServerOptions},
     time::{sleep, Instant},
 };
-use tokio_util::task::{task_tracker::TaskTrackerToken, TaskTracker};
+use tokio_util::task::TaskTracker;
 use windows_sys::Win32::{
     Foundation::{ERROR_FILE_NOT_FOUND, ERROR_PIPE_BUSY, HANDLE},
     Storage::FileSystem::SECURITY_IDENTIFICATION,
@@ -121,47 +120,6 @@ impl AsyncWrite for Instance {
     }
     fn poll_shutdown(mut self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<io::Result<()>> {
         Pin::new(&mut self.pipe).poll_shutdown(cx)
-    }
-}
-
-/// A connection over a pipe whose handle goes when it is closed: only then does
-/// the other end see it.
-struct PipeConn<S> {
-    open: Mutex<Option<Arc<Open<S>>>>,
-}
-
-struct Open<S> {
-    stream: StreamConn<S>,
-    /// Lets [`serve_pipes`] wait for the end of the connection.
-    _live: Option<TaskTrackerToken>,
-}
-
-impl<S: AsyncRead + AsyncWrite + Send + 'static> PipeConn<S> {
-    fn new(stream: S, live: Option<TaskTrackerToken>) -> Arc<PipeConn<S>> {
-        let open = Open { stream: StreamConn::new(stream, MAX_FRAME), _live: live };
-        Arc::new(PipeConn { open: Mutex::new(Some(Arc::new(open))) })
-    }
-
-    fn open(&self) -> Result<Arc<Open<S>>, ConnError> {
-        self.open.lock().unwrap_or_else(|e| e.into_inner()).clone().ok_or(ConnError::Closed)
-    }
-}
-
-#[async_trait]
-impl<S: AsyncRead + AsyncWrite + Send + 'static> MsgConn for PipeConn<S> {
-    async fn read(&self) -> Result<Vec<u8>, ConnError> {
-        self.open()?.stream.read().await
-    }
-
-    async fn write(&self, b: &[u8]) -> Result<(), ConnError> {
-        self.open()?.stream.write(b).await
-    }
-
-    async fn close(&self) {
-        if let Ok(open) = self.open() {
-            open.stream.close().await; // ends the reads and writes, which hold the pipe
-            self.open.lock().unwrap_or_else(|e| e.into_inner()).take();
-        }
     }
 }
 

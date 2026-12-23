@@ -1,5 +1,5 @@
-//! The helper's update: exactly two files from the folder the owner puts them
-//! in. No name from a request ever reaches the file system.
+//! The helper's update: exactly two files for Windows and two for Linux, from
+//! the folder the owner puts them in. No name from a request ever reaches the file system.
 
 use crate::server::{not_found, Server};
 use axum::{
@@ -12,20 +12,29 @@ use axum::{
 use std::{path::Path, sync::Arc};
 use tower_http::services::ServeFile;
 
-pub(crate) fn routes(r: Router<Arc<Server>>, dir: &Path) -> Router<Arc<Server>> {
-    let (manifest, exe) = (dir.join("manifest.json"), dir.join("helper.exe"));
-    r.route(
-        "/v1/update/manifest",
-        get(move |req: Request| async move {
-            let mut r = serve(&manifest, "application/json", req).await;
+/// (Path, file, whether it is a manifest). Helpers for Windows know the first
+/// two only.
+const FILES: [(&str, &str, bool); 4] = [
+    ("/v1/update/manifest", "manifest.json", true),
+    ("/v1/update/helper.exe", "helper.exe", false),
+    ("/v1/update/manifest-linux.json", "manifest-linux.json", true),
+    ("/v1/update/helper-linux-amd64", "helper-linux-amd64", false),
+];
+
+pub(crate) fn routes(mut r: Router<Arc<Server>>, dir: &Path) -> Router<Arc<Server>> {
+    for (path, file, is_manifest) in FILES {
+        let file = dir.join(file);
+        let handler = move |req: Request| async move {
+            if !is_manifest {
+                return serve(&file, "application/octet-stream", req).await;
+            }
+            let mut r = serve(&file, "application/json", req).await;
             r.headers_mut().insert(header::CACHE_CONTROL, HeaderValue::from_static("no-cache"));
             r
-        }),
-    )
-    .route(
-        "/v1/update/helper.exe",
-        get(move |req: Request| async move { serve(&exe, "application/octet-stream", req).await }),
-    )
+        };
+        r = r.route(path, get(handler));
+    }
+    r
 }
 
 /// Serves `path`, opened anew for each request so the owner can replace it

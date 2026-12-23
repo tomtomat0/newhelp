@@ -1,31 +1,24 @@
 //! Updates: of an installed helper when its window closes, and the parts of
 //! the service's updates that belong to the program.
 
-use crate::eventlog::EventLog;
+use crate::eventlog;
 use nh_core::{i18n::tf, relay_client::http_url, version, CancellationToken};
 use nh_platform::{
     device::{FileLock, FileStore, Lock, Release, Store},
-    install::{self, ServiceState, System, SERVICE_NAME},
-    winutil::check,
+    install::{self, ServiceState, System},
 };
 use nh_session::{is_elevated, LogFn};
 use nh_update::{
     decide, github, manifest::Manifest, release_key, start_watchdog, Client, SelfUpdate, SystemClock, SystemFiles,
-    UpdateError, Updater, UpdaterDeps, Watchdog, HELPER,
+    UpdateError, Updater, UpdaterDeps, Watchdog, HELPER_HERE,
 };
 use std::{
-    env, io, mem,
-    os::windows::io::{AsRawHandle, FromRawHandle, OwnedHandle},
+    env, mem,
     path::{Component, Path, PathBuf},
-    ptr::null_mut,
     sync::Arc,
     time::Duration,
 };
 use tokio::{runtime::Runtime, time::sleep};
-use windows_sys::Win32::{
-    Security::{GetTokenInformation, IsWellKnownSid, TokenUser, WinLocalSystemSid, TOKEN_QUERY, TOKEN_USER},
-    System::Threading::{GetCurrentProcess, OpenProcessToken},
-};
 
 /// The longest an installed helper stays around, with no window, to update
 /// itself after its window was closed.
@@ -55,7 +48,7 @@ pub fn service_updater(
 ) -> Updater {
     let shown = sys.clone();
     Updater::new(UpdaterDeps {
-        github: Some(github(HELPER)),
+        github: Some(github(HELPER_HERE)),
         relay: relay_source(store),
         key: release_key(),
         current: version::current(),
@@ -98,16 +91,16 @@ pub fn on_close(rt: &Runtime, lang: &str, log: Option<LogFn>) {
     if key.is_none() || !is_elevated() {
         return;
     }
-    let sys = install::windows();
+    let sys = install::system();
     let Ok(exe) = env::current_exe() else { return };
     if !install::is_installed_program(&*sys, &exe) || !matches!(sys.service(), Ok(ServiceState::Missing)) {
         return;
     }
     let checked = sys.clone();
     let update = SelfUpdate {
-        clients: vec![github(HELPER)],
+        clients: vec![github(HELPER_HERE)],
         key,
-        product: HELPER,
+        product: HELPER_HERE,
         current: version::current(),
         exe,
         log: Arc::new(|_| ()),
@@ -152,16 +145,16 @@ pub fn on_close(rt: &Runtime, lang: &str, log: Option<LogFn>) {
 }
 
 /// The hidden `update-watch` role: the watchdog of an update, started by the
-/// service from helper.old.exe. It runs only as LocalSystem from the program
-/// folder (exit code 2 otherwise); what it does goes to the Application event
-/// log.
+/// service from helper.old.exe (helper.old on Linux). It runs only as
+/// LocalSystem (root) from the program folder (exit code 2 otherwise); what it
+/// does goes to the system's log ([`eventlog`]).
 pub fn watch() -> i32 {
-    let sys = install::windows();
+    let sys = install::system();
     let in_place = env::current_exe().is_ok_and(|exe| in_folder(&exe, &sys.program_dir()));
-    if !in_place || !is_local_system().unwrap_or(false) {
+    if !in_place || !is_system().unwrap_or(false) {
         return 2;
     }
-    let log = EventLog::open(SERVICE_NAME).log_fn();
+    let log = eventlog::log_fn();
     let store = FileStore::new();
     let files = Arc::new(SystemFiles::new(sys.clone()));
     let watchdog = Watchdog {
@@ -183,8 +176,24 @@ pub fn watch() -> i32 {
     }
 }
 
+/// Whether this process runs as root.
+#[cfg(not(windows))]
+fn is_system() -> std::io::Result<bool> {
+    Ok(is_elevated())
+}
+
 /// Whether this process runs as LocalSystem.
-fn is_local_system() -> io::Result<bool> {
+#[cfg(windows)]
+fn is_system() -> std::io::Result<bool> {
+    use nh_platform::winutil::check;
+    use std::{
+        os::windows::io::{AsRawHandle, FromRawHandle, OwnedHandle},
+        ptr::null_mut,
+    };
+    use windows_sys::Win32::{
+        Security::{GetTokenInformation, IsWellKnownSid, TokenUser, WinLocalSystemSid, TOKEN_QUERY, TOKEN_USER},
+        System::Threading::{GetCurrentProcess, OpenProcessToken},
+    };
     let mut token = null_mut();
     // SAFETY: `token` is valid for the handle.
     check(unsafe { OpenProcessToken(GetCurrentProcess(), TOKEN_QUERY, &mut token) })?;
@@ -207,7 +216,7 @@ fn is_local_system() -> io::Result<bool> {
     Ok(unsafe { IsWellKnownSid((*buf.as_ptr().cast::<TOKEN_USER>()).User.Sid, WinLocalSystemSid) } != 0)
 }
 
-/// Whether the file `exe` is directly in `dir` (ignoring case, as Windows
+/// Whether the file `exe` is directly in `dir` (on Windows ignoring case, as it
 /// does).
 fn in_folder(exe: &Path, dir: &Path) -> bool {
     let clean = |path: &Path| {
@@ -221,7 +230,11 @@ fn in_folder(exe: &Path, dir: &Path) -> bool {
         }
         clean
     };
-    let same = |a: &Path| a.to_string_lossy().to_lowercase() == clean(dir).to_string_lossy().to_lowercase();
+    let name = |path: &Path| match path.to_string_lossy() {
+        name if cfg!(windows) => name.to_lowercase(),
+        name => name.into_owned(),
+    };
+    let same = |a: &Path| name(a) == name(&clean(dir));
     !dir.as_os_str().is_empty() && clean(exe).parent().is_some_and(same)
 }
 
@@ -235,7 +248,7 @@ mod tests {
 
     #[test]
     fn the_last_check() {
-        let m = |version: &str| Manifest { product: HELPER.into(), version: version.into(), ..Default::default() };
+        let m = |version: &str| Manifest { product: HELPER_HERE.into(), version: version.into(), ..Default::default() };
         let entry = |v: &str| install::UninstallEntry { display_version: v.into(), ..Default::default() };
         let installed = |v: &str, service| {
             let sys = FakeSystem::new();
@@ -288,15 +301,27 @@ mod tests {
     #[test]
     fn the_watchdog_runs_only_in_place() {
         assert_eq!(watch(), 2);
-        assert!(!is_local_system().unwrap());
-        for (exe, dir, want) in [
+        #[cfg(windows)]
+        assert!(!is_system().unwrap());
+        #[cfg(not(windows))]
+        let cases = [
+            ("/opt/newhelp/bin/helper.old", "/opt/newhelp/bin", true),
+            ("/opt/newhelp/bin/x/../helper", "/opt/newhelp/bin/", true),
+            ("/opt/newhelp/BIN/helper", "/opt/newhelp/bin", false),
+            ("/opt/newhelp/bin/x/helper", "/opt/newhelp/bin", false),
+            ("/home/x/helper", "/opt/newhelp/bin", false),
+            ("/helper", "", false),
+        ];
+        #[cfg(windows)]
+        let cases = [
             (r"C:\Program Files\NewHelp\helper.old.exe", r"C:\Program Files\NewHelp", true),
             (r"c:\program files\newhelp\HELPER.OLD.EXE", r"C:\Program Files\NewHelp\", true),
             (r"C:\Program Files\NewHelp\x\..\helper.exe", r"C:\Program Files\NewHelp", true),
             (r"C:\Program Files\NewHelp\x\helper.exe", r"C:\Program Files\NewHelp", false),
             (r"C:\Users\x\Downloads\helper.exe", r"C:\Program Files\NewHelp", false),
             (r"C:\helper.exe", "", false),
-        ] {
+        ];
+        for (exe, dir, want) in cases {
             assert_eq!(in_folder(Path::new(exe), Path::new(dir)), want, "{exe}");
         }
     }

@@ -10,7 +10,7 @@ use crate::{
 use async_trait::async_trait;
 use futures_util::future::BoxFuture;
 use nh_core::{
-    proto::{self, typ, Envelope, Hello, Image, Mode, PairRequest, PairResult, RunResult},
+    proto::{self, typ, Envelope, Hello, Image, Mode, PairRequest, PairResult, RunResult, Shell},
     secure::{Channel, SecureError, MAX_PLAINTEXT},
     CancellationToken,
 };
@@ -330,7 +330,13 @@ pub async fn serve(cancel: &CancelReason, ch: Arc<Channel>, supporter: &Supporte
     // The clock starts before hello, so that the peer can't see the session
     // before its deadlines are set.
     let start = Instant::now();
-    let hello = Hello { mode, version: nh_core::version::VERSION.into(), caps: Some(caps(&s.d)), ..s.d.info.clone() };
+    let hello = Hello {
+        mode,
+        version: nh_core::version::VERSION.into(),
+        caps: Some(caps(&s.d)),
+        shell: Shell::HERE,
+        ..s.d.info.clone()
+    };
     s.send(typ::HELLO, "", &hello).await?;
     s.ui.set_mode(mode);
     s.ui.activity(ActivityKind::Connected, &s.label);
@@ -892,6 +898,10 @@ impl Session {
 
     /// Enforces the mode and executes the script if allowed.
     async fn handle_run(&self, cancel: &CancellationToken, mode: Mode, id: &str, r: proto::Run) -> Outcome {
+        // Before anything is asked: in another language it means something else.
+        if r.shell != Shell::HERE {
+            return error_outcome(id, wrong_shell());
+        }
         let timeout = match u64::try_from(r.timeout_sec) {
             Err(_) | Ok(0) => DEFAULT_TIMEOUT,
             Ok(s) => Duration::from_secs(s).min(MAX_TIMEOUT),
@@ -926,6 +936,15 @@ impl Session {
         };
         outcome(typ::RESULT, id, &fit_result(id, res))
     }
+}
+
+/// The answer to a script for another system's shell.
+fn wrong_shell() -> String {
+    let (here, tool) = match Shell::HERE {
+        Shell::PowerShell => ("Windows", "run_powershell"),
+        _ => ("Linux", "run_shell"),
+    };
+    format!("{}: it is a {here} PC and runs {}; use {tool}", proto::ERR_WRONG_SHELL, Shell::HERE.name())
 }
 
 /// The message types handled as requests.

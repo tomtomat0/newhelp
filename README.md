@@ -186,6 +186,11 @@ and run the relay with it: `relay serve ... --updates C:\relay\updates`
 needed: they are signed and contain nothing secret). Replacing the two
 files publishes the next version; no restart.
 
+Linux PCs ask the same relay for two other files in that folder:
+`helper-linux-amd64` and `manifest-linux.json` (served at
+`/v1/update/helper-linux-amd64` and `/v1/update/manifest-linux.json`), signed
+with `nhsign sign --product helper-linux`.
+
 **On a PC with permanent access.** If a session runs, the service tries again
 in 10 minutes. It installs a version only if the manifest's signature matches the built-in
 key, the version is strictly newer than the running one, and the
@@ -233,20 +238,24 @@ administrator). Permanent access and the pairing stay.
 
 ## Supporter
 
-1. Put `supporter.exe` somewhere on your `PATH`.
+1. Put `supporter.exe` somewhere on your `PATH`. On Linux: `supporter`, for
+   example in `~/.local/bin` (a folder you can write to, so that it can update
+   itself), marked as executable. Either kind of PC can help both kinds.
 2. For the local network, go on with step 3: nothing has to be set up. To
    also help over the internet, save your relay and token (stored in
-   `%APPDATA%\NewHelp\supporter.json`):
+   `%APPDATA%\NewHelp\supporter.json`, on Linux
+   `~/.config/newhelp/supporter.json`):
 
    ```powershell
    supporter init --relay wss://relay.example.com --token <token>
    ```
 
    This also creates your supporter key for permanent access
-   (`supporter.key` in the same folder, protected for your Windows user)
+   (`supporter.key` in the same folder, protected for your Windows user; on
+   Linux only its file permissions protect it)
    and shows its fingerprint. `supporter init --name Tom` sets the name that
-   PCs in the local network show when you connect (without it: your Windows
-   user name). Over the relay they show the name of your account.
+   PCs in the local network show when you connect (without it: your user
+   name on this PC). Over the relay they show the name of your account.
 
 3. Register it with Claude Code:
 
@@ -290,6 +299,12 @@ characters are escaped. Approve is enabled after 2 seconds; Decline is the
 default, and Esc or closing the dialog declines. If a dialog cannot be shown,
 the change is declined.
 
+**On a Linux supporter PC** the dialogs and the live feed are windows as well.
+Start Claude Code from a terminal window on the desktop, so that they find the
+screen. Without a desktop, `supporter shell` asks on its terminal. `supporter
+mcp` can't do that while Claude Code uses the terminal: then every session is
+Supervised and every change is refused, and the agent is told why.
+
 **Trust boundary.** The mode and approvals are human decisions only as long
 as the AI agent is confined to NewHelp's MCP tools. An agent that can run
 shell commands or automate the desktop on the supporter PC could answer the
@@ -300,16 +315,18 @@ approved it.
 **Audit log.** Every request (scripts, file tools, screenshots, system info,
 screen view requests, Stop, mode changes, and the cancel sent for a call the
 agent gave up on) is recorded as one JSON line in
-`%APPDATA%\NewHelp\audit.log` (next to `supporter.json`).
+`%APPDATA%\NewHelp\audit.log`, on Linux `~/.config/newhelp/audit.log` (next
+to `supporter.json`).
 
 ## Agent tools
 
-The MCP server offers thirteen tools. Every tool except `connect`,
+The MCP server offers fourteen tools. Every tool except `connect`,
 `list_nearby`, `list_sessions` and `list_devices` takes `session` (the ID from `connect`);
 the tools that act on the PC also take an optional `note`.
 
 - `connect`: connect with the helpee's 8-digit code, or by the name or ID of
-  a PC with permanent access; returns the helpee's language (`lang`).
+  a PC with permanent access; returns the helpee's language (`lang`) and the
+  language of the PC's scripts (`shell`: `powershell` or `bash`).
 - `list_nearby`: the PCs in the local network that wait for help now (their
   names; the code still has to come from the person there).
 - `request_permanent_access`: set up permanent access to the session's PC
@@ -318,6 +335,10 @@ the tools that act on the PC also take an optional `note`.
 - `list_sessions`: list open sessions.
 - `run_powershell`: run a Windows PowerShell 5.1 script as administrator;
   Supervised mode asks the supporter first unless the script is read-only.
+  Windows PCs only.
+- `run_shell`: the same for Linux PCs, with a bash script that runs as root.
+  The wrong one of the two is refused before anyone is asked, with the name
+  of the right one.
 - `read_file`: read a file (64 KiB per call unless `max_bytes` asks for more,
   up to 1 MiB; `offset` for the rest); no approval.
 - `list_dir`: list a folder (up to 2000 entries); no approval.

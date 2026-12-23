@@ -51,7 +51,7 @@ pub trait LanIncoming: Send {
     async fn next(&mut self) -> io::Result<DynConn>;
 }
 
-/// The PC's Windows sessions. The methods are called from any thread, also
+/// The PC's sessions (Windows, or systemd-logind). The methods are called from any thread, also
 /// while a screenshot is taken, so they must be quick ([`Sessions::user`] may
 /// take a while the first time).
 pub trait Sessions: Send + Sync {

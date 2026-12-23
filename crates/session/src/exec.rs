@@ -1,17 +1,44 @@
-//! Running PowerShell scripts: with the rights of this process, without a
-//! window, with a time limit and a cap on the output. Everything a script
-//! starts is ended when it ends.
+//! Running scripts, in PowerShell on Windows and in bash on Linux: with the
+//! rights of this process, without a window, with a time limit and a cap on
+//! the output. Everything a script starts is ended when it ends.
 
 use async_trait::async_trait;
 use base64::{engine::general_purpose::STANDARD, Engine};
-use nh_core::CancellationToken;
-use std::{ffi::OsString, io, path::PathBuf, process::Stdio, time::Duration};
+use nh_core::{proto::Shell, CancellationToken};
+use std::{
+    ffi::OsString,
+    io,
+    path::PathBuf,
+    process::Stdio,
+    sync::{Arc, Mutex},
+    time::Duration,
+};
 use tokio::{
     io::{AsyncRead, AsyncReadExt, AsyncWriteExt},
     process::{Child, Command},
     task::JoinHandle,
     time::{timeout, Instant},
 };
+
+#[cfg(not(windows))]
+mod linux;
+
+#[cfg(not(windows))]
+pub use linux::BashExecutor;
+#[cfg(not(windows))]
+use linux::Job;
+
+/// Runs the scripts of this PC, which are in [`Shell::HERE`].
+#[cfg(windows)]
+pub type ScriptExecutor = PowerShellExecutor;
+/// Runs the scripts of this PC, which are in [`Shell::HERE`].
+#[cfg(not(windows))]
+pub type ScriptExecutor = BashExecutor;
+
+/// How long the output of a script that has ended may stay open, on Linux:
+/// what another process holds on to (a service that was handed it, say) must
+/// not keep the answer waiting. On Windows it is always closed with the job.
+const OUTPUT_GRACE: Duration = if cfg!(windows) { Duration::MAX } else { Duration::from_secs(3) };
 
 /// The outcome of running a script.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
@@ -35,7 +62,7 @@ pub enum ExecError {
     Io(&'static str, io::Error),
 }
 
-/// Runs PowerShell scripts.
+/// Runs scripts.
 #[async_trait]
 pub trait Executor: Send + Sync {
     /// Runs `script`. A non-zero exit code is not an error. When `timeout`
@@ -111,11 +138,17 @@ fn powershell_path() -> io::Result<PathBuf> {
 
 /// A program to run to its end.
 pub(crate) struct Program {
+    /// Which shell it is, for errors.
+    pub shell: Shell,
     pub exe: PathBuf,
     pub args: Vec<OsString>,
-    /// Set on top of this process's environment, replacing a variable of the
-    /// same name (whatever its case, on Windows).
+    /// Whether it gets this process's environment.
+    pub inherit_env: bool,
+    /// Set on top of that, replacing a variable of the same name (whatever its
+    /// case, on Windows).
     pub env: Vec<(&'static str, OsString)>,
+    /// The folder it starts in; this process's if `None`.
+    pub dir: Option<PathBuf>,
     /// The null device if `None`.
     pub stdin: Option<Vec<u8>>,
 }
@@ -125,11 +158,27 @@ impl Program {
     pub fn powershell(exe: Option<PathBuf>, command: String, stdin: Vec<u8>) -> Result<Program, ExecError> {
         let exe = exe.map_or_else(powershell_path, Ok).map_err(|e| ExecError::Io("find PowerShell", e))?;
         let args = PS_ARGS.into_iter().chain(["-Command", &command]).map(OsString::from).collect();
-        Ok(Program { exe, args, env: vec![], stdin: Some(stdin) })
+        Ok(Program {
+            shell: Shell::PowerShell,
+            exe,
+            args,
+            inherit_env: true,
+            env: vec![],
+            dir: None,
+            stdin: Some(stdin),
+        })
     }
 
-    /// Runs the program in a job that is closed, ending every process in it,
-    /// when the program ends, the time is up, `cancel` is cancelled or this
+    /// What failed to start, for an error.
+    fn starting(shell: Shell) -> &'static str {
+        match shell {
+            Shell::Bash => "start bash",
+            _ => "start PowerShell",
+        }
+    }
+
+    /// Runs the program in a [`Job`] that is closed, ending every process in
+    /// it, when the program ends, the time is up, `cancel` is cancelled or this
     /// future is dropped. Each output stream is cut to `max_output` bytes.
     pub async fn run(
         self,
@@ -141,9 +190,12 @@ impl Program {
             return Err(ExecError::Stopped);
         }
         // Starting a process can take a while (virus scanners look at it).
+        let shell = self.shell;
         let started = tokio::task::spawn_blocking(move || self.start()).await;
-        let (job, mut child, start) = started.map_err(|e| ExecError::Io("start PowerShell", io::Error::other(e)))??;
+        let (job, mut process, start) =
+            started.map_err(|e| ExecError::Io(Program::starting(shell), io::Error::other(e)))??;
 
+        let child = process.child();
         // The program's exit is told apart from the end of its output:
         // processes it started may hold the pipes open until the job is closed.
         let stdout = Reader::new(child.stdout.take(), max_output);
@@ -165,7 +217,7 @@ impl Program {
         if ended && cancel.is_cancelled() {
             return Err(ExecError::Stopped);
         }
-        let status = status.map_err(|e| ExecError::Io("wait for PowerShell", e))?;
+        let status = status.map_err(|e| ExecError::Io("wait for the script", e))?;
         Ok(ExecResult {
             stdout: stdout.0,
             stderr: stderr.0,
@@ -176,16 +228,26 @@ impl Program {
         })
     }
 
-    fn start(self) -> Result<(Job, Child, Instant), ExecError> {
+    fn start(self) -> Result<(Job, Process, Instant), ExecError> {
         let job = Job::new().map_err(|e| ExecError::Io("create job object", e))?;
+        let starting = Program::starting(self.shell);
         let mut cmd = Command::new(self.exe);
+        if !self.inherit_env {
+            cmd.env_clear();
+        }
         cmd.args(self.args).envs(self.env);
+        if let Some(dir) = self.dir {
+            cmd.current_dir(dir);
+        }
         cmd.stdin(if self.stdin.is_some() { Stdio::piped() } else { Stdio::null() });
-        cmd.stdout(Stdio::piped()).stderr(Stdio::piped()).kill_on_drop(true);
-        Job::prepare(&mut cmd);
+        cmd.stdout(Stdio::piped()).stderr(Stdio::piped());
+        // Elsewhere the job's end must not be cut short.
+        cmd.kill_on_drop(cfg!(windows));
+        job.prepare(&mut cmd);
         let start = Instant::now();
-        let mut child = cmd.spawn().map_err(|e| ExecError::Io("start PowerShell", e))?;
-        if let Some(job) = job.adopt(&child).map_err(|e| ExecError::Io("run PowerShell in its job", e))? {
+        let mut process = Process(Some(cmd.spawn().map_err(|e| ExecError::Io(starting, e))?));
+        let child = process.child();
+        if let Some(job) = job.adopt(child).map_err(|e| ExecError::Io("run the script in its job", e))? {
             if let (Some(mut pipe), Some(data)) = (child.stdin.take(), self.stdin) {
                 tokio::spawn(async move {
                     // Fails if the program exits without reading it.
@@ -193,9 +255,9 @@ impl Program {
                     let _ = pipe.shutdown().await;
                 });
             }
-            return Ok((job, child, start));
+            return Ok((job, process, start));
         }
-        Err(ExecError::Io("start PowerShell", io::Error::other("it has no process ID")))
+        Err(ExecError::Io(starting, io::Error::other("it has no process ID")))
     }
 }
 
@@ -209,45 +271,89 @@ fn exit_code(s: std::process::ExitStatus) -> i64 {
     }
 }
 
-/// Reads one output stream to its end in the background.
-struct Reader(JoinHandle<(String, bool)>);
+/// A program that was started. On Linux it is waited for even if this is
+/// dropped first, so that no zombie is left of it.
+struct Process(Option<Child>);
+
+impl Process {
+    fn child(&mut self) -> &mut Child {
+        self.0.as_mut().expect("there until it is dropped")
+    }
+}
+
+impl Drop for Process {
+    fn drop(&mut self) {
+        let (Some(mut child), Ok(rt)) = (self.0.take(), tokio::runtime::Handle::try_current()) else { return };
+        if cfg!(not(windows)) && child.id().is_some() {
+            rt.spawn(async move { child.wait().await });
+        }
+    }
+}
+
+/// Reads one output stream in the background.
+struct Reader {
+    task: JoinHandle<()>,
+    read: Arc<Mutex<Capped>>,
+}
 
 impl Reader {
     fn new(r: Option<impl AsyncRead + Unpin + Send + 'static>, max: usize) -> Reader {
-        Reader(tokio::spawn(async move {
-            match r {
-                Some(r) => read_capped(r, max).await,
-                None => Default::default(),
+        let read = Arc::new(Mutex::new(Capped { max, ..Default::default() }));
+        let to = read.clone();
+        let task = tokio::spawn(async move {
+            if let Some(r) = r {
+                read_capped(r, &to).await;
             }
-        }))
+        });
+        Reader { task, read }
     }
 
+    /// What was read up to the stream's end, or in [`OUTPUT_GRACE`], and
+    /// whether anything was left out.
     async fn finish(mut self) -> (String, bool) {
-        (&mut self.0).await.unwrap_or_default()
+        let _ = timeout(OUTPUT_GRACE, &mut self.task).await;
+        std::mem::take(&mut *self.read.lock().unwrap_or_else(|e| e.into_inner())).text()
     }
 }
 
 impl Drop for Reader {
     fn drop(&mut self) {
-        self.0.abort();
+        self.task.abort();
     }
 }
 
-/// Reads `r` to its end, keeping at most `max` bytes (cut back to a whole
-/// UTF-8 character), and says whether anything was left out.
-async fn read_capped(mut r: impl AsyncRead + Unpin, max: usize) -> (String, bool) {
-    let mut out = Vec::new();
-    let mut truncated = false;
+/// The start of an output stream.
+#[derive(Default)]
+struct Capped {
+    /// The most bytes to keep.
+    max: usize,
+    out: Vec<u8>,
+    truncated: bool,
+}
+
+impl Capped {
+    fn add(&mut self, data: &[u8]) {
+        let keep = data.len().min(self.max - self.out.len());
+        self.out.extend_from_slice(&data[..keep]);
+        self.truncated |= keep < data.len();
+    }
+
+    /// The text, cut back to a whole UTF-8 character, and whether anything was
+    /// left out.
+    fn text(mut self) -> (String, bool) {
+        if self.truncated {
+            trim_partial_char(&mut self.out);
+        }
+        (String::from_utf8_lossy(&self.out).into_owned(), self.truncated)
+    }
+}
+
+/// Reads `r` to its end into `to`.
+async fn read_capped(mut r: impl AsyncRead + Unpin, to: &Mutex<Capped>) {
     let mut buf = vec![0; 32 << 10];
     while let Ok(n @ 1..) = r.read(&mut buf).await {
-        let keep = n.min(max - out.len());
-        out.extend_from_slice(&buf[..keep]);
-        truncated |= keep < n;
+        to.lock().unwrap_or_else(|e| e.into_inner()).add(&buf[..n]);
     }
-    if truncated {
-        trim_partial_char(&mut out);
-    }
-    (String::from_utf8_lossy(&out).into_owned(), truncated)
 }
 
 /// Drops an incomplete UTF-8 sequence at the end of `b`.
@@ -301,7 +407,7 @@ impl Job {
 
     /// No window, and suspended until it is in the job, so that it cannot
     /// start a process outside it.
-    fn prepare(cmd: &mut Command) {
+    fn prepare(&self, cmd: &mut Command) {
         use windows_sys::Win32::System::Threading::{CREATE_NO_WINDOW, CREATE_SUSPENDED};
         cmd.creation_flags(CREATE_NO_WINDOW | CREATE_SUSPENDED);
     }
@@ -374,37 +480,6 @@ fn resume_process(pid: u32) -> io::Result<()> {
     Ok(())
 }
 
-/// The program's process group, which is killed when this is dropped: what
-/// stands in for a job object where tests run on other systems.
-#[cfg(unix)]
-struct Job(Option<i32>);
-
-#[cfg(unix)]
-impl Job {
-    fn new() -> io::Result<Job> {
-        Ok(Job(None))
-    }
-
-    fn prepare(cmd: &mut Command) {
-        cmd.process_group(0);
-    }
-
-    fn adopt(mut self, child: &Child) -> io::Result<Option<Job>> {
-        self.0 = child.id().and_then(|id| i32::try_from(id).ok());
-        Ok(self.0.is_some().then_some(self))
-    }
-}
-
-#[cfg(unix)]
-impl Drop for Job {
-    fn drop(&mut self) {
-        if let Some(pgid) = self.0 {
-            // SAFETY: no pointers; the group is this struct's own.
-            unsafe { libc::killpg(pgid, libc::SIGKILL) };
-        }
-    }
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -415,9 +490,12 @@ mod tests {
     fn program(what: &'static str, stdin: Option<&[u8]>) -> Program {
         let args = ["--exact", "exec::tests::child", "--nocapture", "--quiet"].map(OsString::from).into();
         Program {
+            shell: Shell::PowerShell,
             exe: std::env::current_exe().unwrap(),
             args,
+            inherit_env: true,
             env: vec![(CHILD, what.into())],
+            dir: None,
             stdin: stdin.map(Vec::from),
         }
     }
@@ -544,17 +622,23 @@ mod tests {
         assert!(r.stderr.contains(&"x".repeat(100)));
     }
 
+    async fn read(data: &[u8], max: usize) -> (String, bool) {
+        let to = Mutex::new(Capped { max, ..Default::default() });
+        read_capped(data, &to).await;
+        to.into_inner().unwrap().text()
+    }
+
     #[tokio::test]
     async fn read_capped_at_characters() {
         for (data, max, want) in
             [("abc", 3, "abc"), ("abcd", 3, "abc"), ("xää", 4, "xä"), ("x😀", 4, "x"), ("x😀y", 5, "x😀"), ("ä", 0, "")]
         {
-            let (got, cut) = read_capped(data.as_bytes(), max).await;
+            let (got, cut) = read(data.as_bytes(), max).await;
             assert_eq!((&*got, cut), (want, data.len() > max));
         }
         // What is no UTF-8 at all is replaced, not dropped.
-        assert_eq!(read_capped(&b"a\xffb"[..], 10).await.0, "a\u{fffd}b");
-        assert_eq!(read_capped(&b"a\xff\xff\xff"[..], 3).await.0, "a\u{fffd}\u{fffd}");
+        assert_eq!(read(&b"a\xffb"[..], 10).await.0, "a\u{fffd}b");
+        assert_eq!(read(&b"a\xff\xff\xff"[..], 3).await.0, "a\u{fffd}\u{fffd}");
     }
 
     #[tokio::test]

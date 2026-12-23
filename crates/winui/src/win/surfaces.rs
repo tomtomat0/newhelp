@@ -4,11 +4,14 @@
 //! controls (the window clips its children). A control whose rectangle lies
 //! inside a visible card is drawn on the card's colour.
 
-use super::buttons::{inset, RING_WIDTH, UISF_HIDEFOCUS};
+use super::buttons::{inset, UISF_HIDEFOCUS};
 use super::control::{Control, Kind, SS_OWNERDRAW};
 use super::draw::{buffered, draw_text, fill_ellipse, fill_round_rect, fill_solid, stroke_round_rect};
 use super::sys::{rect, size, Gdi};
 use super::window::Window;
+use crate::metrics::{
+    CARD_RADIUS, LIST_PAD_X, LIST_SCROLL, PILL_DOT, PILL_GAP, PILL_PAD, RING_WIDTH, ROW_HEIGHT, TIME_GAP,
+};
 use crate::surface::{card_colors, split_time, CardKind};
 use crate::theme::{Palette, TextStyle};
 use std::cell::Cell;
@@ -23,21 +26,6 @@ use windows_sys::Win32::UI::Controls::{
     DRAWITEMSTRUCT, MEASUREITEMSTRUCT, ODS_FOCUS, ODS_NOFOCUSRECT, ODS_SELECTED, ODT_LISTBOX,
 };
 use windows_sys::Win32::UI::WindowsAndMessaging::{LB_SETITEMHEIGHT, WM_QUERYUISTATE};
-
-// In DIPs.
-const CARD_RADIUS: i32 = 8;
-const PILL_DOT: i32 = 6;
-const PILL_PAD: i32 = 10;
-const PILL_GAP: i32 = 6;
-/// A list row.
-const ROW_HEIGHT: i32 = 28;
-/// Space before a list row's text.
-const LIST_PAD_X: i32 = 12;
-/// Between a row's time and its text.
-const TIME_GAP: i32 = 10;
-/// What a row keeps free for the vertical scroll bar, whether it is shown or not
-/// (so a row never wraps differently when the bar comes).
-const LIST_SCROLL: i32 = 17;
 
 /// A filled, bordered, rounded panel behind other controls. Cloning gives another
 /// reference to the same card.

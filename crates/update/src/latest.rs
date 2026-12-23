@@ -2,7 +2,8 @@
 
 use crate::{
     client::Client,
-    manifest::{self, Manifest, SUPPORTER},
+    files::make_program,
+    manifest::{self, Manifest, HELPER_LINUX, SUPPORTER, SUPPORTER_LINUX},
     LogFn, UpdateError,
 };
 use anyhow::anyhow;
@@ -28,10 +29,11 @@ pub fn github(product: &str) -> Client {
 
 /// The file name of `product`'s manifest in a GitHub release.
 pub fn manifest_name(product: &str) -> &'static str {
-    if product == SUPPORTER {
-        "supporter-manifest.json"
-    } else {
-        "helper-manifest.json"
+    match product {
+        SUPPORTER => "supporter-manifest.json",
+        HELPER_LINUX => "helper-linux-manifest.json",
+        SUPPORTER_LINUX => "supporter-linux-manifest.json",
+        _ => "helper-manifest.json",
     }
 }
 
@@ -81,8 +83,8 @@ async fn one(c: &Client, key: &VerifyingKey, product: &str) -> Result<Manifest, 
     manifest::verify(&b, key, product)
 }
 
-/// Puts the newest found version's file at `dst`, from the first source with
-/// that version that delivers it. An older version is not a fallback.
+/// Puts the newest found version's file at `dst`, as a program that can be run,
+/// from the first source with that version that delivers it. An older version is not a fallback.
 pub(crate) async fn download_any(found: &[Found], dst: &Path) -> Result<Manifest, UpdateError> {
     let mut errors = Vec::new();
     for f in found.iter().take_while(|f| f.manifest.version == found[0].manifest.version) {
@@ -91,7 +93,10 @@ pub(crate) async fn download_any(found: &[Found], dst: &Path) -> Result<Manifest
             Err(_) => Err(anyhow!("it took too long").into()),
         };
         match r {
-            Ok(()) => return Ok(f.manifest.clone()),
+            Ok(()) => {
+                make_program(dst)?;
+                return Ok(f.manifest.clone());
+            }
             Err(e) => errors.push(anyhow!("download {}: {e}", f.manifest.version).into()),
         }
     }

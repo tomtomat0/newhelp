@@ -20,9 +20,11 @@ pub mod text;
 mod testing;
 
 pub use activitylog::ActivityLog;
-pub use classify::{Classifier, PowerShellClassifier, Verdict};
+pub use classify::{BashClassifier, Classifier, PowerShellClassifier, ScriptClassifier, Verdict};
 pub use client::{run_client, ClientError, ClientOpts, Reach};
-pub use exec::{ExecError, ExecResult, Executor, PowerShellExecutor};
+#[cfg(not(windows))]
+pub use exec::BashExecutor;
+pub use exec::{ExecError, ExecResult, Executor, PowerShellExecutor, ScriptExecutor};
 pub use host::{host_info, is_elevated};
 pub use session::*;
 pub use sessionlock::session_lock;

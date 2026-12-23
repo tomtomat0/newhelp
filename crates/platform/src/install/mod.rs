@@ -4,12 +4,21 @@
 //! state, the turn-off Start menu entry, the service) and removes all of it
 //! again.
 //!
+//! On Linux the same steps have other targets: `/opt/newhelp/bin/helper`,
+//! entries in `/usr/local/share/applications` for the menus of all desktops,
+//! `/opt/newhelp/version` for the Apps & features entry and a systemd service.
+//! What runs may be deleted there, so [`uninstall`] removes the program folder
+//! itself: the last step from a copy of the program (`DataCopy`,
+//! [`finish_uninstall`]) is for Windows only, see [`NEEDS_FINISH`].
+//!
 //! Everything that needs administrator rights or touches the real system goes
 //! through [`System`], so the logic here is tested with a fake one. Everything
 //! but [`pair`] blocks. Show errors with `{:#}`.
 
 #[cfg(windows)]
 mod hold;
+#[cfg(not(windows))]
+mod linux_system;
 mod pair;
 mod system;
 #[cfg(windows)]
@@ -29,13 +38,22 @@ use crate::firewall;
 #[cfg(windows)]
 pub use hold::{DataCopy, HeldCopy};
 pub use pair::{pair, setup_lock, Answer, Ask, Log, PairDeps, Question, ASK_TIMEOUT};
-pub use system::{ServiceState, System, UninstallEntry, SERVICE_NAME};
+pub use system::{Layout, ServiceState, System, UninstallEntry, SERVICE_NAME};
 #[cfg(windows)]
 pub use win_system::windows;
 
-const EXE_NAME: &str = "helper.exe";
-const SHORTCUT_NAME: &str = "NewHelp.lnk";
+/// The real [`System`]. What changes the PC needs administrator rights.
+pub fn system() -> Arc<dyn System> {
+    #[cfg(windows)]
+    return windows();
+    #[cfg(not(windows))]
+    return linux_system::linux();
+}
+
 const PRODUCT_NAME: &str = "NewHelp";
+/// The menu entries' files on Linux; the names in them are in both languages.
+const DESKTOP_NAME: &str = "newhelp.desktop";
+const TURN_OFF_DESKTOP_NAME: &str = "newhelp-turn-off.desktop";
 
 /// How long a stop of the service may take.
 const STOP_TIMEOUT: Duration = Duration::from_secs(30);
@@ -48,6 +66,12 @@ const FINISH_WAIT: Duration = Duration::from_secs(30);
 /// The activity log stays: it is the helpee's record of what was done.
 const DATA_FILES: [&str; 3] = ["summaries.json", "session.lock", "update.json"];
 
+/// Whether the program folder is still there after [`uninstall`], since
+/// Windows can't delete a program that runs, and [`finish_uninstall`] has to
+/// remove it from a copy of the program (`DataCopy`). Otherwise an uninstall is
+/// complete when [`uninstall`] returns.
+pub const NEEDS_FINISH: bool = cfg!(windows);
+
 /// The arguments of the turn-off Start menu entry.
 pub const TURN_OFF_ARGS: &str = "agent --turn-off";
 
@@ -55,26 +79,53 @@ pub const TURN_OFF_ARGS: &str = "agent --turn-off";
 /// for a device that has no relay.
 pub type Forget = Arc<dyn Fn(State) -> BoxFuture<'static, Result<()>> + Send + Sync>;
 
-/// Where the program is installed: `program_dir()\helper.exe`.
+/// Where the program is installed: `program_dir()\helper.exe`, on Linux
+/// `program_dir()/helper`.
 pub fn exe_path(sys: &dyn System) -> PathBuf {
-    join(&sys.program_dir(), EXE_NAME)
+    join(sys, &sys.program_dir(), in_layout(sys, "helper.exe", "helper"))
+}
+
+/// The folder that has everything of the installed program.
+fn install_dir(sys: &dyn System) -> PathBuf {
+    let dir = sys.program_dir();
+    match (sys.layout(), dir.parent()) {
+        (Layout::Linux, Some(parent)) => parent.into(), // beside bin is the version
+        _ => dir,
+    }
+}
+
+/// The Start menu entry of the program.
+fn main_shortcut(sys: &dyn System) -> PathBuf {
+    join(sys, &sys.start_menu_dir(), in_layout(sys, "NewHelp.lnk", DESKTOP_NAME))
 }
 
 /// The Start menu entry that turns permanent access off, named in `lang`
-/// (English for anything but "de").
+/// (English for anything but "de"). On Linux it is one for all languages.
 pub fn turn_off_shortcut(sys: &dyn System, lang: &str) -> PathBuf {
-    join(&sys.start_menu_dir(), &format!("{}.lnk", i18n::t(lang, "turn_off_shortcut")))
+    let lnk = format!("{}.lnk", i18n::t(lang, "turn_off_shortcut"));
+    join(sys, &sys.start_menu_dir(), in_layout(sys, &lnk, TURN_OFF_DESKTOP_NAME))
 }
 
 /// The turn-off entries in both languages.
-fn turn_off_shortcuts(sys: &dyn System) -> [PathBuf; 2] {
-    ["de", "en"].map(|lang| turn_off_shortcut(sys, lang))
+fn turn_off_shortcuts(sys: &dyn System) -> Vec<PathBuf> {
+    let mut all = ["de", "en"].map(|lang| turn_off_shortcut(sys, lang)).to_vec();
+    all.dedup();
+    all
 }
 
-/// Paths here are Windows paths, also where the tests run on another system.
-fn join(dir: &Path, name: &str) -> PathBuf {
+/// What the PC's system calls it.
+fn in_layout<'a>(sys: &dyn System, windows: &'a str, linux: &'a str) -> &'a str {
+    match sys.layout() {
+        Layout::Windows => windows,
+        Layout::Linux => linux,
+    }
+}
+
+/// The path of `name` in `dir`, also where the tests run on another system than
+/// `sys` is.
+fn join(sys: &dyn System, dir: &Path, name: &str) -> PathBuf {
     let mut p = dir.as_os_str().to_owned();
-    p.push("\\");
+    p.push(in_layout(sys, "\\", "/"));
     p.push(name);
     p.into()
 }
@@ -95,7 +146,8 @@ pub enum UninstallStep {
     /// The relay's record, the device state and the other data files.
     Access,
     Shortcuts,
-    /// The firewall rule and the Apps & features entry.
+    /// The firewall rule, the Apps & features entry and, on Linux, the
+    /// program folder.
     Entry,
 }
 
@@ -132,7 +184,7 @@ pub fn install(
     progress: &mut dyn FnMut(InstallStep),
 ) -> Result<Installed> {
     let exe = exe_path(sys);
-    let args = shortcut_args(relay, lan)?;
+    let args = shortcut_args(sys.layout(), relay, lan)?;
     let mut version = version.to_string();
     if !sys.same_file(this_exe, &exe).with_context(|| format!("install: compare {}", exe.display()))? {
         let installed = sys.installed_version().context("install: installed version")?;
@@ -144,8 +196,7 @@ pub fn install(
     }
     progress(InstallStep::Copy);
     let e = entry(sys, &version)?;
-    sys.create_shortcut(&join(&sys.start_menu_dir(), SHORTCUT_NAME), &exe, &args, PRODUCT_NAME)
-        .context("install: Start menu entry")?;
+    sys.create_shortcut(&main_shortcut(sys), &exe, &args, PRODUCT_NAME).context("install: Start menu entry")?;
     progress(InstallStep::Shortcut);
     sys.set_uninstall_entry(&e).context("install: Apps & features entry")?;
     let firewall_error = if lan { allow_lan(sys).err() } else { None };
@@ -164,7 +215,7 @@ pub fn allow_lan(sys: &dyn System) -> Result<()> {
 /// Whether the program `exe` is the installed one, not only a copy with the
 /// same content.
 pub fn is_installed_program(sys: &dyn System, exe: &Path) -> bool {
-    same_path(&exe.to_string_lossy(), &exe_path(sys).to_string_lossy())
+    same_path(sys.layout(), &exe.to_string_lossy(), &exe_path(sys).to_string_lossy())
 }
 
 /// Whether `installed` is a newer version than `v`; a version that does not
@@ -299,8 +350,9 @@ pub fn remove_permanent(sys: &dyn System) -> Result<()> {
     join_errors(errs)
 }
 
-/// Removes everything but the program folder (which [`finish_uninstall`]
-/// removes once this process has ended) and the activity log: it stops and
+/// Removes everything but the program folder (which on Windows
+/// [`finish_uninstall`] removes once this process has ended, see
+/// [`NEEDS_FINISH`]; on Linux it goes too) and the activity log: it stops and
 /// deletes the service, asks the relay to forget the device (best effort, with
 /// `forget`; not without a relay), deletes the device state, the other files
 /// in the data folder, the Start menu entries, the firewall rules and the Apps &
@@ -340,8 +392,7 @@ pub fn uninstall(
     }
     progress(UninstallStep::Access);
 
-    let [de, en] = turn_off_shortcuts(sys);
-    for lnk in [join(&sys.start_menu_dir(), SHORTCUT_NAME), de, en] {
+    for lnk in [vec![main_shortcut(sys)], turn_off_shortcuts(sys)].concat() {
         check("Start menu entry", sys.remove_file(&lnk));
     }
     progress(UninstallStep::Shortcuts);
@@ -350,6 +401,9 @@ pub fn uninstall(
     let _ = sys.firewall_remove(firewall::RULE_INSTALLED);
     let _ = sys.firewall_clean();
     check("Apps & features entry", sys.remove_uninstall_entry());
+    if sys.layout() == Layout::Linux {
+        check("program folder", sys.remove_all(&install_dir(sys)));
+    }
     progress(UninstallStep::Entry);
     join_errors(errs)
 }
@@ -369,13 +423,17 @@ fn forget_now(forget: &Forget, st: State) {
     });
 }
 
-/// The last step of an uninstall, run from a copy of the program outside
-/// `dir`: it waits (up to 30 s) for the process `wait_pid`, the uninstaller, to
-/// end, removes `dir`, which must be the program folder, and has Windows delete
-/// this program's own file at the next restart.
+/// The last step of an uninstall on Windows, run from a copy of the program
+/// outside `dir`: it waits (up to 30 s) for the process `wait_pid`, the
+/// uninstaller, to end, removes `dir`, which must be the program folder, and
+/// has Windows delete this program's own file at the next restart. On Linux
+/// there is nothing to finish (see [`NEEDS_FINISH`]): an error.
 pub fn finish_uninstall(sys: &dyn System, dir: &str, wait_pid: u32) -> Result<()> {
+    if sys.layout() == Layout::Linux {
+        bail!("uninstall: there is nothing to finish on Linux");
+    }
     let program_dir = sys.program_dir();
-    if dir.is_empty() || !same_path(dir, &program_dir.to_string_lossy()) {
+    if dir.is_empty() || !same_path(sys.layout(), dir, &program_dir.to_string_lossy()) {
         bail!("uninstall: {dir:?} is not the program folder {}", program_dir.display());
     }
     let mut errs = Vec::new();
@@ -386,14 +444,18 @@ pub fn finish_uninstall(sys: &dyn System, dir: &str, wait_pid: u32) -> Result<()
     join_errors(errs)
 }
 
-/// Whether `a` and `b` name the same path, ignoring case and a trailing
-/// separator, as Windows does, and with "." and ".." resolved.
-fn same_path(a: &str, b: &str) -> bool {
-    fn clean(p: &str) -> (usize, Vec<String>) {
-        let p = p.replace('/', "\\").to_lowercase();
-        let rooted = p.len() - p.trim_start_matches('\\').len();
+/// Whether `a` and `b` name the same path, with "." and ".." resolved and
+/// without a trailing separator; on Windows also ignoring case.
+fn same_path(layout: Layout, a: &str, b: &str) -> bool {
+    let clean = |p: &str| {
+        let p = match layout {
+            Layout::Windows => p.replace('/', "\\").to_lowercase(),
+            Layout::Linux => p.to_string(),
+        };
+        let separator = if layout == Layout::Windows { '\\' } else { '/' };
+        let rooted = p.len() - p.trim_start_matches(separator).len();
         let mut parts: Vec<String> = Vec::new();
-        for part in p.split('\\') {
+        for part in p.split(separator) {
             match part {
                 "" | "." => {}
                 ".." if parts.last().is_some_and(|p| p != ".." && !p.ends_with(':')) => {
@@ -403,13 +465,13 @@ fn same_path(a: &str, b: &str) -> bool {
             }
         }
         (rooted, parts)
-    }
+    };
     clean(a) == clean(b)
 }
 
 /// The Start menu entry's arguments for `relay` ("" for none) and `lan`. The
 /// address is quoted; one with a quote or a control character can't be.
-fn shortcut_args(relay: &str, lan: bool) -> Result<String> {
+fn shortcut_args(layout: Layout, relay: &str, lan: bool) -> Result<String> {
     let no_lan = if lan { "" } else { "--no-lan" };
     if relay.is_empty() {
         return Ok(no_lan.into());
@@ -417,7 +479,34 @@ fn shortcut_args(relay: &str, lan: bool) -> Result<String> {
     if relay.contains(|c: char| c == '"' || c.is_ascii_control()) {
         bail!("install: relay address {relay:?} can't go in the Start menu entry");
     }
-    Ok(format!("--relay \"{relay}\" {no_lan}").trim_end().into())
+    let relay = match layout {
+        Layout::Windows => format!("\"{relay}\""),
+        Layout::Linux => desktop_quote(relay),
+    };
+    Ok(format!("--relay {relay} {no_lan}").trim_end().into())
+}
+
+/// `arg`, which has no control characters, as one argument in the Exec line of
+/// a desktop entry.
+fn desktop_quote(arg: &str) -> String {
+    // A % would begin a field code, also in quotes.
+    let arg = arg.replace('%', "%%");
+    if !arg.is_empty() && arg.chars().all(|c| c.is_alphanumeric() || "%+,-./:=@_".contains(c)) {
+        return arg;
+    }
+    // Quoted first as an argument, then as the string that the line is.
+    let mut quoted = String::from("\"");
+    for c in arg.chars() {
+        match c {
+            '\\' => quoted += r"\\\\",
+            '"' | '`' | '$' => {
+                quoted += r"\\";
+                quoted.push(c);
+            }
+            c => quoted.push(c),
+        }
+    }
+    quoted + "\""
 }
 
 #[cfg(test)]

@@ -1,11 +1,11 @@
 //! `supporter update`, and looking for new versions while the MCP server runs.
 
-use anyhow::{bail, Result};
+use anyhow::{anyhow, bail, Result};
 use nh_core::{
     version::{self, V},
     CancellationToken,
 };
-use nh_update::{decide, github, release_key, Manifest, SelfUpdate, UpdateError, SUPPORTER, VERSION_ARG};
+use nh_update::{decide, github, release_key, Manifest, SelfUpdate, UpdateError, SUPPORTER_HERE, VERSION_ARG};
 use std::{
     io::Write,
     path::Path,
@@ -21,18 +21,15 @@ const FIRST_CHECK: Duration = Duration::from_secs(15);
 /// How long the installed program may take to say its version.
 const ASK_TIMEOUT: Duration = Duration::from_secs(30);
 
-/// The updater of this program; `None` if it does not update itself.
+/// The updater of this program; `None` if no release key is built in.
 fn updater() -> Result<Option<SelfUpdate>> {
-    let key = release_key().filter(|_| cfg!(windows));
-    if key.is_none() {
-        return Ok(None);
-    }
+    let Some(key) = release_key() else { return Ok(None) };
     let exe = std::env::current_exe()?;
     let installed = exe.clone();
     Ok(Some(SelfUpdate {
-        clients: vec![github(SUPPORTER)],
-        key,
-        product: SUPPORTER,
+        clients: vec![github(SUPPORTER_HERE)],
+        key: Some(key),
+        product: SUPPORTER_HERE,
         current: version::current(),
         exe,
         log: Arc::new(log),
@@ -107,7 +104,8 @@ pub async fn run(args: &[String], out: &mut dyn Write) -> Result<()> {
             run.await
         }
     };
-    match installed? {
+    // Its text already has the causes.
+    match installed.map_err(|e| anyhow!("{e}"))? {
         None => writeln!(out, "Version {} is the newest one.", version::VERSION)?,
         Some(v) => writeln!(out, "Installed version {v}. Restart Claude Code to use it.")?,
     }

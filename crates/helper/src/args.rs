@@ -14,7 +14,9 @@ use nh_core::{
 };
 use std::fmt;
 
-const LANG_USAGE: &str = "language: de or en (default: the Windows display language)";
+/// What this program is called.
+const PROGRAM: &str = if cfg!(windows) { "helper.exe" } else { "helper" };
+const LANG_USAGE: &str = "language: de or en (default: the display language)";
 const AT_USAGE: &str = "window position X,Y in pixels (internal)";
 
 /// The one-time helper's settings.
@@ -118,7 +120,8 @@ impl Uninstall {
     }
 }
 
-/// `helper.exe finish-uninstall`, the hidden last step of an uninstall.
+/// `helper.exe finish-uninstall`, the hidden last step of an uninstall on
+/// Windows.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct FinishUninstall {
     pub lang: &'static str,
@@ -189,7 +192,7 @@ fn subcommand(name: &str, flags: &Flags, args: &[String]) -> Result<nh_core::fla
 }
 
 fn bad_arguments(name: &str, args: &[String]) -> String {
-    format!("helper.exe {name}: bad arguments {args:?}")
+    format!("{PROGRAM} {name}: bad arguments {args:?}")
 }
 
 fn language(lang: &str) -> Result<&'static str, String> {
@@ -324,7 +327,7 @@ mod tests {
         assert_eq!(FinishUninstall::parse(&quiet[1..]).unwrap(), want);
 
         assert!(FinishUninstall::parse(&strings(&["--wait", "-1"])).is_err());
-        assert_eq!(Install::parse(&strings(&["x"])).unwrap_err(), "helper.exe install: bad arguments [\"x\"]");
+        assert_eq!(Install::parse(&strings(&["x"])).unwrap_err(), format!("{PROGRAM} install: bad arguments [\"x\"]"));
         assert!(Uninstall::parse(&strings(&["--relay", "x"])).is_err());
         assert!(Agent::parse(&strings(&["-h"])).is_err());
         assert!(Agent::parse(&strings(&["--lang", "fr"])).unwrap_err().starts_with("--lang must be"));

@@ -8,7 +8,7 @@ use base64::{
     Engine,
 };
 use chrono::{DateTime, SecondsFormat, Utc};
-use nh_core::{code, gojson, CancellationToken};
+use nh_core::{code, gojson, proto::Shell, CancellationToken};
 use serde::{de, de::DeserializeOwned, Deserialize, Deserializer, Serialize};
 use serde_json::{json, Map, Value};
 use std::{sync::Arc, time::Duration};
@@ -90,6 +90,8 @@ struct ConnectOut {
     computer: String,
     user: String,
     os_version: String,
+    /// See [`text::shell`]; "" without a session.
+    shell: &'static str,
     lang: String,
     mode: String,
     // Permanent sessions only.
@@ -155,6 +157,7 @@ struct SessionOut {
     id: String,
     computer: String,
     user: String,
+    shell: &'static str,
     mode: String,
     started: String,
 }
@@ -275,7 +278,8 @@ pub async fn call(m: &Arc<Manager>, cancel: &CancellationToken, name: &str, args
         "list_devices" => call.list_devices().await,
         "list_nearby" => call.list_nearby().await,
         "list_sessions" => call.list_sessions(),
-        "run_powershell" => with(args, |a| call.run(a)).await,
+        "run_powershell" => with(args, |a| call.run(Shell::PowerShell, a)).await,
+        "run_shell" => with(args, |a| call.run(Shell::Bash, a)).await,
         "read_file" => with(args, |a| call.read_file(a)).await,
         "list_dir" => with(args, |a| call.list_dir(a)).await,
         "write_file" => with(args, |a| call.write_file(a)).await,
@@ -328,10 +332,11 @@ impl Call<'_> {
         };
         let (about, version) = text::helper_version(&h.version);
         let mut msg = format!(
-            "Connected as {id} to {} (user {}) in {} mode. {} {about}",
+            "Connected as {id} to {} (user {}) in {} mode. {} {} {about}",
             h.computer,
             h.user,
             h.mode,
+            text::scripts(h.shell),
             text::language(&h.lang)
         );
         if h.permanent {
@@ -354,6 +359,7 @@ impl Call<'_> {
             computer: h.computer,
             user: h.user,
             os_version: h.os_version,
+            shell: text::shell(h.shell),
             lang: h.lang,
         };
         done(msg, out)
@@ -412,17 +418,20 @@ impl Call<'_> {
                 id: i.id,
                 computer: i.computer,
                 user: i.user,
+                shell: text::shell(i.shell),
                 mode: i.mode.to_string(),
                 started: i.started.to_rfc3339_opts(SecondsFormat::AutoSi, true),
             })
             .collect();
-        done(format!("{} open session(s).", sessions.len()), SessionsOut { sessions })
+        let mut lines = vec![format!("{} open session(s).", sessions.len())];
+        lines.extend(sessions.iter().map(|s| format!("{}  {}  {}  {}", s.id, one_line(&s.computer), s.shell, s.mode)));
+        done(lines.join("\n"), SessionsOut { sessions })
     }
 
-    async fn run(self, a: RunIn) -> Outcome {
+    async fn run(self, shell: Shell, a: RunIn) -> Outcome {
         let s = ok!(self.session(&a.session), RunOut);
         // No deadline here: an approval can wait for the human.
-        let r = ok!(s.run(self.cancel, &a.script, clamp_timeout(a.timeout_sec), &a.note).await, RunOut);
+        let r = ok!(s.run_in(self.cancel, shell, &a.script, clamp_timeout(a.timeout_sec), &a.note).await, RunOut);
         let msg = format!(
             "Exit code {} ({} ms).\n--- stdout ---\n{}\n--- stderr ---\n{}",
             r.exit_code, r.duration_ms, r.stdout, r.stderr

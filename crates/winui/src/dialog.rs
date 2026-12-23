@@ -1,18 +1,20 @@
 //! Modal dialogs and message boxes in the program's look.
 
-use super::control::Control;
-use super::sys::{rect, size, wide, EMPTY};
-use super::system::enable_visual_styles;
-use super::window::{lock, primary_work_area, window_rect, work_area_of, Options, Ui, Window, WindowHandle};
 use crate::button::ButtonKind;
+use crate::handle::lock;
+use crate::imp::{message_box, primary_work_area, size, EMPTY};
 use crate::theme::{rgb, Palette, TextStyle};
+use crate::{Control, Options, Ui, Window, WindowHandle};
 use nh_core::{i18n, CancellationToken};
 use std::cell::{Cell, RefCell};
-use std::ptr::null_mut;
 use std::rc::Rc;
 use std::sync::{Arc, Mutex};
-use windows_sys::Win32::UI::Input::KeyboardAndMouse::EnableWindow;
-use windows_sys::Win32::UI::WindowsAndMessaging::*;
+
+// What the buttons of a message or question return (the IDs of the Windows
+// message box).
+pub(crate) const IDOK: i32 = 1;
+pub(crate) const IDYES: i32 = 6;
+pub(crate) const IDNO: i32 = 7;
 
 /// The coloured bar a dialog shows left of its heading.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -82,7 +84,7 @@ const WARNING_COLOR: u32 = rgb(0x9A, 0x67, 0x00);
 static LANGUAGE: Mutex<Option<String>> = Mutex::new(None);
 
 /// Sets the language ("de" or "en") of the OK, Yes and No buttons of [`message`] and
-/// [`ask_yes_no`]; without it, or with "", it is the Windows display language.
+/// [`ask_yes_no`]; without it, or with "", it is the desktop's language.
 pub fn set_language(lang: &str) {
     *lock(&LANGUAGE) = (!lang.is_empty()).then(|| lang.to_string());
 }
@@ -151,7 +153,7 @@ fn try_dialog(owner: Option<&WindowHandle>, spec: DialogSpec) -> Option<i32> {
     let (test_hook, shot_hook) = (lock(&TEST_HOOK).clone(), lock(&SHOT_HOOK).clone());
     let hidden = test_hook.is_some(); // no window flashes up
     #[cfg(test)]
-    let hidden = hidden || lock(&super::tests::DIALOG_OPENED).is_some();
+    let hidden = hidden || lock(&crate::imp::tests::DIALOG_OPENED).is_some();
     let w = Window::new(Options {
         title: spec.title.clone(),
         width: DIALOG_WIDTH,
@@ -179,20 +181,17 @@ fn try_dialog(owner: Option<&WindowHandle>, spec: DialogSpec) -> Option<i32> {
         move || d.finish(d.spec.cancel_result)
     });
     if let Some(o) = &d.owner {
-        // Owned: stays above its owner.
-        // SAFETY: a window handle, as this index takes.
-        unsafe { SetWindowLongPtrW(w.hwnd(), GWLP_HWNDPARENT, o.hwnd() as isize) };
+        w.set_owner(o);
     }
     d.build();
     d.centre();
     if let Some(o) = &d.owner {
-        // SAFETY: no pointers.
-        unsafe { EnableWindow(o.hwnd(), 0) };
+        o.enable(false, w.handle());
         d.disabled_owner.set(true);
     }
     #[cfg(test)]
     {
-        let opened = lock(&super::tests::DIALOG_OPENED).clone();
+        let opened = lock(&crate::imp::tests::DIALOG_OPENED).clone();
         if let Some(f) = opened {
             f(&d, press.clone());
         }
@@ -219,8 +218,7 @@ fn try_dialog(owner: Option<&WindowHandle>, spec: DialogSpec) -> Option<i32> {
     if !w.is_destroyed() {
         w.destroy();
     } else if d.owner.as_ref().is_some_and(|o| o.is_destroyed() && o.on_window_thread()) {
-        // SAFETY: always succeeds.
-        unsafe { PostQuitMessage(0) };
+        w.quit_outer_loop();
     }
     Some(d.result.get().unwrap_or(d.spec.cancel_result))
 }
@@ -248,15 +246,14 @@ impl DialogWindow {
     /// activation.
     fn release_owner(&self) {
         if let (true, Some(o)) = (self.disabled_owner.replace(false), &self.owner) {
-            // SAFETY: no pointers.
-            unsafe { EnableWindow(o.hwnd(), 1) };
+            o.enable(true, self.w.handle());
         }
     }
 
     /// The most height in DIPs the client area may have: the window, frame included,
     /// stays within 70 % of the work area.
     fn max_client(&self) -> i32 {
-        let Some(work) = work_area_of(self.w.hwnd()) else { return 560 };
+        let Some(work) = self.w.handle().place().1 else { return 560 };
         let frame = self.w.window_size_px().1 - self.w.client_size_px().1;
         ((work.bottom - work.top) * 70 / 100 - frame) * 96 / self.w.0.dpi.get() as i32
     }
@@ -281,7 +278,7 @@ impl DialogWindow {
             self.buttons.borrow_mut().push(c);
         }
         let mut width = need.max(DIALOG_WIDTH);
-        if let Some(work) = work_area_of(w.hwnd()) {
+        if let Some(work) = w.handle().place().1 {
             let room = (work.right - work.left - 40) * 96 / w.0.dpi.get() as i32;
             width = width.min(room).max(DIALOG_WIDTH);
         }
@@ -343,7 +340,7 @@ impl DialogWindow {
     fn centre(&self) {
         let (cx, cy) = self.w.window_size_px();
         let (reference, area) = match self.owner.as_ref().filter(|o| !o.is_minimized()) {
-            Some(o) => (window_rect(o.hwnd()), work_area_of(o.hwnd())),
+            Some(o) => o.place(),
             None => {
                 let area = primary_work_area();
                 (area.unwrap_or(EMPTY), area)
@@ -353,12 +350,12 @@ impl DialogWindow {
         if area.is_none() && (rw, rh) == (0, 0) {
             return;
         }
-        let mut at = rect(reference.left + (rw - cx) / 2, reference.top + (rh - cy) / 2, 0, 0);
+        let (mut x, mut y) = (reference.left + (rw - cx) / 2, reference.top + (rh - cy) / 2);
         if let Some(a) = area {
-            at.left = at.left.min(a.right - cx).max(a.left);
-            at.top = at.top.min(a.bottom - cy).max(a.top);
+            x = x.min(a.right - cx).max(a.left);
+            y = y.min(a.bottom - cy).max(a.top);
         }
-        self.w.move_to(at.left, at.top);
+        self.w.move_to(x, y);
     }
 }
 
@@ -375,7 +372,7 @@ pub fn message(owner: Option<&WindowHandle>, title: &str, text: &str, icon: Dial
         ..DialogSpec::default()
     };
     if try_dialog(owner, spec).is_none() {
-        native_message_box(owner, title, text, icon, top_most, MB_OK);
+        message_box(owner, title, text, icon, top_most, false);
     }
 }
 
@@ -395,30 +392,6 @@ pub fn ask_yes_no(owner: Option<&WindowHandle>, title: &str, text: &str, icon: D
         top_most,
         ..DialogSpec::default()
     };
-    let answer = try_dialog(owner, spec)
-        .unwrap_or_else(|| native_message_box(owner, title, text, icon, top_most, MB_YESNO | MB_DEFBUTTON2));
+    let answer = try_dialog(owner, spec).unwrap_or_else(|| message_box(owner, title, text, icon, top_most, true));
     answer == IDYES
-}
-
-/// The Windows message box, the fallback if a dialog window cannot be made.
-fn native_message_box(
-    owner: Option<&WindowHandle>,
-    title: &str,
-    text: &str,
-    icon: DialogIcon,
-    top_most: bool,
-    buttons: MESSAGEBOX_STYLE,
-) -> i32 {
-    enable_visual_styles();
-    let icon = match icon {
-        DialogIcon::None => 0,
-        DialogIcon::Info => MB_ICONINFORMATION,
-        DialogIcon::Warning => MB_ICONWARNING,
-        DialogIcon::Error => MB_ICONERROR,
-        DialogIcon::Question => MB_ICONQUESTION,
-    };
-    let flags = buttons | icon | MB_SETFOREGROUND | if top_most { MB_TOPMOST } else { 0 };
-    let owner = owner.filter(|o| !o.is_destroyed()).map_or(null_mut(), WindowHandle::hwnd);
-    // SAFETY: NUL-terminated strings.
-    unsafe { MessageBoxW(owner, wide(text).as_ptr(), wide(title).as_ptr(), flags) }
 }

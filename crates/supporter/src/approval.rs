@@ -2,21 +2,28 @@
 //! it can look different from what is approved: everything in a question comes
 //! from the AI agent or the helper's side.
 
-use nh_core::proto::Mode;
+use nh_core::proto::{Mode, Shell};
 use std::fmt::Write;
 use unicode_properties::{GeneralCategory as Gc, UnicodeGeneralCategory};
 
 /// Puts decisions to the human supporter. The mode is asked after the
 /// handshake and before the session is requested; a change when the helper
 /// says it needs approval; permanent access before the helpee is asked. An
-/// error counts as the safe answer: Supervised, declined, not set up.
-/// Dropping the future closes the question.
+/// error counts as the safe answer: Supervised, declined, not set up; one that
+/// is a [`CannotAsk`] is passed on, since the supporter can do something about
+/// it. Dropping the future closes the question.
 #[async_trait::async_trait]
 pub trait Approver: Send + Sync {
     async fn choose_mode(&self) -> anyhow::Result<Mode>;
     async fn approve(&self, a: &Approval) -> anyhow::Result<bool>;
     async fn confirm_permanent(&self, r: &PermanentRequest) -> anyhow::Result<bool>;
 }
+
+/// Nothing can be asked at all, such as without a screen. The text says why and
+/// what to do.
+#[derive(Clone, Debug, PartialEq, Eq, thiserror::Error)]
+#[error("{0}")]
+pub struct CannotAsk(pub String);
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub enum Action {
@@ -26,13 +33,6 @@ pub enum Action {
 }
 
 impl Action {
-    /// As in "The AI agent wants to …".
-    pub fn text(self) -> &'static str {
-        match self {
-            Action::Run => "run a PowerShell script",
-            Action::Write => "write a file",
-        }
-    }
     /// What the body is.
     pub fn noun(self) -> &'static str {
         match self {
@@ -53,6 +53,9 @@ impl Action {
 pub struct Approval {
     pub session_id: String,
     pub computer: String,
+    /// The language of the PC's scripts, which also says what its paths look
+    /// like.
+    pub shell: Shell,
     pub action: Action,
     /// The file a write goes to, exactly as the agent gave it; "" for a run.
     pub path: String,
@@ -62,6 +65,16 @@ pub struct Approval {
     pub reason: String,
     /// The agent's note for the helpee.
     pub note: String,
+}
+
+impl Approval {
+    /// As in "The AI agent wants to …".
+    pub fn text(&self) -> String {
+        match self.action {
+            Action::Run => format!("run a {} script", self.shell.name()),
+            Action::Write => "write a file".into(),
+        }
+    }
 }
 
 /// What the human supporter confirms before the helpee is asked to set up
@@ -209,7 +222,7 @@ pub fn approval_fields(a: &Approval) -> Vec<Vec<HeaderField>> {
             "",
             format!(
                 "The AI agent wants to {} on {} (session {}).",
-                a.action.text(),
+                a.text(),
                 one_line(&a.computer),
                 one_line(&a.session_id)
             ),
@@ -217,7 +230,7 @@ pub fn approval_fields(a: &Approval) -> Vec<Vec<HeaderField>> {
         vec![field("Reason: ", one_line(&a.reason))],
     ];
     if !a.path.is_empty() {
-        let dest = clean_path(&a.path);
+        let dest = clean_path(a.shell, &a.path);
         groups.push(if dest == a.path {
             vec![path("Path: ", &a.path)]
         } else {
@@ -245,8 +258,8 @@ fn approval_header(a: &Approval) -> String {
 }
 
 /// Breaks the field's label and value into lines for which `fits` is true,
-/// never cutting anything off: a line is broken preferably after a backslash
-/// or a space in its second half, and each further line starts with an arrow.
+/// never cutting anything off: a line is broken preferably after a slash, a
+/// backslash or a space in its second half, and each further line starts with an arrow.
 /// A line holds at least one character even if it does not fit. `fits` must be
 /// true for every prefix of a string it is true for.
 pub fn wrap_field(f: &HeaderField, fits: impl Fn(&str) -> bool) -> Vec<String> {
@@ -267,7 +280,7 @@ pub fn wrap_field(f: &HeaderField, fits: impl Fn(&str) -> bool) -> Vec<String> {
             }
         }
         let n = lo.max(1);
-        let cut = (n / 2 + 1..=n).rev().find(|i| matches!(rest[i - 1], '\\' | ' ')).unwrap_or(n);
+        let cut = (n / 2 + 1..=n).rev().find(|i| matches!(rest[i - 1], '\\' | '/' | ' ')).unwrap_or(n);
         lines.push(line(prefix, &rest[..cut]));
         rest = &rest[cut..];
         prefix = MORE;
@@ -283,18 +296,32 @@ pub fn one_line(s: &str) -> String {
     visible(&s.replace("\r\n", r"\x0d\x0a").replace('\n', r"\x0a").replace('\t', r"\x09"))
 }
 
-/// Where the helper writes `p`: a full local path is cleaned as the helper
-/// cleans it (slashes become backslashes, "." and ".." parts are resolved,
-/// ".." at the root stays there); anything else is returned as it is, since
-/// the helper refuses it.
-pub fn clean_path(p: &str) -> String {
+/// Where the helper of a PC with these scripts writes `p`: a full local path is
+/// cleaned as the helper cleans it ("." and ".." parts are resolved, ".." at the
+/// root stays there; on Windows slashes become backslashes, while on Linux a
+/// backslash is a character like any other); anything else is returned as it
+/// is, since the helper refuses it.
+pub fn clean_path(shell: Shell, p: &str) -> String {
+    match shell {
+        Shell::PowerShell => clean_windows_path(p),
+        Shell::Bash if p.starts_with('/') => format!("/{}", clean_parts(p).join("/")),
+        Shell::Bash | Shell::Unknown => p.into(),
+    }
+}
+
+fn clean_windows_path(p: &str) -> String {
     let s = p.replace('\\', "/");
     let b = s.as_bytes();
     if b.len() < 3 || !b[0].is_ascii_alphabetic() || b[1] != b':' || b[2] != b'/' {
         return p.into();
     }
+    format!("{}\\{}", &s[..2], clean_parts(&s[3..]).join("\\"))
+}
+
+/// The parts between the slashes, with "." and ".." resolved.
+fn clean_parts(p: &str) -> Vec<&str> {
     let mut parts = vec![];
-    for part in s[3..].split('/') {
+    for part in p.split('/') {
         match part {
             "" | "." => {}
             ".." => {
@@ -303,7 +330,7 @@ pub fn clean_path(p: &str) -> String {
             p => parts.push(p),
         }
     }
-    format!("{}\\{}", &s[..2], parts.join("\\"))
+    parts
 }
 
 /// `p` in full, never cut, escaped (line breaks and tabs too, so it stays one
@@ -322,15 +349,22 @@ pub fn approval_note(note: &str) -> String {
 }
 
 /// The body as an approval shows it, escaped (see [`visible`]) with long runs
-/// of spaces and tabs collapsed, and a warning ("" if none). A body of up to
+/// of spaces and tabs collapsed (and, for a Linux PC, the \r of a CRLF shown:
+/// there it is part of the command or the text), and a warning ("" if none). A body of up to
 /// 256 KiB is shown whole, however many and however long its lines; a longer
 /// one is cut there (at a character boundary), marked, and the warning says
 /// how much is shown and to decline unless the supporter has reviewed it in
 /// full.
 pub fn approval_body(a: &Approval) -> (String, String) {
     let body = &a.body;
+    let show = |s: &str| {
+        collapse_blanks(&match a.shell {
+            Shell::PowerShell => visible(s),
+            _ => visible(&s.replace("\r\n", "\\r\n")),
+        })
+    };
     if body.len() <= MAX_BODY {
-        return (collapse_blanks(&visible(body)), String::new());
+        return (show(body), String::new());
     }
     let mut n = MAX_BODY;
     while !body.is_char_boundary(n) {
@@ -341,7 +375,7 @@ pub fn approval_body(a: &Approval) -> (String, String) {
     }
     let noun = a.action.noun();
     (
-        collapse_blanks(&visible(&body[..n])) + "\n… (truncated)",
+        show(&body[..n]) + "\n… (truncated)",
         format!(
             "Only the first {} KiB ({n} of {} bytes) of the {noun} are shown. Decline unless you have reviewed the full {noun}.",
             MAX_BODY >> 10,

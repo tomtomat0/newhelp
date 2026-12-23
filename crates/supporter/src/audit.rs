@@ -8,7 +8,10 @@ use crate::{
     feed::{self, FeedEvent},
 };
 use chrono::{Local, SecondsFormat};
-use nh_core::proto::Mode;
+use nh_core::{
+    gojson::is_default,
+    proto::{Mode, Shell},
+};
 use serde::Serialize;
 
 /// Ops of requests.
@@ -54,10 +57,13 @@ impl Record {
     }
 }
 
-/// The fields a run's line always has, and no other.
+/// The fields a run's line always has, and `shell` when the script is not
+/// PowerShell.
 #[derive(Clone, Debug, Default, Serialize)]
 pub(crate) struct RunRecord {
     pub script: String,
+    #[serde(skip_serializing_if = "is_default")]
+    pub shell: Shell,
     /// `null` when the script did not run to a result.
     pub exit_code: Option<i64>,
     pub timed_out: bool,

@@ -2,11 +2,17 @@
 //! words for the agent.
 
 use nh_core::proto::{DirEntry, DirList, FileData, ReadFile, WriteFile, Written};
+#[cfg(windows)]
 use rand::RngCore;
+#[cfg(windows)]
+use std::{fs::OpenOptions, io::Write};
 use std::{
-    fs::{self, File, OpenOptions},
-    io::{self, Read, Seek, SeekFrom, Write},
+    fs::{self, File},
+    io::{self, Read, Seek, SeekFrom},
 };
+
+#[cfg(not(windows))]
+mod linux;
 
 /// The most a read_file returns in one reply; the agent reads on with offset.
 pub const MAX_READ_BYTES: i64 = 1 << 20;
@@ -15,13 +21,22 @@ pub const MAX_WRITE_BYTES: usize = 2 << 20;
 /// The most entries a list_dir returns.
 pub const MAX_DIR_ENTRIES: usize = 2000;
 
+/// `p` cleaned if it is a full path to something on this PC, which must not
+/// be a device by its name.
+pub fn check_path(p: &str) -> Result<String, String> {
+    #[cfg(windows)]
+    return check_windows_path(p);
+    #[cfg(not(windows))]
+    linux::check_path(p)
+}
+
 /// `p` cleaned (backslashes, no "." or ".." parts) if it is a full path on a
 /// local drive, such as C:\folder\file.txt. It refuses relative and
 /// drive-relative paths, UNC and device paths (anything starting with two
 /// slashes), alternate data streams, reserved device names and characters
-/// Windows does not allow in names. It follows Windows rules on every system,
-/// since the helper runs only on Windows.
-pub fn check_path(p: &str) -> Result<String, String> {
+/// Windows does not allow in names.
+#[cfg(any(windows, test))]
+fn check_windows_path(p: &str) -> Result<String, String> {
     let b = p.as_bytes();
     if b.len() < 3 || !b[0].is_ascii_alphabetic() || b[1] != b':' || !matches!(b[2], b'/' | b'\\') {
         return Err(r"path must be a full local path such as C:\folder\file.txt (no network, device or relative paths; use run_powershell for those)".into());
@@ -51,6 +66,7 @@ pub fn check_path(p: &str) -> Result<String, String> {
 
 /// Whether a file name is one of the Windows device names: the part before its
 /// first dot, less trailing spaces, is one, whatever its case.
+#[cfg(any(windows, test))]
 fn is_reserved(name: &str) -> bool {
     let base = name.split('.').next().unwrap_or_default().trim_end_matches(' ').to_uppercase();
     if matches!(base.as_str(), "CON" | "PRN" | "AUX" | "NUL" | "CONIN$" | "CONOUT$") {
@@ -70,33 +86,38 @@ fn file_error(p: &str, e: io::Error) -> String {
 }
 
 /// Opens a file or folder for reading.
+#[cfg(windows)]
 fn open(p: &str) -> io::Result<File> {
-    let mut o = OpenOptions::new();
-    o.read(true);
-    #[cfg(windows)]
-    {
-        // Without it a folder can't be opened.
-        use std::os::windows::fs::OpenOptionsExt;
-        o.custom_flags(windows_sys::Win32::Storage::FileSystem::FILE_FLAG_BACKUP_SEMANTICS);
-    }
-    o.open(p)
+    use std::os::windows::fs::OpenOptionsExt;
+    // Without the flag a folder can't be opened.
+    let flag = windows_sys::Win32::Storage::FileSystem::FILE_FLAG_BACKUP_SEMANTICS;
+    OpenOptions::new().read(true).custom_flags(flag).open(p)
 }
 
 /// Up to `r.max_bytes` (at most [`MAX_READ_BYTES`]; 0 means that much) of the
 /// file at `r.path`, a checked path, starting at `r.offset`. An offset at or
 /// past the end gives no data and `eof`.
 pub fn read_file(r: &ReadFile) -> Result<FileData, String> {
+    #[cfg(windows)]
     let p = &r.path;
     let Ok(offset) = u64::try_from(r.offset) else { return Err("offset must not be negative".into()) };
-    let max = if r.max_bytes <= 0 { MAX_READ_BYTES } else { r.max_bytes.min(MAX_READ_BYTES) };
+    let max = if r.max_bytes <= 0 { MAX_READ_BYTES } else { r.max_bytes.min(MAX_READ_BYTES) } as u64;
+    #[cfg(windows)]
+    return read_part(open(p).map_err(|e| file_error(p, e))?, r, offset, max);
+    #[cfg(not(windows))]
+    linux::read_file(r, offset, max)
+}
+
+/// The reply to `r` for the open file `f`: at most `max` bytes from `offset`.
+fn read_part(mut f: File, r: &ReadFile, offset: u64, max: u64) -> Result<FileData, String> {
+    let p = &r.path;
     let err = |e| file_error(p, e);
-    let mut f = open(p).map_err(err)?;
     let info = f.metadata().map_err(err)?;
     if info.is_dir() {
         return Err(format!("{p} is a folder; use list_dir"));
     }
     let mut data = Vec::new();
-    let n = info.len().saturating_sub(offset).min(max as u64);
+    let n = info.len().saturating_sub(offset).min(max);
     if n > 0 {
         f.seek(SeekFrom::Start(offset)).map_err(err)?;
         f.take(n).read_to_end(&mut data).map_err(err)?;
@@ -164,6 +185,14 @@ pub fn check_write(w: &WriteFile) -> Result<String, String> {
 /// folder must exist. The data goes to a temp file in the same folder first,
 /// which is then renamed over the file, so the file is never half written.
 pub fn write_file(p: &str, data: &[u8]) -> Result<Written, String> {
+    #[cfg(windows)]
+    return replace_file(p, data);
+    #[cfg(not(windows))]
+    linux::write_file(p, data)
+}
+
+#[cfg(windows)]
+fn replace_file(p: &str, data: &[u8]) -> Result<Written, String> {
     let (dir, name) = p.rsplit_once('\\').unwrap_or_default();
     if name.is_empty() || fs::metadata(p).is_ok_and(|m| m.is_dir()) {
         return Err(format!("{p} is a folder"));
@@ -197,7 +226,7 @@ mod tests {
     use super::*;
 
     #[test]
-    fn paths() {
+    fn windows_paths() {
         for (p, want) in [
             (r"C:\Windows", r"C:\Windows"),
             ("c:/temp/../temp/a.txt", r"c:\temp\a.txt"),
@@ -207,7 +236,7 @@ mod tests {
             (r"C:\x\console.txt", r"C:\x\console.txt"), // CON is a device, CONSOLE is not
             (r"C:\x\COM10", r"C:\x\COM10"),
         ] {
-            assert_eq!(check_path(p).as_deref(), Ok(want), "{p}");
+            assert_eq!(check_windows_path(p).as_deref(), Ok(want), "{p}");
         }
         for p in [
             "a.txt",
@@ -234,9 +263,9 @@ mod tests {
             "",
             "ä:\\x",
         ] {
-            assert!(check_path(p).is_err(), "{p}");
+            assert!(check_windows_path(p).is_err(), "{p}");
         }
-        assert!(check_path("a.txt").unwrap_err().contains(r"full local path such as C:\folder\file.txt"));
+        assert!(check_windows_path("a.txt").unwrap_err().contains(r"full local path such as C:\folder\file.txt"));
     }
 
     /// When reading a folder fails part way, what was read so far is returned

@@ -1,11 +1,25 @@
-//! Windows Firewall rules that let other PCs in the local network reach
-//! NewHelp. Without one Windows asks the user (or silently blocks) the first
-//! time the program listens. Changing rules needs administrator rights.
+//! Firewall rules that let other PCs in the local network reach NewHelp.
+//! Changing them needs administrator rights.
+//!
+//! Windows asks the user (or silently blocks) the first time a program without
+//! a rule listens. The rules there are for the program.
+//!
+//! On Linux there is something to do only if firewalld runs or ufw is active.
+//! Their rules are for ports: the two UDP ports of the questions
+//! ([`nh_core::lan::udp_ports`]) and the TCP ports a helped PC listens on
+//! ([`nh_core::lan::TCP_PORTS`]). NewHelp itself answers its local network
+//! only, whatever they let through.
 
+#[cfg(any(windows, test))]
 use std::path::Path;
 
 #[cfg(windows)]
 use crate::winutil;
+
+#[cfg(not(windows))]
+mod linux;
+#[cfg(not(windows))]
+pub use linux::{allow, one_time_rule, remove, remove_leftovers};
 
 /// The rule for the installed program; `install` makes it, `uninstall` removes
 /// it.
@@ -39,7 +53,6 @@ pub fn remove_leftovers() -> anyhow::Result<()> {
     result
 }
 
-#[cfg(any(windows, test))]
 fn rule_of(pid: u32, started: u64) -> String {
     format!("{RULE_ONE_TIME} {pid} {started:x}")
 }
@@ -149,18 +162,6 @@ fn exists(rule: &str) -> bool {
         Ok(rules) => rules.iter().any(|r| r.contains(&field)),
         Err(e) => e.kind() != std::io::ErrorKind::NotFound,
     }
-}
-
-/// There is a firewall to change on Windows only.
-#[cfg(not(windows))]
-pub fn allow(_rule: &str, _exe: &Path) -> anyhow::Result<()> {
-    anyhow::bail!("firewall: Windows only")
-}
-
-/// There is a firewall to change on Windows only.
-#[cfg(not(windows))]
-pub fn remove(_rule: &str) -> anyhow::Result<()> {
-    anyhow::bail!("firewall: Windows only")
 }
 
 #[cfg(any(windows, test))]

@@ -29,6 +29,10 @@ tokio-tungstenite.workspace = true
 
 [target.'cfg(unix)'.dependencies]
 libc = "0.2"
+percent-encoding.workspace = true
+rustix = { workspace = true, features = ["fs", "process", "system", "thread"] }
+x11rb.workspace = true
+zbus.workspace = true
 
 [target.'cfg(windows)'.dependencies]
 windows-sys = { workspace = true, features = [

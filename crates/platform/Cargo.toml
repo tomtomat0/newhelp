@@ -25,6 +25,9 @@ zeroize.workspace = true
 tempfile.workspace = true
 tokio = { workspace = true, features = ["test-util"] }
 
+[target.'cfg(not(windows))'.dependencies]
+rustix.workspace = true
+
 [target.'cfg(windows)'.dependencies]
 windows = { workspace = true, features = [
     "Win32_NetworkManagement_WindowsFirewall",

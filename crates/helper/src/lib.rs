@@ -1,54 +1,60 @@
-//! helper.exe: NewHelp's program on the PC that gets help. One file has every
+//! The helper (helper.exe on Windows): NewHelp's program on the PC that gets help. One file has every
 //! role:
 //!
 //! - without a subcommand, the one-time helper: a code to read out and a
 //!   session with whoever proves they know it ([`one_time`]);
-//! - `install`, `uninstall`, `finish-uninstall` ([`setup`]);
+//! - `install`, `uninstall`, and on Windows `finish-uninstall` ([`setup`]);
 //! - `service` and `agent`, permanent access ([`roles`]);
 //! - `update-watch`, the watchdog of an update ([`update`]);
-//! - `version`, the self-test of a downloaded update.
+//! - `version`, the self-test of a downloaded update;
+//! - on Linux, `elevated` before the arguments of a copy with root's rights,
+//!   and `capture`, a screenshot taken for it as the user.
 
 pub mod args;
 pub mod console;
 
-#[cfg(windows)]
 pub mod agent_ui;
-#[cfg(windows)]
 mod code_window;
-#[cfg(windows)]
 mod eventlog;
-#[cfg(windows)]
 mod flow;
-#[cfg(windows)]
 mod one_time;
-#[cfg(windows)]
 mod roles;
-#[cfg(windows)]
 mod setup;
-#[cfg(windows)]
 mod setup_window;
-#[cfg(all(test, windows))]
+#[cfg(test)]
 mod shots;
-#[cfg(windows)]
 mod ui;
-#[cfg(windows)]
 mod update;
 
 /// Runs the role the command line names and returns the exit code: 2 for a bad
-/// command line.
-#[cfg(windows)]
+/// command line. Call it first thing in main.
 pub fn run() -> i32 {
-    use args::{Agent, FinishUninstall, Install, OneTime, Uninstall};
-    use nh_winui::DialogIcon;
+    #[cfg(windows)]
+    use args::FinishUninstall;
+    use args::{Agent, Install, OneTime, Uninstall};
 
     let args: Vec<String> = std::env::args_os().skip(1).map(|a| a.to_string_lossy().into_owned()).collect();
+    // While there is one thread.
+    #[cfg(not(windows))]
+    let args = nh_session::host::adopt_elevated(args);
     if let [role] = &args[..] {
         match role.as_str() {
             "service" => return roles::service(),
             "update-watch" => return update::watch(),
-            "version" => return 0, // it runs: that is the test
+            "version" => {
+                // It runs: that is the test. On Windows it has no console.
+                #[cfg(not(windows))]
+                println!("{}", nh_core::version::VERSION);
+                return 0;
+            }
+            #[cfg(not(windows))]
+            "capture" => return nh_session::screen::capture_role(),
             _ => {}
         }
+    }
+    #[cfg(not(windows))]
+    if let Some(user) = nh_session::host::desktop_user() {
+        nh_winui::set_display_user(user.uid, user.gid);
     }
     nh_winui::init_dpi();
     /// Runs `role` in the language its arguments name, or shows what is wrong
@@ -60,23 +66,17 @@ pub fn run() -> i32 {
                 role(parsed)
             }
             Err(text) => {
-                ui::message(&text, DialogIcon::Error);
+                ui::usage(&text);
                 2
             }
         }
     }
     match args.split_first().map(|(role, rest)| (role.as_str(), rest)) {
         Some(("install", rest)) => start(Install::parse(rest), |o| o.lang, |o| setup::install(o, rest)),
-        Some(("uninstall", rest)) => start(Uninstall::parse(rest), |o| o.lang, setup::uninstall),
+        Some(("uninstall", rest)) => start(Uninstall::parse(rest), |o| o.lang, |o| setup::uninstall(o, rest)),
+        #[cfg(windows)]
         Some(("finish-uninstall", rest)) => start(FinishUninstall::parse(rest), |o| o.lang, setup::finish),
         Some(("agent", rest)) => start(Agent::parse(rest), |o| o.lang, roles::agent),
         _ => start(OneTime::parse(&args), |o| o.lang, |o| one_time::run(o, &args)),
     }
-}
-
-/// The helper is a Windows program.
-#[cfg(not(windows))]
-pub fn run() -> i32 {
-    eprintln!("helper runs only on Windows");
-    2
 }

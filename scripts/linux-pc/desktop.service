@@ -1,0 +1,14 @@
+[Unit]
+Description=The desktop of oma
+After=systemd-user-sessions.service systemd-logind.service dbus.service
+
+[Service]
+User=oma
+PAMName=login
+WorkingDirectory=/home/oma
+Environment=XDG_SESSION_TYPE=x11 XDG_SESSION_CLASS=user XDG_CURRENT_DESKTOP=openbox LANG=en_US.UTF-8
+ExecStart=/usr/local/bin/desktop
+Restart=on-failure
+
+[Install]
+WantedBy=multi-user.target

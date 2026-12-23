@@ -207,9 +207,43 @@ fn whole_path_with_its_destination() {
         (r"C:\..\..\x", r"C:\x"),
         (r"relative\x", r"relative\x"),
         (r"\\srv\share\x", r"\\srv\share\x"),
+        ("/etc/hosts", "/etc/hosts"),
     ] {
-        assert_eq!(clean_path(p), want);
+        assert_eq!(clean_path(Shell::PowerShell, p), want);
     }
+}
+
+/// On a Linux PC a slash is the only separator, and a backslash part of a name.
+#[test]
+fn linux_paths_and_scripts() {
+    for (p, want) in [
+        ("/home/oma/x.txt", "/home/oma/x.txt"),
+        ("/home/oma//./../../etc/passwd", "/etc/passwd"),
+        ("/../../x/", "/x"),
+        ("/", "/"),
+        (r"/home/a\..\b", r"/home/a\..\b"),
+        (r"C:\a\..\b", r"C:\a\..\b"),
+        ("relative/../x", "relative/../x"),
+        ("~/x", "~/x"),
+    ] {
+        assert_eq!(clean_path(Shell::Bash, p), want);
+        assert_eq!(clean_path(Shell::Unknown, p), p);
+    }
+    let linux = |a: Approval| Approval { computer: "oma-linux".into(), shell: Shell::Bash, ..a };
+    let text = approval_text(&linux(write("/home/oma/bild.png/../../../etc/cron.d/x")));
+    has(&text, "write a file on oma-linux (session s1).");
+    has(&text, "\n\nDestination: /etc/cron.d/x\nAs sent: /home/oma/bild.png/../../../etc/cron.d/x\n");
+    let text = approval_text(&linux(write("/etc/fstab")));
+    assert!(text.contains("Path: /etc/fstab\n") && !text.contains("Destination"), "{text}");
+    // A long path goes on after a slash.
+    let long = format!("/srv/{}/x", "langer-name/".repeat(20));
+    let text = approval_text(&linux(write(&long)));
+    assert!(text.lines().filter(|l| l.contains("langer-name")).all(|l| l.ends_with(['/', 'x'])), "{text}");
+
+    has(&approval_text(&linux(run("ls", "r"))), "run a bash script on oma-linux (session s1).");
+    // For bash and in a Linux file the \r of a CRLF is not nothing.
+    let text = approval_text(&linux(run("cd /tmp/x\r\nrm -rf *", "r")));
+    has(&text, "cd /tmp/x\\r\nrm -rf *\n");
 }
 
 #[test]

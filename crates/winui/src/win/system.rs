@@ -2,7 +2,9 @@
 //! look.
 
 use super::sys::{copy_wide, size_of, system_fn, wide, Gdi, WindowDc};
-use super::window::{lock, scale, windows};
+use super::window::windows;
+use crate::handle::lock;
+use crate::metrics::scale;
 use crate::theme::{choose_font, Palette, TextStyle, FACE_FALLBACK};
 use std::collections::HashMap;
 use std::ffi::c_void;

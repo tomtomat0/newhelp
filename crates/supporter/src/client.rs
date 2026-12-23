@@ -3,7 +3,7 @@
 //! [`crate::requests`].
 
 use crate::{
-    approval::Approver,
+    approval::{Approver, CannotAsk},
     config::Files,
     devices::{Device, DeviceList},
     error::{Error, Result},
@@ -375,6 +375,8 @@ pub struct Session {
     /// Who answered for the code in the local network without proving to know it,
     /// before the PC was reached through the relay.
     impostor: OnceLock<IpAddr>,
+    /// Why the human supporter could not be asked for the mode.
+    cannot_ask: OnceLock<String>,
     hello: Mutex<proto::Hello>,
     /// Holds one request at a time.
     pub(crate) busy: Arc<Semaphore>,
@@ -410,6 +412,7 @@ impl Session {
             ch: Arc::new(ch),
             id: OnceLock::new(),
             impostor: OnceLock::new(),
+            cannot_ask: OnceLock::new(),
             hello: Mutex::default(),
             busy: Arc::new(Semaphore::new(1)),
             state: Mutex::default(),
@@ -442,7 +445,12 @@ impl Session {
                 biased;
                 _ = self.done.cancelled() => return Err(ended()),
                 _ = cancel.cancelled() => Mode::Supervised,
-                m = a.choose_mode() => m.unwrap_or(Mode::Supervised),
+                m = a.choose_mode() => m.unwrap_or_else(|e| {
+                    if let Ok(CannotAsk(why)) = e.downcast() {
+                        let _ = self.cannot_ask.set(why);
+                    }
+                    Mode::Supervised
+                }),
             },
         };
         if self.has_ended() {
@@ -586,10 +594,20 @@ impl Session {
         self.id.get().map_or("", String::as_str)
     }
 
-    /// What the human supporter should know about how the PC was reached.
+    /// What the human supporter should know: about how the PC was reached, and
+    /// that they can't be asked anything, so that every change is refused.
     pub fn warning(&self) -> Option<String> {
-        let ip = self.impostor.get()?;
-        Some(format!("warning: {ip} in the local network answered for this code but failed to prove it"))
+        let reached = self
+            .impostor
+            .get()
+            .map(|ip| format!("warning: {ip} in the local network answered for this code but failed to prove it"));
+        let ask = self.cannot_ask.get().map(|why| {
+            format!("warning: the supporter can't be asked anything, so the session is Supervised and every change is refused: {why}")
+        });
+        match (reached, ask) {
+            (Some(a), Some(b)) => Some(format!("{a}; {b}")),
+            (a, b) => a.or(b),
+        }
     }
 
     /// Describes the PC and the session's mode, which [`Session::set_supervised`]

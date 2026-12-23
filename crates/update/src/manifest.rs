@@ -23,10 +23,18 @@ use ed25519_dalek::{Signature, Signer, SigningKey, VerifyingKey};
 use nh_core::version;
 use serde::{Deserialize, Serialize};
 
-/// The only product the helper installs updates for.
+/// The helper for Windows.
 pub const HELPER: &str = "helper-windows-amd64";
-/// The only product the supporter program installs.
+/// The supporter program for Windows.
 pub const SUPPORTER: &str = "supporter-windows-amd64";
+/// The helper for Linux.
+pub const HELPER_LINUX: &str = "helper-linux-amd64";
+/// The supporter program for Linux.
+pub const SUPPORTER_LINUX: &str = "supporter-linux-amd64";
+/// The only product the helper this was built into installs updates for.
+pub const HELPER_HERE: &str = if cfg!(windows) { HELPER } else { HELPER_LINUX };
+/// The only product the supporter program this was built into installs.
+pub const SUPPORTER_HERE: &str = if cfg!(windows) { SUPPORTER } else { SUPPORTER_LINUX };
 /// Put in front of the payload before it is signed, so the key signs nothing
 /// else by accident.
 const SIG_CONTEXT: &[u8] = b"nh-update-v1\n";
@@ -100,7 +108,7 @@ pub(crate) fn too_large() -> anyhow::Error {
 impl Manifest {
     /// Applies the rules every manifest follows.
     pub(crate) fn check(&self) -> anyhow::Result<()> {
-        if self.product != HELPER && self.product != SUPPORTER {
+        if ![HELPER, SUPPORTER, HELPER_LINUX, SUPPORTER_LINUX].contains(&self.product.as_str()) {
             bail!("update: unknown product {:?}", self.product);
         }
         version::parse(&self.version).with_context(|| format!("update: manifest version {:?}", self.version))?;

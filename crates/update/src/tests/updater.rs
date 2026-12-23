@@ -56,7 +56,7 @@ async fn rig() -> Rig {
 
 impl Rig {
     fn path(&self, name: &str) -> PathBuf {
-        self.dir.path().join(name)
+        self.dir.path().join(here(name))
     }
     fn deps(&self, current: &str) -> UpdaterDeps {
         let (sys, fails, shown) = (self.sys.clone(), self.watchdog_fails.clone(), self.shown.clone());
@@ -166,7 +166,7 @@ async fn loop_errors_no_key_and_cancel() {
 async fn no_relay() {
     let r = rig().await;
     let g = GitHub::new(NEW_BODY).await;
-    g.publish(HELPER, "1.2.0", NEW_BODY, &r.key);
+    g.publish(HELPER_HERE, "1.2.0", NEW_BODY, &r.key);
     r.set_pending(swap_to("1.1.0"));
     r.store.fail_saves("sharing violation");
     let (waits, store) = (Lines::default(), r.store.clone());
@@ -218,14 +218,14 @@ async fn applies() {
     r.clock.advance(Duration::from_secs(3600));
     fs::write(r.path("helper.new.exe"), "left over from an older try").unwrap();
     assert_eq!(r.check("1.0.0").await.unwrap(), Outcome::Applied);
-    assert_eq!(
-        r.sys.calls(),
-        [
+    assert_calls(
+        &r.sys,
+        &[
             "Remove helper.new.exe",
             "Copy helper.exe helper.old.exe",
             "Store.SaveJSON update.json",
-            "StartWatchdog helper.old.exe"
-        ]
+            "StartWatchdog helper.old.exe",
+        ],
     );
     assert!(r.lock.held());
     r.is("helper.new.exe", NEW_BODY);
@@ -374,8 +374,8 @@ async fn github_and_relay() {
         let g = GitHub::new(gh).await;
         match on_github {
             "" => {}
-            "bad" => g.publish(HELPER, "9.0.0", gh, &new_key().1),
-            v => g.publish(HELPER, v, gh, &r.key),
+            "bad" => g.publish(HELPER_HERE, "9.0.0", gh, &new_key().1),
+            v => g.publish(HELPER_HERE, v, gh, &r.key),
         }
         if !on_relay.is_empty() {
             r.relay.publish(on_relay, relay, &r.key);
@@ -398,7 +398,7 @@ async fn download_fallback() {
     for (on_relay, ok) in [("3.0.0", true), ("2.0.0", false)] {
         let r = rig().await;
         let g = GitHub::new(b"").await; // the file is missing
-        g.publish(HELPER, "3.0.0", NEW_BODY, &r.key);
+        g.publish(HELPER_HERE, "3.0.0", NEW_BODY, &r.key);
         r.publish(on_relay);
         let u = Updater::new(UpdaterDeps { github: Some(g.client()), ..r.deps("1.0.0") });
         assert_eq!(u.check(&CancellationToken::new()).await.is_ok(), ok, "{on_relay}");

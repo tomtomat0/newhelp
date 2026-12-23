@@ -5,23 +5,18 @@ use super::surfaces::Card;
 use super::sys::{from_wide_ptr, rect, size, size_of, system_fn, wide, Gdi, EMPTY};
 use super::system::{app_icon, current_palette, enable_visual_styles, message_font, small_icon_size, AppIcon};
 use super::tray::Tray;
+use crate::handle::{lock, Options, States, WindowHandle};
+use crate::metrics::scale;
 use crate::theme::{frame_attrs, Palette};
-use nh_core::CancellationToken;
-use std::any::Any;
 use std::cell::{Cell, RefCell};
-use std::collections::{BTreeSet, HashMap, VecDeque};
+use std::collections::{BTreeSet, HashMap};
 use std::ffi::c_void;
-use std::future::Future;
 use std::io;
-use std::marker::PhantomData;
-use std::pin::Pin;
 use std::ptr::null_mut;
 use std::rc::Rc;
 use std::sync::atomic::{AtomicU32, Ordering};
-use std::sync::{mpsc, Arc, Condvar, Mutex, MutexGuard, OnceLock};
-use std::task::{Context, Wake, Waker};
-use std::time::{Duration, Instant};
-use tokio::sync::oneshot;
+use std::sync::{Mutex, OnceLock};
+use std::time::Duration;
 use windows_sys::Win32::Foundation::{HWND, LPARAM, LRESULT, RECT, WPARAM};
 use windows_sys::Win32::Graphics::Gdi::{
     FillRect, GetMonitorInfoW, GetSysColorBrush, InvalidateRect, MonitorFromWindow, RedrawWindow, COLOR_WINDOW, HDC,
@@ -29,6 +24,7 @@ use windows_sys::Win32::Graphics::Gdi::{
 };
 use windows_sys::Win32::System::LibraryLoader::GetModuleHandleW;
 use windows_sys::Win32::System::Threading::GetCurrentThreadId;
+use windows_sys::Win32::UI::Input::KeyboardAndMouse::EnableWindow;
 use windows_sys::Win32::UI::WindowsAndMessaging::*;
 
 system_fn! {
@@ -49,11 +45,6 @@ const UIS_SET: usize = 1;
 const UISF_HIDEFOCUS: usize = 0x1;
 const UISF_HIDEACCEL: usize = 0x2;
 
-/// The value in `m`, also after a panic of another thread.
-pub(crate) fn lock<T: ?Sized>(m: &Mutex<T>) -> MutexGuard<'_, T> {
-    m.lock().unwrap_or_else(|e| e.into_inner())
-}
-
 /// Makes the process per-monitor DPI aware (version 2), so windows are drawn
 /// sharp at every scaling and follow a move to another monitor. Call it before
 /// creating any window. Errors (older Windows, or awareness already set) are
@@ -66,135 +57,41 @@ pub fn init_dpi() {
     }
 }
 
-/// `v` DIPs in pixels at `dpi`, rounded like MulDiv.
-pub(crate) fn scale(v: i32, dpi: u32) -> i32 {
-    let n = v * dpi as i32;
-    (if n >= 0 { n + 48 } else { n - 48 }) / 96
-}
-
-/// Describes a new window.
-#[derive(Clone, Debug, Default)]
-pub struct Options {
-    pub title: String,
-    /// The size of the client area in DIPs. It is smaller when the screen's work
-    /// area is, so lay out from [`Window::client_size`].
-    pub width: i32,
-    pub height: i32,
-    /// Keeps the window above other windows.
-    pub top_most: bool,
-    /// Makes Esc act like the close box.
-    pub esc_closes: bool,
-    /// Keeps the window hidden when [`Window::run`] starts.
-    pub hidden: bool,
-    /// Makes a window without title bar, close box or taskbar button, with a
-    /// thin border: a banner. Alt+F4 still closes it.
-    pub popup: bool,
-    /// Leaves out the minimize box (a dialog).
-    pub no_minimize: bool,
-}
-
-impl Options {
-    pub fn new(title: impl Into<String>, width: i32, height: i32) -> Options {
-        Options { title: title.into(), width, height, ..Options::default() }
-    }
-}
-
-type Job = Box<dyn FnOnce(&Window) + Send>;
-
-#[derive(Default)]
-struct Queue {
-    jobs: VecDeque<Job>,
-    destroyed: bool,
-}
-
-struct Shared {
+/// The part of a [`WindowHandle`] that knows Win32.
+pub(crate) struct Native {
     hwnd: isize,
     thread: u32,
-    queue: Mutex<Queue>,
-    destroyed: CancellationToken,
-    gone: Condvar, // with queue: destroyed was set
 }
 
-/// Reaches a [`Window`] from any thread or async task.
-#[derive(Clone)]
-pub struct WindowHandle(Arc<Shared>);
-
-impl WindowHandle {
-    /// Runs `f` on the window's thread. Closures posted from one thread run in
-    /// order. Once the window is destroyed this does nothing, and closures still
-    /// waiting then are dropped.
-    pub fn post(&self, f: impl FnOnce(&Window) + Send + 'static) {
-        {
-            let mut q = lock(&self.0.queue);
-            if q.destroyed {
-                drop(q); // f may run code when dropped
-                return;
-            }
-            q.jobs.push_back(Box::new(f));
-        }
+impl Native {
+    /// Has the window's thread run the queued closures.
+    pub fn wake(&self) {
         // SAFETY: no pointers; fails if the window is gone, whose jobs are
         // dropped then.
-        unsafe { PostMessageW(self.hwnd(), WM_RUN, 0, 0) };
+        unsafe { PostMessageW(self.hwnd as HWND, WM_RUN, 0, 0) };
     }
 
-    /// Runs `f` on the window's thread and waits for its result; `None` means the
-    /// window is gone and `f` did not finish. On the window's thread it runs `f`
-    /// at once. Don't call it from async code: see [`WindowHandle::call_async`].
-    pub fn call<R: Send + 'static>(&self, f: impl FnOnce(&Window) -> R + Send + 'static) -> Option<R> {
-        if self.on_window_thread() {
-            return self.window().map(|w| f(&w));
-        }
-        let (tx, rx) = mpsc::channel();
-        self.post(move |w| {
-            let _ = tx.send(f(w));
-        });
-        // If f is dropped without running, so is its sender.
-        rx.recv().ok()
+    pub fn on_thread(&self) -> bool {
+        // SAFETY: always succeeds.
+        unsafe { GetCurrentThreadId() == self.thread }
     }
 
-    /// Runs `f` on the window's thread and waits for its result; `None` means the
-    /// window is gone and `f` did not finish. If the future is dropped, `f` still
-    /// runs.
-    pub async fn call_async<R: Send + 'static>(&self, f: impl FnOnce(&Window) -> R + Send + 'static) -> Option<R> {
-        let (tx, rx) = oneshot::channel();
-        self.post(move |w| {
-            let _ = tx.send(f(w));
-        });
-        rx.await.ok()
+    /// The window, if it still exists and this is its thread.
+    pub fn window(&self) -> Option<Window> {
+        window_of(self.hwnd as HWND)
     }
 
-    /// Closes the window for good; [`Window::run`] then returns. It may be called
-    /// more than once.
+    /// Destroys the window, on its thread.
     pub fn destroy(&self) {
-        if !self.on_window_thread() {
-            return self.post(|w| w.destroy());
-        }
-        if !self.is_destroyed() {
-            // SAFETY: our own thread's window.
-            unsafe { DestroyWindow(self.hwnd()) };
-        }
+        // SAFETY: our own thread's window.
+        unsafe { DestroyWindow(self.hwnd as HWND) };
     }
+}
 
-    pub fn is_destroyed(&self) -> bool {
-        lock(&self.0.queue).destroyed
-    }
-
-    /// A token that is cancelled once the window is destroyed.
-    pub fn destroyed(&self) -> &CancellationToken {
-        &self.0.destroyed
-    }
-
-    /// Blocks until the window is destroyed. Don't call it on its thread.
-    pub fn wait_destroyed(&self) {
-        let mut q = lock(&self.0.queue);
-        while !q.destroyed {
-            q = self.0.gone.wait(q).unwrap_or_else(|e| e.into_inner());
-        }
-    }
-
+impl WindowHandle {
     /// The window's HWND, for Win32 calls this crate does not wrap.
     pub fn hwnd(&self) -> HWND {
-        self.0.hwnd as HWND
+        self.0.native.hwnd as HWND
     }
 
     /// The window's top-left corner in pixels (screen coordinates).
@@ -203,67 +100,21 @@ impl WindowHandle {
         (r.left, r.top)
     }
 
-    pub(crate) fn on_window_thread(&self) -> bool {
-        // SAFETY: always succeeds.
-        unsafe { GetCurrentThreadId() == self.0.thread }
-    }
-
-    /// The window, if it still exists and this is its thread.
-    fn window(&self) -> Option<Window> {
-        window_of(self.hwnd())
-    }
-
     pub(crate) fn is_minimized(&self) -> bool {
         // SAFETY: an invalid hwnd gives 0.
         unsafe { IsIconic(self.hwnd()) != 0 }
     }
-}
 
-/// Reaches the state a window's owner keeps on it ([`Window::bind`]) from any
-/// thread or async task: a [`WindowHandle`] (to which it dereferences) whose
-/// closures get the state.
-pub struct Ui<T: 'static> {
-    handle: WindowHandle,
-    slot: usize,
-    state: PhantomData<fn(&T)>,
-}
-
-impl<T> Clone for Ui<T> {
-    fn clone(&self) -> Self {
-        Ui { handle: self.handle.clone(), slot: self.slot, state: PhantomData }
-    }
-}
-
-impl<T> std::ops::Deref for Ui<T> {
-    type Target = WindowHandle;
-    fn deref(&self) -> &WindowHandle {
-        &self.handle
-    }
-}
-
-impl<T: 'static> Ui<T> {
-    /// Runs `f` with the state on the window's thread, as [`WindowHandle::post`].
-    pub fn post(&self, f: impl FnOnce(&Rc<T>) + Send + 'static) {
-        let slot = self.slot;
-        self.handle.post(move |w| {
-            if let Some(state) = w.state::<T>(slot) {
-                f(&state);
-            }
-        });
+    /// Lets the user use the window, or not while its dialog `_by` is open.
+    pub(crate) fn enable(&self, on: bool, _by: &WindowHandle) {
+        // SAFETY: no pointers.
+        unsafe { EnableWindow(self.hwnd(), on.into()) };
     }
 
-    /// Runs `f` with the state on the window's thread and waits for its result, as
-    /// [`WindowHandle::call`].
-    pub fn call<R: Send + 'static>(&self, f: impl FnOnce(&Rc<T>) -> R + Send + 'static) -> Option<R> {
-        let slot = self.slot;
-        self.handle.call(move |w| w.state::<T>(slot).map(|s| f(&s))).flatten()
-    }
-
-    /// Runs `f` with the state on the window's thread and waits for its result, as
-    /// [`WindowHandle::call_async`].
-    pub async fn call_async<R: Send + 'static>(&self, f: impl FnOnce(&Rc<T>) -> R + Send + 'static) -> Option<R> {
-        let slot = self.slot;
-        self.handle.call_async(move |w| w.state::<T>(slot).map(|s| f(&s))).await.flatten()
+    /// The window's rectangle on the screen and its monitor's work area, in
+    /// pixels.
+    pub(crate) fn place(&self) -> (RECT, Option<RECT>) {
+        (window_rect(self.hwnd()), work_area_of(self.hwnd()))
     }
 }
 
@@ -310,7 +161,7 @@ pub(crate) struct Inner {
     timers: RefCell<HashMap<usize, Rc<dyn Fn()>>>,
     next_timer: Cell<usize>,
     /// What `bind` keeps.
-    states: RefCell<Vec<Rc<dyn Any>>>,
+    pub states: States,
     /// Run when the window is gone.
     on_destroy: RefCell<Vec<Box<dyn FnOnce()>>>,
 }
@@ -441,14 +292,8 @@ impl Window {
             d => d,
         };
         let w = Window(Rc::new(Inner {
-            handle: WindowHandle(Arc::new(Shared {
-                hwnd: hwnd as isize,
-                // SAFETY: always succeeds.
-                thread: unsafe { GetCurrentThreadId() },
-                queue: Mutex::default(),
-                destroyed: CancellationToken::new(),
-                gone: Condvar::new(),
-            })),
+            // SAFETY: always succeeds.
+            handle: WindowHandle::new(Native { hwnd: hwnd as isize, thread: unsafe { GetCurrentThreadId() } }),
             hidden: o.hidden,
             esc_closes: o.esc_closes,
             style,
@@ -484,32 +329,6 @@ impl Window {
         Ok(w)
     }
 
-    /// Makes a window on a thread of its own: it creates the window, calls
-    /// `setup` there to add the controls and callbacks, binds the state `setup`
-    /// returns and runs the message loop. It returns once `setup` has run, with
-    /// the handle to the state and the thread, which ends once the window is
-    /// destroyed.
-    pub fn start<T: 'static>(
-        o: Options,
-        setup: impl FnOnce(&Window) -> Rc<T> + Send + 'static,
-    ) -> io::Result<(Ui<T>, std::thread::JoinHandle<()>)> {
-        let (tx, rx) = mpsc::channel();
-        let thread = std::thread::Builder::new().name("window".into()).spawn(move || {
-            let w = match Window::new(o) {
-                Ok(w) => w,
-                Err(e) => {
-                    let _ = tx.send(Err(e));
-                    return;
-                }
-            };
-            let ui = w.bind(setup(&w));
-            let _ = tx.send(Ok(ui));
-            w.run();
-        })?;
-        let ui = rx.recv().map_err(|_| io::Error::other("the window's thread ended"))??;
-        Ok((ui, thread))
-    }
-
     /// Shows the window (unless [`Options::hidden`]) and handles its messages until
     /// it is destroyed.
     pub fn run(&self) {
@@ -533,31 +352,9 @@ impl Window {
         }
     }
 
-    /// Keeps `state` with the window until it is destroyed and returns a handle
-    /// that gives closures from other threads access to it.
-    pub fn bind<T: 'static>(&self, state: Rc<T>) -> Ui<T> {
-        let mut states = self.0.states.borrow_mut();
-        states.push(state);
-        Ui { handle: self.handle().clone(), slot: states.len() - 1, state: PhantomData }
-    }
-
-    fn state<T: 'static>(&self, slot: usize) -> Option<Rc<T>> {
-        let state = self.0.states.borrow().get(slot)?.clone();
-        state.downcast().ok()
-    }
-
     /// The handle other threads reach the window with.
     pub fn handle(&self) -> &WindowHandle {
         &self.0.handle
-    }
-
-    /// Closes the window for good; `run` then returns.
-    pub fn destroy(&self) {
-        self.handle().destroy();
-    }
-
-    pub fn is_destroyed(&self) -> bool {
-        self.handle().is_destroyed()
     }
 
     /// Sets what happens when the user closes the window (the close box, Alt+F4,
@@ -583,67 +380,22 @@ impl Window {
         drop(old);
     }
 
+    /// Makes the window an owned one: it stays above `owner` and goes with it.
+    pub(crate) fn set_owner(&self, owner: &WindowHandle) {
+        // SAFETY: a window handle, as this index takes.
+        unsafe { SetWindowLongPtrW(self.hwnd(), GWLP_HWNDPARENT, owner.hwnd() as isize) };
+    }
+
+    /// Ends the message loop around this window's: call it when `run` returned
+    /// because the outer loop's window was destroyed.
+    pub(crate) fn quit_outer_loop(&self) {
+        // SAFETY: always succeeds.
+        unsafe { PostQuitMessage(0) };
+    }
+
     /// Runs `f` when the window is destroyed.
     pub(crate) fn on_destroy(&self, f: impl FnOnce() + 'static) {
         self.0.on_destroy.borrow_mut().push(Box::new(f));
-    }
-
-    /// Runs `f` once on this thread after `delay` (never before it). It is
-    /// dropped if the window is destroyed first.
-    pub fn after(&self, delay: Duration, f: impl FnOnce() + 'static) {
-        let Some(due) = Instant::now().checked_add(delay) else { return };
-        let f = Cell::new(Some(f));
-        let (w, id) = (Rc::downgrade(&self.0), self.new_timer_id());
-        self.set_timer(id, delay, move || {
-            let Some(w) = w.upgrade().map(Window) else { return };
-            let left = due.saturating_duration_since(Instant::now());
-            if !left.is_zero() {
-                w.arm_timer(id, left);
-                return;
-            }
-            w.kill_timer(id);
-            if let Some(f) = f.take() {
-                f();
-            }
-        });
-    }
-
-    /// Runs `f` once on this thread when `token` is cancelled (at once, from the
-    /// message loop, if it is already). It is dropped if the window is destroyed
-    /// first.
-    pub fn on_cancelled(&self, token: &CancellationToken, f: impl FnOnce() + 'static) {
-        struct Watch {
-            cancelled: RefCell<Pin<Box<dyn Future<Output = ()>>>>,
-            waker: RefCell<Option<Waker>>,
-            f: Cell<Option<Box<dyn FnOnce()>>>,
-        }
-        impl Watch {
-            fn check(&self) {
-                let Some(waker) = self.waker.borrow().clone() else { return };
-                let done = self.cancelled.borrow_mut().as_mut().poll(&mut Context::from_waker(&waker)).is_ready();
-                if done {
-                    self.waker.take();
-                    if let Some(f) = self.f.take() {
-                        f();
-                    }
-                }
-            }
-        }
-        /// Has the watch look again on the window's thread.
-        struct Notify(Ui<Watch>);
-        impl Wake for Notify {
-            fn wake(self: Arc<Self>) {
-                self.0.post(|w| w.check());
-            }
-        }
-        let watch = Rc::new(Watch {
-            cancelled: RefCell::new(Box::pin(token.clone().cancelled_owned())),
-            waker: RefCell::default(),
-            f: Cell::new(Some(Box::new(f))),
-        });
-        let notify = Arc::new(Notify(self.bind(watch.clone())));
-        watch.waker.replace(Some(notify.clone().into()));
-        notify.wake();
     }
 
     pub(crate) fn new_timer_id(&self) -> usize {
@@ -656,7 +408,7 @@ impl Window {
         self.arm_timer(id, interval);
     }
 
-    fn arm_timer(&self, id: usize, interval: Duration) {
+    pub(crate) fn arm_timer(&self, id: usize, interval: Duration) {
         let ms = interval.as_nanos().div_ceil(1_000_000).min(USER_TIMER_MAXIMUM.into()) as u32;
         // SAFETY: our window; no callback.
         unsafe { SetTimer(self.hwnd(), id, ms, None) };
@@ -964,18 +716,6 @@ impl Window {
 
     // --- messages ---
 
-    /// Runs the closures posted so far. They are taken one by one, so when one
-    /// runs a nested message loop (a dialog) the ones after it run there.
-    fn run_queue(&self) {
-        let queue = &self.handle().0.queue;
-        let mut n = lock(queue).jobs.len();
-        while n > 0 {
-            let Some(f) = lock(queue).jobs.pop_front() else { return };
-            f(self);
-            n -= 1;
-        }
-    }
-
     /// Handles the user closing the window.
     fn close(&self) {
         let on_close = self.0.on_close.borrow().clone();
@@ -988,15 +728,11 @@ impl Window {
     /// Runs when the window is gone: it stops `post`, removes the tray icon and
     /// lets go of everything that may refer back to the window.
     fn cleanup(&self) {
-        let shared = &self.handle().0;
-        let jobs = {
-            let mut q = lock(&shared.queue);
-            q.destroyed = true;
-            std::mem::take(&mut q.jobs)
-        };
+        let (handle, hwnd) = (self.handle(), self.hwnd() as isize);
+        let jobs = handle.close_queue();
         self.remove_tray();
-        WINDOWS.with(|m| m.borrow_mut().remove(&shared.hwnd));
-        lock(&ALL_WINDOWS).remove(&shared.hwnd);
+        WINDOWS.with(|m| m.borrow_mut().remove(&hwnd));
+        lock(&ALL_WINDOWS).remove(&hwnd);
         // From here on code runs that may use the window: nothing is borrowed.
         for f in self.0.on_destroy.take() {
             f();
@@ -1012,8 +748,7 @@ impl Window {
         self.0.tray.release();
         let states = self.0.states.take();
         drop((jobs, controls, callbacks, states));
-        shared.destroyed.cancel();
-        shared.gone.notify_all();
+        handle.announce_gone();
     }
 
     /// Handles a message; `None` leaves it to DefWindowProc.

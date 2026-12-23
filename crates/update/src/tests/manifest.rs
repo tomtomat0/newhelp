@@ -39,6 +39,14 @@ fn products() {
     assert!(verify(&supporter, &public, HELPER).is_err());
     assert!(verify(&helper, &public, SUPPORTER).is_err());
     assert!(verify(&supporter, &public, SUPPORTER).is_ok());
+    // Nor one for one system the other's.
+    for product in [HELPER_LINUX, SUPPORTER_LINUX] {
+        let linux = sign(&Manifest { product: product.into(), ..good() }, &key).unwrap();
+        for other in [HELPER, SUPPORTER, HELPER_LINUX, SUPPORTER_LINUX] {
+            assert_eq!(verify(&linux, &public, other).is_ok(), other == product);
+        }
+    }
+    assert!([HELPER, HELPER_LINUX].contains(&HELPER_HERE) && [SUPPORTER, SUPPORTER_LINUX].contains(&SUPPORTER_HERE));
     assert!(sign(&Manifest { product: "other".into(), ..good() }, &key).is_err());
 }
 

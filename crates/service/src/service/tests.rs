@@ -411,7 +411,7 @@ impl Supporter {
     }
 
     async fn run_script(&self, note: &str) {
-        let env = self.request(t::RUN, json!({"script": "Get-Date", "note": note})).await;
+        let env = self.request(t::RUN, json!({"script": "x", "shell": proto::Shell::HERE, "note": note})).await;
         assert_eq!(env.typ, t::RESULT, "{env:?}");
     }
 

@@ -1,7 +1,7 @@
 [
  {
   "name": "connect",
-  "description": "Connect to a helpee's PC using the 8-digit code they read to you, or to a PC with permanent access by its name or ID (see list_devices; nobody needs to be at the PC). The helpee must allow it in the helper window; the human supporter chooses Supervised or Auto mode. The result gives the helpee's language (lang) to write notes in.",
+  "description": "Connect to a helpee's PC (Windows or Linux) using the 8-digit code they read to you, or to a PC with permanent access by its name or ID (see list_devices; nobody needs to be at the PC). The helpee must allow it in the helper window; the human supporter chooses Supervised or Auto mode. The result gives the helpee's language (lang) to write notes in, and what the PC runs scripts with (shell): powershell is a Windows PC, for run_powershell; bash is a Linux PC, for run_shell.",
   "inputSchema": {
    "type": "object",
    "properties": {
@@ -30,6 +30,10 @@
     "os_version": {
      "type": "string"
     },
+    "shell": {
+     "type": "string",
+     "description": "what the PC runs scripts with: powershell (a Windows PC, use run_powershell), bash (a Linux PC, use run_shell) or unknown (this supporter is too old for the PC); empty if there is no session"
+    },
     "lang": {
      "type": "string"
     },
@@ -49,10 +53,12 @@
        "type": "string"
       },
       "sid": {
-       "type": "string"
+       "type": "string",
+       "description": "the user's SID (Windows) or user ID number (Linux)"
       },
       "profile": {
-       "type": "string"
+       "type": "string",
+       "description": "the user's folder (Linux: their home)"
       }
      },
      "required": [
@@ -89,6 +95,7 @@
     "computer",
     "user",
     "os_version",
+    "shell",
     "lang",
     "mode",
     "permanent",
@@ -191,7 +198,7 @@
     },
     "path": {
      "type": "string",
-     "description": "absolute local path of the folder, such as C:\\Users"
+     "description": "absolute local path of the folder, such as C:\\Users on Windows or /home on Linux"
     },
     "note": {
      "type": "string",
@@ -293,7 +300,7 @@
  },
  {
   "name": "list_sessions",
-  "description": "List the open sessions.",
+  "description": "List the open sessions, each with its PC and what that runs scripts with (shell).",
   "inputSchema": {
    "type": "object",
    "additionalProperties": false
@@ -318,6 +325,10 @@
        "user": {
         "type": "string"
        },
+       "shell": {
+        "type": "string",
+        "description": "powershell (use run_powershell), bash (use run_shell) or unknown"
+       },
        "mode": {
         "type": "string"
        },
@@ -329,6 +340,7 @@
        "id",
        "computer",
        "user",
+       "shell",
        "mode",
        "started"
       ],
@@ -344,7 +356,7 @@
  },
  {
   "name": "read_file",
-  "description": "Read a file on the helpee's PC; no approval needed. Returns up to max_bytes (default 64 KiB, at most 1 MiB) starting at offset. encoding says how content is given: utf-8 (the chunk is UTF-8 text; a leading BOM is removed), utf-16 (the chunk starts with a UTF-16 BOM; decoded to text), or base64 (anything else, such as binary data or a chunk that cuts a character in two). bytes is the number of file bytes returned: while eof is false, use offset+bytes as the next offset to continue. Paths must be absolute local paths such as C:\\Windows\\win.ini; UNC, device paths and alternate data streams are refused (use run_powershell for those).",
+  "description": "Read a file on the helpee's PC; no approval needed. Returns up to max_bytes (default 64 KiB, at most 1 MiB) starting at offset. encoding says how content is given: utf-8 (the chunk is UTF-8 text; a leading BOM is removed), utf-16 (the chunk starts with a UTF-16 BOM; decoded to text), or base64 (anything else, such as binary data or a chunk that cuts a character in two). bytes is the number of file bytes returned: while eof is false, use offset+bytes as the next offset to continue. Paths must be absolute local paths, such as C:\\Windows\\win.ini on a Windows PC or /etc/fstab on a Linux PC (no ~ or $HOME); on Windows, UNC, device paths and alternate data streams are refused (use run_powershell for those).",
   "inputSchema": {
    "type": "object",
    "properties": {
@@ -354,7 +366,7 @@
     },
     "path": {
      "type": "string",
-     "description": "absolute local path of the file, such as C:\\Windows\\win.ini"
+     "description": "absolute local path of the file, such as C:\\Windows\\win.ini on Windows or /etc/fstab on Linux"
     },
     "offset": {
      "type": "integer",
@@ -493,7 +505,7 @@
  },
  {
   "name": "run_powershell",
-  "description": "Run a Windows PowerShell 5.1 script as administrator on the helpee's PC. In Supervised mode, scripts that may change the PC wait for the human supporter's approval. Output is UTF-8; each stream is capped at 1 MiB, and both are cut further (truncated is set) if the result would not fit in one message.",
+  "description": "Run a Windows PowerShell 5.1 script as administrator on the helpee's Windows PC; for a Linux PC (shell is bash in connect's result) use run_shell. In Supervised mode, scripts that may change the PC wait for the human supporter's approval. Output is UTF-8; each stream is capped at 1 MiB, and both are cut further (truncated is set) if the result would not fit in one message.",
   "inputSchema": {
    "type": "object",
    "properties": {
@@ -504,6 +516,68 @@
     "script": {
      "type": "string",
      "description": "the PowerShell script"
+    },
+    "timeout_sec": {
+     "type": "integer",
+     "description": "timeout in seconds (default 120, at most 3600)"
+    },
+    "note": {
+     "type": "string",
+     "description": "optional; a few plain words in the helpee's language (see connect's lang) shown in the helpee's activity list"
+    }
+   },
+   "required": [
+    "session",
+    "script"
+   ],
+   "additionalProperties": false
+  },
+  "outputSchema": {
+   "type": "object",
+   "properties": {
+    "stdout": {
+     "type": "string"
+    },
+    "stderr": {
+     "type": "string"
+    },
+    "exit_code": {
+     "type": "integer"
+    },
+    "truncated": {
+     "type": "boolean"
+    },
+    "timed_out": {
+     "type": "boolean"
+    },
+    "duration_ms": {
+     "type": "integer"
+    }
+   },
+   "required": [
+    "stdout",
+    "stderr",
+    "exit_code",
+    "truncated",
+    "timed_out",
+    "duration_ms"
+   ],
+   "additionalProperties": false
+  }
+ },
+ {
+  "name": "run_shell",
+  "description": "Run a bash script on the helpee's Linux PC; for a Windows PC (shell is powershell in connect's result) use run_powershell. It runs with /bin/bash as root, unless connect's result names another user, without a terminal: use the options that keep a program from asking (apt-get -y, systemctl --no-pager) and no sudo. In Supervised mode, scripts that may change the PC wait for the human supporter's approval. Output is UTF-8; each stream is capped at 1 MiB, and both are cut further (truncated is set) if the result would not fit in one message.",
+  "inputSchema": {
+   "type": "object",
+   "properties": {
+    "session": {
+     "type": "string",
+     "description": "session ID from connect, such as s1"
+    },
+    "script": {
+     "type": "string",
+     "description": "the bash script"
     },
     "timeout_sec": {
      "type": "integer",
@@ -576,7 +650,7 @@
  },
  {
   "name": "system_info",
-  "description": "Get an overview of the helpee's PC as one JSON object: Windows version, hardware, memory, disks, network, devices with problems, Defender and more; no approval needed. It takes a few seconds; a section that could not be read is null and named under errors.",
+  "description": "Get an overview of the helpee's PC as one JSON object: the Windows version or Linux distribution, hardware, memory, disks, network, problems and more; no approval needed. It takes a few seconds; a section that could not be read is null and named under errors.",
   "inputSchema": {
    "type": "object",
    "properties": {
@@ -601,7 +675,7 @@
  },
  {
   "name": "write_file",
-  "description": "Create or replace a file on the helpee's PC with content: utf-8 text (default) or base64 for any bytes, at most 2 MiB. The parent folder must exist; the file is replaced in one step. In Supervised mode every write waits for the human supporter's approval. Paths must be absolute local paths such as C:\\Users\\Public\\notes.txt.",
+  "description": "Create or replace a file on the helpee's PC with content: utf-8 text (default) or base64 for any bytes, at most 2 MiB. The parent folder must exist; the file is replaced in one step. In Supervised mode every write waits for the human supporter's approval. Paths must be absolute local paths, such as C:\\Users\\Public\\notes.txt on a Windows PC or /home/oma/notes.txt on a Linux PC (no ~ or $HOME). Content is written as it is: a Linux PC wants LF line ends.",
   "inputSchema": {
    "type": "object",
    "properties": {
@@ -611,7 +685,7 @@
     },
     "path": {
      "type": "string",
-     "description": "absolute local path of the file, such as C:\\Users\\Public\\notes.txt"
+     "description": "absolute local path of the file, such as C:\\Users\\Public\\notes.txt on Windows or /home/oma/notes.txt on Linux"
     },
     "content": {
      "type": "string",

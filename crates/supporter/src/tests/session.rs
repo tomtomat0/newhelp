@@ -1,7 +1,7 @@
 //! One session: its start, requests, approval, and what ends or stops it.
 
 use crate::{client::Session, error::Error, testing::*, Options};
-use nh_core::proto::{self, cap, typ, Envelope, Mode};
+use nh_core::proto::{self, cap, typ, Envelope, Hello, Mode, Shell};
 use serde_json::json;
 use std::{sync::Arc, time::Duration};
 
@@ -106,7 +106,7 @@ async fn helpee_does_not_answer() {
 /// Whatever goes wrong with asking is a no.
 #[tokio::test]
 async fn asking_fails_closed() {
-    use crate::approval::{Approval, Approver, PermanentRequest};
+    use crate::approval::{Approval, Approver, CannotAsk, PermanentRequest};
     struct Broken;
     #[async_trait::async_trait]
     impl Approver for Broken {
@@ -120,6 +120,19 @@ async fn asking_fails_closed() {
             anyhow::bail!("no screen")
         }
     }
+    struct NoScreen;
+    #[async_trait::async_trait]
+    impl Approver for NoScreen {
+        async fn choose_mode(&self) -> anyhow::Result<Mode> {
+            Err(CannotAsk("no screen; do this".into()).into())
+        }
+        async fn approve(&self, _: &Approval) -> anyhow::Result<bool> {
+            Err(CannotAsk("no screen; do this".into()).into())
+        }
+        async fn confirm_permanent(&self, _: &PermanentRequest) -> anyhow::Result<bool> {
+            Err(CannotAsk("no screen; do this".into()).into())
+        }
+    }
     let desk = Desk::new(Human::new(Mode::Auto, true));
     for approver in [None, Some(Arc::new(Broken) as Arc<dyn Approver>)] {
         let c = crate::Client::new(Options { approver, files: desk.files.clone(), ..Default::default() });
@@ -130,8 +143,33 @@ async fn asking_fails_closed() {
         assert!(matches!(s.run(&go_on(), "Restart-Service x", LIMIT, "").await, Err(Error::ApprovalDeclined)));
         pc.expect(typ::RUN).await;
         assert!(matches!(s.request_permanent(&go_on(), "Office", "").await, Err(Error::NotConfirmed)));
-        assert!(pc.quiet());
+        assert!(pc.quiet() && s.warning().is_none());
     }
+
+    // If nothing can be asked at all, everybody is told why.
+    let c = crate::Client::new(Options {
+        approver: Some(Arc::new(NoScreen)),
+        audit: Some(Box::new(desk.log.clone())),
+        files: desk.files.clone(),
+        ..Default::default()
+    });
+    let (ours, theirs) = channels().await;
+    let mut pc = Pc::serve(theirs, helpful());
+    let s = Session::new(c, ours).start(&go_on(), Duration::from_secs(5), false).await.unwrap();
+    assert_eq!(s.hello().mode, Mode::Supervised);
+    let w = s.warning().unwrap();
+    assert!(w.contains("every change is refused") && w.ends_with("no screen; do this"), "{w}");
+    s.run(&go_on(), "Get-Date", LIMIT, "").await.unwrap();
+    let cannot = |e: Error| assert!(matches!(&e, Error::CannotAsk(why) if why == "no screen; do this"), "{e}");
+    cannot(s.run(&go_on(), "Restart-Service x", LIMIT, "").await.unwrap_err());
+    cannot(s.write_file(&go_on(), r"C:\x", b"", "").await.unwrap_err());
+    cannot(s.request_permanent(&go_on(), "Office", "").await.unwrap_err());
+    for want in [typ::RUN, typ::RUN, typ::WRITE_FILE] {
+        pc.expect(want).await;
+    }
+    assert!(pc.quiet());
+    let last = desk.log.lines("run").pop().unwrap();
+    assert_eq!((&last["approval"], &last["exit_code"]), (&json!("declined"), &json!(null)));
 }
 
 #[tokio::test]
@@ -163,6 +201,67 @@ async fn approval_of_a_script() {
     let field = |k: &str| runs.iter().map(|r| r[k].as_str().unwrap_or("-").to_string()).collect::<Vec<_>>();
     assert_eq!(field("approval"), ["not_needed", "given", "declined"]);
     assert_eq!(field("error"), ["-", "-", "the supporter did not approve this change"]);
+}
+
+/// A script in the wrong language is refused before anything is sent and
+/// anybody is asked, for both kinds of PC and for one from the future.
+#[tokio::test]
+async fn scripts_in_the_wrong_language() {
+    let shells = [Shell::PowerShell, Shell::Bash, Shell::Unknown];
+    for pc_shell in shells {
+        let desk = Desk::new(Human::new(Mode::Supervised, true));
+        let (_m, s, mut pc) = desk.session(helpful_on(hello_of(pc_shell))).await;
+        pc.expect(typ::START).await;
+        for shell in shells {
+            let r = s.run_in(&go_on(), shell, "Restart x", LIMIT, "").await;
+            if shell == pc_shell && shell != Shell::Unknown {
+                assert_eq!(r.unwrap().stdout, "ran Restart x");
+                let asked = desk.human.asked.lock().unwrap().pop().unwrap();
+                assert_eq!(asked.shell, shell);
+                for approved in [String::new(), proto::script_hash("Restart x")] {
+                    let run: proto::Run = pc.expect(typ::RUN).await.parse().unwrap();
+                    assert_eq!((run.shell, run.approved_sha256), (shell, approved));
+                }
+            } else {
+                assert!(matches!(r, Err(Error::WrongShell { pc }) if pc == pc_shell));
+            }
+            assert!(pc.quiet() && desk.human.asked.lock().unwrap().is_empty());
+        }
+        // Whoever types it knows the PC; an unknown one runs nothing.
+        assert_eq!(s.run(&go_on(), "x", LIMIT, "").await.is_ok(), pc_shell != Shell::Unknown);
+        let runs = desk.log.lines("run");
+        assert_eq!(runs.len(), 4, "every one is recorded");
+        assert_eq!((&runs[0]["shell"], &runs[1]["shell"]), (&json!(null), &json!("bash")));
+    }
+}
+
+/// The PC says no as well, if the supporter's side got it wrong.
+#[tokio::test]
+async fn the_pc_refuses_too() {
+    let desk = Desk::new(Human::new(Mode::Auto, true));
+    let mut answers = helpful_on(hello_of(Shell::Bash));
+    let (_m, s, _pc) = desk
+        .session(move |e| match e.typ.as_str() {
+            typ::START => Some((typ::HELLO, json!(Hello { mode: Mode::Auto, ..hello_of(Shell::PowerShell) }))),
+            _ => answers(e),
+        })
+        .await;
+    let e = s.run(&go_on(), "Get-Date", LIMIT, "").await.unwrap_err();
+    assert_eq!(e.to_string(), format!("helper: {}", proto::ERR_WRONG_SHELL));
+}
+
+#[tokio::test]
+async fn approval_of_a_file_on_linux() {
+    let desk = Desk::new(Human::new(Mode::Supervised, true));
+    let (_m, s, mut pc) = desk.session(helpful_on(hello_of(Shell::Bash))).await;
+    let path = r"/home/oma/a\b/../hosts.txt";
+    s.write_file(&go_on(), path, b"x\n", "").await.unwrap();
+    let a = desk.human.asked.lock().unwrap().pop().unwrap();
+    assert_eq!((a.path.as_str(), a.shell, a.computer.as_str()), (path, Shell::Bash, "oma-linux"));
+    pc.expect(typ::WRITE_FILE).await;
+    let sent: proto::WriteFile = pc.expect(typ::WRITE_FILE).await.parse().unwrap();
+    assert_eq!((sent.path.as_str(), sent.approved_sha256), (path, proto::write_hash(path, b"x\n")));
+    assert_eq!(desk.log.lines("write_file")[0]["path"], path);
 }
 
 #[tokio::test]

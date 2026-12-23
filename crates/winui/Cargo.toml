@@ -5,10 +5,21 @@ edition.workspace = true
 license-file.workspace = true
 publish = false
 
-[target.'cfg(windows)'.dependencies]
+[dependencies]
 image.workspace = true
 nh-core.workspace = true
 tokio.workspace = true
+
+[target.'cfg(not(windows))'.dependencies]
+fontdb.workspace = true
+futures-util.workspace = true
+harfrust.workspace = true
+rustix = { workspace = true, features = ["event", "process", "system", "thread"] }
+skrifa.workspace = true
+x11rb = { workspace = true, features = ["cursor", "image", "randr", "resource_manager", "xkb"] }
+zbus.workspace = true
+
+[target.'cfg(windows)'.dependencies]
 windows-sys = { workspace = true, features = [
     "Win32_Foundation",
     "Win32_Graphics_Gdi",
@@ -28,3 +39,6 @@ windows-sys = { workspace = true, features = [
 
 [dev-dependencies]
 image.workspace = true
+
+[target.'cfg(not(windows))'.dev-dependencies]
+x11rb = { workspace = true, features = ["xtest"] }

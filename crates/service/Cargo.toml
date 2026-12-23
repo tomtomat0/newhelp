@@ -25,7 +25,14 @@ tokio-util.workspace = true
 
 [dev-dependencies]
 ed25519-dalek.workspace = true
+tempfile.workspace = true
 tokio = { workspace = true, features = ["test-util"] }
+
+[target.'cfg(not(windows))'.dependencies]
+libc.workspace = true
+rustix = { workspace = true, features = ["fs", "process", "thread"] }
+x11rb = { workspace = true, features = ["screensaver"] }
+zbus.workspace = true
 
 [target.'cfg(windows)'.dependencies]
 windows-sys = { workspace = true, features = [

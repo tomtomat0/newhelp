@@ -96,6 +96,31 @@ fn sign_and_verify() {
     assert!(code == 1 && err.contains("not a release key file") && !err.contains("secret-looking"));
 }
 
+/// The Linux programs have products of their own, which nothing else is taken
+/// for.
+#[test]
+fn linux_products() {
+    let d = Dir::new();
+    let (key, public) = d.keygen("keys");
+    let (exe, man) = (d.write("program", "pretend program"), d.path("m.json"));
+    let args = ["sign", "--key", &key, "--exe", &exe, "--version", "1.4.0", "--out", &man];
+    let sign = |more: &[&str]| call(&[&args, more].concat());
+    let verify = |product: &str| call(&["verify", "--pub", &public, "--manifest", &man, "--product", product]);
+    assert_eq!(sign(&["--product", "helper-linux"]).0, 0);
+    let (code, out, _) = verify("helper-linux");
+    assert!(code == 0 && out.starts_with("OK: helper-linux-amd64 version 1.4.0"), "{out}");
+    assert!(out.contains("url /v1/update/helper-linux-amd64"), "{out}");
+    for other in ["helper", "supporter", "supporter-linux"] {
+        assert_eq!(verify(other).0, 1, "{other}");
+    }
+    let url = "https://example.com/supporter-linux-amd64";
+    assert_eq!(sign(&["--product", "supporter-linux", "--url", url]).0, 0);
+    assert!(verify("supporter-linux").1.starts_with("OK: supporter-linux-amd64 "));
+    assert_eq!((verify("supporter").0, verify("helper-linux").0), (1, 1));
+    let (code, _, err) = sign(&["--product", "supporter-linux"]);
+    assert!(code == 1 && err.contains("needs --url"), "{err}");
+}
+
 /// The release workflow's way: the secret key only ever goes through stdout
 /// and an environment variable.
 #[test]

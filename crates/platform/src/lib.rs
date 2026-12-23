@@ -6,6 +6,8 @@
 pub mod device;
 pub mod firewall;
 pub mod install;
+#[cfg(not(windows))]
+pub mod linuxutil;
 pub mod testing;
 #[cfg(windows)]
 pub mod winutil;

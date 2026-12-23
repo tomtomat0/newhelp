@@ -89,6 +89,9 @@ fn pairing(supporter: &str, note: &str, replaces: &str) -> Pairing {
 
 #[test]
 fn allow() {
+    if !nh_winui::testing::screen() {
+        return;
+    }
     let t = open("en", Duration::ZERO);
     assert_eq!(t.on(|v| v.end.kind()), ButtonKind::Secondary);
     for allow in [true, false] {
@@ -114,6 +117,9 @@ fn allow() {
 /// can't consent; Deny works at once.
 #[test]
 fn allow_waits() {
+    if !nh_winui::testing::screen() {
+        return;
+    }
     assert_eq!((ALLOW_DELAY, PERMANENT_ALLOW_DELAY), (Duration::from_secs(1), Duration::from_secs(2)));
     let delay = Duration::from_millis(300);
     let t = open("en", delay);
@@ -139,6 +145,9 @@ fn allow_waits() {
 
 #[test]
 fn closing() {
+    if !nh_winui::testing::screen() {
+        return;
+    }
     let t = open("de", Duration::ZERO);
     t.ui.activity(Connected, "Tom");
     let asked = t.ask_allow("Tom", Mode::Auto);
@@ -162,6 +171,9 @@ fn closing() {
 
 #[test]
 fn screen_view() {
+    if !nh_winui::testing::screen() {
+        return;
+    }
     let t = open("en", Duration::ZERO);
     t.on(|v| {
         assert!(!v.screen.is_enabled() && !v.screen.is_checked());
@@ -208,6 +220,9 @@ fn screen_view() {
 
 #[test]
 fn activity_in_german() {
+    if !nh_winui::testing::screen() {
+        return;
+    }
     let t = open("de", Duration::ZERO);
     let asked = t.ask_allow("Tom", Mode::Auto);
     t.on(|v| {
@@ -265,6 +280,9 @@ fn activity_in_german() {
 
 #[test]
 fn supporter_text_is_made_printable() {
+    if !nh_winui::testing::screen() {
+        return;
+    }
     let t = open("en", Duration::ZERO);
     let name = format!("Tom\x1b[2J\u{202e}\r\n{}", "x".repeat(200));
     let asked = t.ask_allow(&name, Mode::Supervised);
@@ -281,6 +299,9 @@ fn supporter_text_is_made_printable() {
 
 #[test]
 fn codes() {
+    if !nh_winui::testing::screen() {
+        return;
+    }
     let t = open("en", Duration::ZERO);
     t.ui.status("connecting");
     let shown = |code: &str, reach| {
@@ -323,6 +344,9 @@ fn t_en(key: &'static str) -> String {
 
 #[test]
 fn finished() {
+    if !nh_winui::testing::screen() {
+        return;
+    }
     let busy = |supporter: &str| Err(ClientError::Serve(ServeError::PcBusy { supporter: supporter.into() }));
     let down = || Err(ClientError::RelayUnreachable(RelayError::Conn("refused".into())));
     for (lang, result, want) in [
@@ -355,13 +379,17 @@ fn finished() {
 /// and counts only with Allow.
 #[test]
 fn permanent() {
+    if !nh_winui::testing::screen() {
+        return;
+    }
     let t = open("en", Duration::ZERO);
     t.ui.activity(Connected, "Tom");
     for (tick, allow) in [(false, true), (true, true), (true, false)] {
         let asked = t.ask_permanent(pairing("Tom", "", ""));
         t.on(move |v| {
             assert_eq!(v.perm_question.text(), "Let Tom connect to this PC later, even when you're not here?");
-            assert_eq!(v.perm_body.text(), "Tom will be able to fix problems on this PC without you, also with changes made without asking first. You'll see an icon in the taskbar while this is on, and a summary of what was done. You can turn it off at any time.");
+            let icon = if cfg!(windows) { "an icon in the taskbar" } else { "a NewHelp icon on the screen" };
+            assert_eq!(v.perm_body.text(), format!("Tom will be able to fix problems on this PC without you, also with changes made without asking first. You'll see {icon} while this is on, and a summary of what was done. You can turn it off at any time."));
             assert_eq!(v.perm_honest.text(), "Screen view only governs screenshots: with administrator rights, Tom can do anything on this PC. Only allow this for someone you trust.");
             assert_eq!(v.perm_screen.text(), "Also allow screen view when I'm not there");
             assert!(!v.perm_note.is_visible() && !v.perm_replaces.is_visible() && !v.prompt.is_visible());
@@ -402,6 +430,9 @@ fn permanent() {
 
 #[test]
 fn permanent_in_german() {
+    if !nh_winui::testing::screen() {
+        return;
+    }
     let t = open("de", Duration::ZERO);
     t.ui.activity(Connected, "Tom");
     let long = "Wolfgang ".repeat(9);
@@ -440,6 +471,9 @@ fn permanent_in_german() {
 /// window, even on a screen about 520 DIPs high at 200 %.
 #[test]
 fn layout() {
+    if !nh_winui::testing::screen() {
+        return;
+    }
     let long: String = "Wolfgang ".repeat(14).chars().take(80).collect();
     let note: String = "Drucker einrichten ".repeat(22).chars().take(80).collect();
     /// The tight form is at most 500 DIPs high.
@@ -493,6 +527,9 @@ fn layout() {
 
 #[test]
 fn position() {
+    if !nh_winui::testing::screen() {
+        return;
+    }
     let at = Some(At { x: 120, y: 80 });
     let ui = Running::start(CodeWindow::destroy, move || {
         CodeWindow::open_with("en", true, at, true, Duration::ZERO, Duration::ZERO)

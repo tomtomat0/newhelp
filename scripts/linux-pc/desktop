@@ -1,0 +1,15 @@
+#!/bin/sh
+# An X server that lets only oma in, as on a PC, and a window manager.
+export DISPLAY=:0 XAUTHORITY="$XDG_RUNTIME_DIR/xauth" DBUS_SESSION_BUS_ADDRESS="unix:path=$XDG_RUNTIME_DIR/bus"
+python3 - "$XAUTHORITY" <<'PY'
+import os, struct, sys
+def field(b): return struct.pack('>H', len(b)) + b
+os.umask(0o077)
+with open(sys.argv[1], 'wb') as f:  # family "any"
+    f.write(struct.pack('>H', 0xFFFF) + b''.join(map(field, [b'', b'0', b'MIT-MAGIC-COOKIE-1', os.urandom(16)])))
+PY
+Xvfb :0 -screen 0 1280x960x24 -nolisten tcp -auth "$XAUTHORITY" &
+until xdpyinfo >/dev/null 2>&1; do sleep 0.2; done
+xsetroot -solid '#3b6ea5' 2>/dev/null
+env > "$XDG_RUNTIME_DIR/desktop.env"
+exec openbox

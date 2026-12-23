@@ -1,25 +1,33 @@
-//! `supporter shell`: PowerShell typed by hand.
+//! `supporter shell`: PowerShell or bash typed by hand, whichever the PC runs.
 
-use nh_core::{proto::RunResult, CancellationToken};
+use nh_core::{
+    proto::{self, RunResult},
+    CancellationToken,
+};
 use std::{
     io::{self, BufRead, BufReader, Read, Write},
     sync::Arc,
     time::Duration,
 };
 use supporter::{Error, Session};
-use tokio::sync::mpsc::{self, Receiver};
+use tokio::sync::mpsc::{self, Receiver, UnboundedSender};
 
 const TIMEOUT: Duration = Duration::from_secs(120);
 
 /// What the shell needs of a [`Session`].
 #[async_trait::async_trait]
 pub trait Shell {
+    /// What the PC's scripts are written in.
+    fn language(&self) -> proto::Shell;
     async fn run(&self, cancel: &CancellationToken, script: &str) -> supporter::Result<RunResult>;
     async fn end(&self);
 }
 
 #[async_trait::async_trait]
 impl Shell for Arc<Session> {
+    fn language(&self) -> proto::Shell {
+        self.hello().shell
+    }
     async fn run(&self, cancel: &CancellationToken, script: &str) -> supporter::Result<RunResult> {
         Session::run(self, cancel, script, TIMEOUT, "").await
     }
@@ -28,14 +36,31 @@ impl Shell for Arc<Session> {
     }
 }
 
+/// Lines that are read only when the shell asks for one: while a script runs,
+/// what is typed on the terminal may be the answer to its approval.
+pub struct Lines {
+    wanted: UnboundedSender<()>,
+    lines: Receiver<String>,
+}
+
+impl Lines {
+    /// The next line; `None` at the end.
+    async fn next(&mut self) -> Option<String> {
+        // Fails once the input has ended; the last line may still be there.
+        let _ = self.wanted.send(());
+        self.lines.recv().await
+    }
+}
+
 /// The lines of `input`, read on a thread of its own, since a read can't be
 /// given up.
-pub fn lines(input: impl Read + Send + 'static) -> Receiver<String> {
-    let (tx, rx) = mpsc::channel(1);
+pub fn lines(input: impl Read + Send + 'static) -> Lines {
+    let (tx, lines) = mpsc::channel(1);
+    let (wanted, mut asked) = mpsc::unbounded_channel();
     std::thread::spawn(move || {
         let mut input = BufReader::new(input);
         let mut line = vec![];
-        while input.read_until(b'\n', &mut line).is_ok_and(|n| n > 0) {
+        while asked.blocking_recv().is_some() && input.read_until(b'\n', &mut line).is_ok_and(|n| n > 0) {
             let s = String::from_utf8_lossy(&line);
             let s = s.strip_suffix('\n').unwrap_or(&s);
             if tx.blocking_send(s.strip_suffix('\r').unwrap_or(s).into()).is_err() {
@@ -44,7 +69,7 @@ pub fn lines(input: impl Read + Send + 'static) -> Receiver<String> {
             line.clear();
         }
     });
-    rx
+    Lines { wanted, lines }
 }
 
 /// Runs the scripts that come in `lines` on `s`. A script ends with a line
@@ -54,7 +79,7 @@ pub fn lines(input: impl Read + Send + 'static) -> Receiver<String> {
 /// a cancelled run is still stopping, ends the session. The session is always
 /// ended on return.
 pub async fn repl(
-    mut lines: Receiver<String>,
+    mut lines: Lines,
     out: &mut dyn Write,
     s: &impl Shell,
     mut interrupts: Receiver<()>,
@@ -65,21 +90,24 @@ pub async fn repl(
 }
 
 async fn session(
-    lines: &mut Receiver<String>,
+    lines: &mut Lines,
     out: &mut dyn Write,
     s: &impl Shell,
     interrupts: &mut Receiver<()>,
 ) -> io::Result<()> {
+    let language = s.language();
     writeln!(
         out,
-        r#"Type PowerShell. End a script with a line containing only "." or an empty line. "exit" ends the session."#
+        r#"Type {}. End a script with a line containing only "." or an empty line. "exit" ends the session."#,
+        language.name()
     )?;
+    let prompt = if language == proto::Shell::Bash { "bash> " } else { "PS> " };
     let mut script: Vec<String> = vec![];
     loop {
-        write!(out, "{}", if script.is_empty() { "PS> " } else { "... " })?;
+        write!(out, "{}", if script.is_empty() { prompt } else { "... " })?;
         out.flush()?;
         let line = tokio::select! {
-            l = lines.recv() => l,
+            l = lines.next() => l,
             Some(()) = interrupts.recv() => return writeln!(out),
         };
         let Some(line) = line else {
@@ -165,6 +193,7 @@ mod tests {
     /// Answers with what `answer` makes of a script; one called "wait" runs
     /// until it is cancelled, "stuck" even longer.
     struct Fake {
+        language: proto::Shell,
         ran: Mutex<Vec<String>>,
         answer: fn(&str) -> supporter::Result<RunResult>,
         started: mpsc::Sender<()>,
@@ -172,6 +201,9 @@ mod tests {
 
     #[async_trait::async_trait]
     impl Shell for Fake {
+        fn language(&self) -> proto::Shell {
+            self.language
+        }
         async fn run(&self, cancel: &CancellationToken, script: &str) -> supporter::Result<RunResult> {
             self.ran.lock().unwrap().push(script.into());
             if script == "wait" || script == "stuck" {
@@ -191,8 +223,16 @@ mod tests {
     }
 
     async fn play(input: &'static str, answer: fn(&str) -> supporter::Result<RunResult>) -> (Vec<String>, String) {
+        play_in(proto::Shell::PowerShell, input, answer).await
+    }
+
+    async fn play_in(
+        language: proto::Shell,
+        input: &'static str,
+        answer: fn(&str) -> supporter::Result<RunResult>,
+    ) -> (Vec<String>, String) {
         let (started, _keep) = mpsc::channel(9);
-        let f = Fake { ran: Mutex::default(), answer, started };
+        let f = Fake { language, ran: Mutex::default(), answer, started };
         let (_tx, rx) = mpsc::channel(1);
         let mut out = vec![];
         repl(lines(input.as_bytes()), &mut out, &f, rx).await.unwrap();
@@ -216,6 +256,31 @@ mod tests {
         assert!(out.contains("PS> PS> PS> ... [Get-Date]\nstderr: a\nstderr: b\n(output truncated)\n(timed out)\nexit code 3\nPS> ... ... ... "), "{out}");
         let (ran, _) = play("pending", ok).await;
         assert_eq!(ran, ["pending", "<end>"]);
+        assert!(out.starts_with("Type PowerShell. End a script"), "{out}");
+        let (ran, out) = play_in(proto::Shell::Bash, "ls\n\n", ok).await;
+        assert_eq!(ran, ["ls", "<end>"]);
+        assert!(out.starts_with("Type bash. End a script") && out.contains("\nbash> ... [ls]\n"), "{out}");
+    }
+
+    /// Nothing is read ahead: what is typed while a script runs is not the
+    /// shell's.
+    #[tokio::test]
+    async fn lines_are_read_when_asked_for() {
+        struct Input(std::sync::mpsc::Sender<()>);
+        impl Read for Input {
+            fn read(&mut self, buf: &mut [u8]) -> io::Result<usize> {
+                let _ = self.0.send(());
+                buf[..2].copy_from_slice(b"x\n");
+                Ok(2)
+            }
+        }
+        let (tx, reads) = std::sync::mpsc::channel();
+        let mut l = lines(Input(tx));
+        for n in [0, 1, 1] {
+            tokio::time::sleep(Duration::from_millis(50)).await;
+            assert_eq!(reads.try_iter().count(), n);
+            assert_eq!(l.next().await.as_deref(), Some("x"));
+        }
     }
 
     #[tokio::test]
@@ -240,8 +305,14 @@ mod tests {
     #[tokio::test]
     async fn interrupts() {
         let (started, mut running) = mpsc::channel(9);
-        let f = Fake { ran: Mutex::default(), answer: |_| Ok(RunResult::default()), started };
+        let f = Fake {
+            language: proto::Shell::PowerShell,
+            ran: Mutex::default(),
+            answer: |_| Ok(RunResult::default()),
+            started,
+        };
         let (lines_in, lines) = mpsc::channel(9);
+        let lines = Lines { wanted: mpsc::unbounded_channel().0, lines };
         let (interrupt, rx) = mpsc::channel(1);
         let mut out = vec![];
         let drive = async {
@@ -263,8 +334,14 @@ mod tests {
 
         // At an idle prompt.
         let (started, _r) = mpsc::channel(1);
-        let f = Fake { ran: Mutex::default(), answer: |_| Ok(RunResult::default()), started };
+        let f = Fake {
+            language: proto::Shell::PowerShell,
+            ran: Mutex::default(),
+            answer: |_| Ok(RunResult::default()),
+            started,
+        };
         let (_lines_in, lines) = mpsc::channel(1);
+        let lines = Lines { wanted: mpsc::unbounded_channel().0, lines };
         let (interrupt, rx) = mpsc::channel(1);
         interrupt.send(()).await.unwrap();
         repl(lines, &mut vec![], &f, rx).await.unwrap();

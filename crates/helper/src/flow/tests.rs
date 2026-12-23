@@ -73,19 +73,24 @@ fn start(s: &SetupWindow, prompt: &Prompt, installed: bool, install_here: Option
 /// The start screen stays and says why; the next click asks again.
 #[test]
 fn prompt_declined() {
+    if !nh_winui::testing::screen() {
+        return;
+    }
     let (s, prompt) = (open(), Prompt::new(Some(Declined)));
     let flow = start(&s, &prompt, false, None);
-    let click = |n: usize, want: &'static str| {
+    let click = |n: usize, want: &str| {
         wait_for("no prompt", || !flow.elevator.busy.load(SeqCst));
         s.show_notice("");
         s.press_choice(0);
-        wait_for("the notice", || s.notice() == i18n::t("en", want));
+        wait_for("the notice", || s.notice() == want);
         assert_eq!((prompt.count(), s.page()), (n, Page::Start));
     };
-    click(1, "admin_needed");
-    click(2, "admin_needed");
+    let declined = i18n::t("en", "admin_needed");
+    click(1, declined);
+    click(2, declined);
     *prompt.next.lock().unwrap() = None;
-    click(3, "error_generic");
+    let why = if cfg!(windows) { i18n::t("en", "error_generic") } else { "Something went wrong: boom" };
+    click(3, why);
     let args = prompt.calls.lock().unwrap()[0].clone();
     assert_eq!(args[..4], ["--relay", "ws://x", "--started", "--at"]);
 
@@ -97,6 +102,9 @@ fn prompt_declined() {
 
 #[test]
 fn install_asks_first() {
+    if !nh_winui::testing::screen() {
+        return;
+    }
     let (s, prompt) = (open(), Prompt::new(Some(Declined)));
     start(&s, &prompt, false, None);
     s.press_choice(1);
@@ -122,6 +130,9 @@ fn install_asks_first() {
 /// With administrator rights already, nothing is started again.
 #[test]
 fn started_with_rights() {
+    if !nh_winui::testing::screen() {
+        return;
+    }
     let prompt = Prompt::new(Some(Started));
     let s = open();
     let flow = start(&s, &prompt, false, Some(Arc::new(|| panic!("Install ran on Help"))));
@@ -145,6 +156,9 @@ fn started_with_rights() {
 /// starts the program once and closes the window.
 #[test]
 fn install_wizard() {
+    if !nh_winui::testing::screen() {
+        return;
+    }
     let s = open();
     let (runs, opened) = (Arc::new(AtomicUsize::new(0)), Arc::new(AtomicUsize::new(0)));
     let (run, open) = (runs.clone(), opened.clone());
@@ -179,6 +193,9 @@ fn install_wizard() {
 
 #[test]
 fn uninstall_asks_first() {
+    if !nh_winui::testing::screen() {
+        return;
+    }
     let (s, prompt) = (open(), Prompt::new(Some(Declined)));
     confirm_uninstall(&prompt.elevator(&s));
     wait_page(&s, Page::UninstallConfirm);
@@ -193,6 +210,9 @@ fn uninstall_asks_first() {
 /// removal worked.
 #[test]
 fn last_step_after_closing() {
+    if !nh_winui::testing::screen() {
+        return;
+    }
     for (removed, finished, code, failures) in [(true, true, 0, 0), (false, true, 1, 0), (true, false, 1, 1)] {
         let s = open();
         let wizard = Wizard::uninstall(s.clone(), "en", r"C:\ProgramData\NewHelp", move |progress| {

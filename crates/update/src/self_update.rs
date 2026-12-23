@@ -28,9 +28,11 @@ const TRIAL_TIMEOUT: Duration = Duration::from_secs(30);
 /// it takes its place.
 pub const VERSION_ARG: &str = "version";
 
-/// The names previous programs are kept under. There are several because one
+/// The names previous programs are kept under on Windows. There are several
+/// because one
 /// that still runs keeps its file: a supporter started days ago must not block
 /// every later update.
+#[cfg(windows)]
 const OLD_TAGS: [&str; 4] = ["old", "old2", "old3", "old4"];
 
 /// Looks at the new program or its manifest; it may block.
@@ -40,7 +42,8 @@ pub type Ready = Arc<dyn Fn(&Manifest) -> Result<(), UpdateError> + Send + Sync>
 /// Updates the running program in place, for the supporter and for an
 /// installed helper with no service (the service has [`crate::Updater`] and
 /// its watchdog). Windows lets a running program's file be renamed, so the new
-/// one takes its name and is used from the next start on.
+/// one takes its name and is used from the next start on. Linux lets it be
+/// replaced in one step, with the same effect.
 #[derive(Clone)]
 pub struct SelfUpdate {
     pub clients: Vec<Client>,
@@ -75,6 +78,7 @@ impl SelfUpdate {
 
     /// Removes the previous programs that no longer run and returns a free
     /// name for the next one.
+    #[cfg(windows)]
     fn clear_old(&self) -> anyhow::Result<PathBuf> {
         let mut free = None;
         for p in OLD_TAGS.map(|t| self.name(t)) {
@@ -85,6 +89,46 @@ impl SelfUpdate {
         free.ok_or_else(|| anyhow!("update: several previous versions of this program still run"))
     }
 
+    /// Puts `new` in the place of the running program.
+    #[cfg(windows)]
+    fn swap(&self, new: &Path) -> Result<(), UpdateError> {
+        let old = self.clear_old()?;
+        // Windows has no way to replace a running program's file in one step.
+        // If the PC loses power between these two, the program is under its
+        // old name.
+        fs::rename(&self.exe, &old)?;
+        if let Err(e) = fs::rename(new, &self.exe) {
+            let mut errors = vec![e.into()];
+            errors.extend(fs::rename(&old, &self.exe).err().map(Into::into));
+            return Err(UpdateError::Sources(errors));
+        }
+        Ok(())
+    }
+
+    /// Puts `new` in the place of the running program, whose owner it gets:
+    /// root may be updating a user's program.
+    #[cfg(not(windows))]
+    fn swap(&self, new: &Path) -> Result<(), UpdateError> {
+        use std::os::unix::fs::MetadataExt;
+        let owner = |p: &Path| fs::symlink_metadata(p).map(|m| (m.uid(), m.gid()));
+        let old = owner(&self.exe)?;
+        if owner(new)? != old {
+            std::os::unix::fs::lchown(new, Some(old.0), Some(old.1))?;
+        }
+        Ok(crate::replace_file(new, &self.exe)?)
+    }
+
+    /// An error if this user can't replace the program: it is in a folder that
+    /// belongs to someone else, or on a medium that can't be written to.
+    #[cfg(not(windows))]
+    fn can_swap(&self) -> anyhow::Result<()> {
+        use rustix::fs::{accessat, Access, AtFlags, CWD};
+        let dir = self.exe.parent().unwrap_or(Path::new("/"));
+        accessat(CWD, dir, Access::WRITE_OK | Access::EXEC_OK, AtFlags::EACCESS)
+            .map_err(io::Error::from)
+            .with_context(|| format!("update: this user can't replace programs in {}", dir.display()))
+    }
+
     /// Installs a newer version if there is one and returns it. If anything
     /// fails, or `cancel` ends it, the program stays as it was.
     pub async fn run(&self, cancel: &CancellationToken) -> Result<Option<String>, UpdateError> {
@@ -93,12 +137,15 @@ impl SelfUpdate {
 
     async fn update(&self, cancel: &CancellationToken) -> Result<Option<String>, UpdateError> {
         let Some(key) = &self.key else { return Ok(None) };
-        let old = self.clear_old()?;
+        #[cfg(windows)]
+        self.clear_old()?;
         let found = latest(&self.clients, key, self.product, &self.log).await?;
         let m = &found[0].manifest;
         if !decide(m, self.current, "") || file_matches(&self.exe, &m.sha256, m.size).is_ok() {
             return Ok(None); // not newer, or another process of this program has done it
         }
+        #[cfg(not(windows))]
+        self.can_swap()?;
         // Left by an update that was cut short. It can't be trusted to be whole.
         let new = self.name("new");
         remove(&new)?;
@@ -122,15 +169,7 @@ impl SelfUpdate {
         if cancel.is_cancelled() {
             return Err(cancelled());
         }
-        // Windows has no way to replace a running program's file in one step.
-        // If the PC loses power between these two, the program is under its
-        // old name.
-        fs::rename(&self.exe, &old)?;
-        if let Err(e) = fs::rename(&new, &self.exe) {
-            let mut errors = vec![e.into()];
-            errors.extend(fs::rename(&old, &self.exe).err().map(Into::into));
-            return Err(UpdateError::Sources(errors));
-        }
+        self.swap(&new)?;
         Ok(Some(m.version))
     }
 
@@ -172,7 +211,19 @@ async fn try_version(exe: &Path) -> anyhow::Result<()> {
     cmd.arg(VERSION_ARG).stdin(Stdio::null()).stdout(Stdio::null()).stderr(Stdio::null()).kill_on_drop(true);
     #[cfg(windows)]
     cmd.creation_flags(windows_sys::Win32::System::Threading::CREATE_NO_WINDOW);
-    let status = tokio::time::timeout(TRIAL_TIMEOUT, cmd.status()).await.context("it does not end")??;
+    let run = async {
+        loop {
+            match cmd.status().await {
+                // Something this process starts just now still has the file
+                // open, for the moment until it runs.
+                Err(e) if e.kind() == io::ErrorKind::ExecutableFileBusy => {
+                    tokio::time::sleep(Duration::from_millis(20)).await;
+                }
+                r => return r,
+            }
+        }
+    };
+    let status = tokio::time::timeout(TRIAL_TIMEOUT, run).await.context("it does not end")??;
     ensure!(status.success(), "{status}");
     Ok(())
 }

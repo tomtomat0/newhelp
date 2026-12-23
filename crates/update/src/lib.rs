@@ -21,7 +21,7 @@ pub use client::{decide, http_client, Client};
 pub use clock::{Clock, SystemClock};
 pub use files::{file_matches, replace_file, start_watchdog};
 pub use latest::{github, latest, manifest_name, Found};
-pub use manifest::{Manifest, HELPER, SUPPORTER};
+pub use manifest::{Manifest, HELPER, HELPER_HERE, HELPER_LINUX, SUPPORTER, SUPPORTER_HERE, SUPPORTER_LINUX};
 pub use self_update::{Ready, SelfUpdate, Try, VERSION_ARG};
 pub use system::{Files, Scm, SystemFiles};
 pub use updater::{

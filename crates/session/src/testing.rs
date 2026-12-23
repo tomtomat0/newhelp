@@ -1,11 +1,11 @@
-//! Fakes for the tests: the helpee, PowerShell and a supporter at the other
+//! Fakes for the tests: the helpee, the shell and a supporter at the other
 //! end of a session. Tests run with tokio's clock paused, so time passes only
 //! while everything waits.
 
 use crate::*;
 use async_trait::async_trait;
 use nh_core::{
-    proto::{self, typ, Envelope, Hello, Mode},
+    proto::{self, typ, Envelope, Hello, Mode, Shell},
     secure::{handshake, Channel, Role},
     transport::{pipe, DynConn},
     CancellationToken,
@@ -177,7 +177,7 @@ impl Executor for FakeExec {
                 }
             }
         }
-        self.result.lock().unwrap().clone().map_err(|e| ExecError::Io("start PowerShell", std::io::Error::other(e)))
+        self.result.lock().unwrap().clone().map_err(|e| ExecError::Io("start the shell", std::io::Error::other(e)))
     }
 }
 
@@ -210,6 +210,11 @@ pub struct Harness {
     pub ui: Arc<FakeUi>,
     pub exec: Arc<FakeExec>,
     pub cls: Arc<FakeClassifier>,
+}
+
+/// A script in this system's language, with nothing else set.
+pub fn run_here(script: &str) -> proto::Run {
+    proto::Run { script: script.into(), shell: Shell::HERE, ..Default::default() }
 }
 
 pub fn fakes() -> (Arc<FakeUi>, Arc<FakeExec>, Arc<FakeClassifier>, Deps) {
@@ -272,7 +277,7 @@ impl Harness {
     }
 
     pub async fn run(&self, id: &str, script: &str) {
-        self.send(typ::RUN, id, &proto::Run { script: script.into(), ..Default::default() }).await;
+        self.send(typ::RUN, id, &run_here(script)).await;
     }
 
     pub async fn recv(&self) -> Envelope {

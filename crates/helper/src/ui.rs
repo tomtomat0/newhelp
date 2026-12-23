@@ -28,6 +28,16 @@ pub fn message(text: &str, icon: DialogIcon) {
     nh_winui::message(None, TITLE, text, icon, false);
 }
 
+/// Shows how to call this program: in the terminal, on Linux, if it was started
+/// there.
+pub fn usage(text: &str) {
+    #[cfg(not(windows))]
+    if std::io::IsTerminal::is_terminal(&std::io::stderr()) {
+        return eprintln!("{}", text.trim_end());
+    }
+    message(text, DialogIcon::Error);
+}
+
 #[cfg(test)]
 pub mod testing {
     use nh_winui::Window;

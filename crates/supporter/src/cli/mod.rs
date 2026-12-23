@@ -8,7 +8,9 @@ mod update;
 use anyhow::{bail, Context, Result};
 use nh_core::{
     flags::{FlagError, Flags, Parsed},
-    lan, version, CancellationToken,
+    lan,
+    proto::Shell,
+    version, CancellationToken,
 };
 use std::{
     io::{BufRead, Write},
@@ -20,7 +22,7 @@ use supporter::{
     config::{Config, Files},
     keys, mcp,
     ui::{self, DialogApprover},
-    Client, Manager, Options, Relay,
+    Client, Error, Manager, Options, Relay,
 };
 
 const USAGE: &str = "\
@@ -40,7 +42,8 @@ Usage:
       given. --no-lan connects through the relay only.
   supporter shell CODE|NAME [--no-lan]
       Connect with the helpee's code, or by the name or ID of a PC with
-      permanent access, and run PowerShell interactively.
+      permanent access, and run PowerShell (Windows) or bash (Linux)
+      interactively.
   supporter nearby
       List the PCs in the local network that wait with a code.
   supporter init [--relay URL --token TOKEN] [--name NAME]
@@ -268,6 +271,10 @@ async fn shell(files: &Files, args: &[String]) -> Result<()> {
     println!("Connected to {} (user {}) in {} mode.", h.computer, h.user, h.mode);
     if let Some(w) = s.warning() {
         println!("{w}");
+    }
+    if h.shell == Shell::Unknown {
+        end_all(&m).await;
+        return Err(Error::WrongShell { pc: h.shell }.into());
     }
     let r = repl::repl(repl::lines(std::io::stdin()), &mut std::io::stdout(), &s, interrupted).await;
     end_all(&m).await;

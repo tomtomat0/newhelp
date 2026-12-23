@@ -110,6 +110,7 @@ impl Palette {
     }
 
     /// The palette for the system's state.
+    #[cfg(any(windows, test))]
     pub(crate) fn choose(high_contrast: bool, apps_light: bool, sys: impl Fn(i32) -> u32) -> Palette {
         if high_contrast {
             Palette::high_contrast(sys)
@@ -169,17 +170,22 @@ impl TextStyle {
     }
 }
 
+#[cfg(any(windows, test))]
 const FACE_DISPLAY: &str = "Segoe UI Variable Display";
+#[cfg(any(windows, test))]
 const FACE_TEXT: &str = "Segoe UI Variable Text";
+#[cfg(any(windows, test))]
 pub(crate) const FACE_FALLBACK: &str = "Segoe UI";
 /// Segoe UI's semibold face on Windows 10, used instead of a synthesised
 /// weight 600 when Segoe UI Variable is missing.
+#[cfg(any(windows, test))]
 const FACE_SEMIBOLD: &str = "Segoe UI Semibold";
 
 /// The face and weight for `spec`: its fixed face, else the Segoe UI Variable
 /// face, else Segoe UI. Without Segoe UI Variable, semibold (600) styles use
 /// the "Segoe UI Semibold" face at normal weight, so GDI does not synthesise
 /// the weight from Segoe UI. `has` reports whether a face is installed.
+#[cfg(any(windows, test))]
 pub(crate) fn choose_font(spec: &StyleSpec, mut has: impl FnMut(&str) -> bool) -> (&'static str, i32) {
     if let Some(face) = spec.face {
         return (face, spec.weight);
@@ -195,16 +201,22 @@ pub(crate) fn choose_font(spec: &StyleSpec, mut has: impl FnMut(&str) -> bool) -
 }
 
 // DWM window attributes.
+#[cfg(any(windows, test))]
 const DWMWA_USE_IMMERSIVE_DARK_MODE: u32 = 20;
+#[cfg(any(windows, test))]
 const DWMWA_WINDOW_CORNER_PREFERENCE: u32 = 33;
+#[cfg(any(windows, test))]
 const DWMWA_CAPTION_COLOR: u32 = 35;
+#[cfg(any(windows, test))]
 const DWMWCP_ROUND: u32 = 2;
+#[cfg(any(windows, test))]
 const DWMWA_COLOR_DEFAULT: u32 = 0xFFFF_FFFF;
 
 /// The frame's DWM attributes and their values for `p`: dark caption in dark
 /// mode, rounded corners, and a caption in the background colour, or the
 /// system's caption colour in high contrast (so switching high contrast on
 /// while a window is open resets it).
+#[cfg(any(windows, test))]
 pub(crate) fn frame_attrs(p: &Palette) -> [(u32, u32); 3] {
     [
         (DWMWA_USE_IMMERSIVE_DARK_MODE, p.dark.into()),

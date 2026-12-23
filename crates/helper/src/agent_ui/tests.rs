@@ -2,7 +2,10 @@
 
 use super::*;
 use chrono::{Local, TimeZone};
-use nh_winui::{testing, MenuItem, Palette, TrayIcon};
+use nh_winui::{
+    testing::{self, User},
+    MenuItem, Palette, TrayIcon,
+};
 use std::sync::mpsc;
 
 const SOON: Duration = Duration::from_secs(10);
@@ -148,6 +151,9 @@ fn summary(supporter: &str, lines: Vec<String>) -> Summary {
 
 #[test]
 fn tray_and_banner_follow_the_status() {
+    if !nh_winui::testing::screen() {
+        return;
+    }
     let p = part("en", Duration::ZERO);
     let w = p.windows();
     p.ui.set_status(Status { supporter: "Tom\x1b[2J".into(), ..tom() });
@@ -177,10 +183,7 @@ fn tray_and_banner_follow_the_status() {
     p.ui.set_status(Status { connected: true, mode: Some(Mode::Auto), ..tom() });
     wait(&w.banner, |b| b.mode.text() == "changes without asking" && !b.screen.is_checked());
     // Alt+F4 does not close it.
-    // SAFETY: WM_CLOSE carries no pointers.
-    unsafe {
-        windows_sys::Win32::UI::WindowsAndMessaging::PostMessageW(w.banner.hwnd(), 0x0010, 0, 0);
-    }
+    testing::act(&w.banner, User::Close);
     assert!(on(&w.banner, |b| b.shown.get()));
     p.ui.set_status(tom());
     wait(&w.banner, |b| !b.shown.get());
@@ -188,6 +191,9 @@ fn tray_and_banner_follow_the_status() {
 
 #[test]
 fn german() {
+    if !nh_winui::testing::screen() {
+        return;
+    }
     let p = part("de", Duration::ZERO);
     let w = p.windows();
     p.ui.set_status(tom());
@@ -214,6 +220,9 @@ fn german() {
 /// With a long name, at 100 % and 200 %.
 #[test]
 fn nothing_overlaps() {
+    if !nh_winui::testing::screen() {
+        return;
+    }
     let long = "Wolfgang ".repeat(14)[..120].to_string();
     for dpi in [96, 192] {
         let mut p = part("de", Duration::ZERO);
@@ -248,6 +257,9 @@ fn nothing_overlaps() {
 /// session ending closes it without acting.
 #[test]
 fn end_confirmation() {
+    if !nh_winui::testing::screen() {
+        return;
+    }
     let p = part("en", Duration::ZERO);
     let click_end = || on(&p.windows().banner, |b| b.end.click());
     click_end(); // not connected: nothing to end
@@ -288,6 +300,9 @@ fn end_confirmation() {
 
 #[test]
 fn questions() {
+    if !nh_winui::testing::screen() {
+        return;
+    }
     let p = part("en", Duration::ZERO);
     let a = &p.windows().activity;
     for yes in [true, false] {
@@ -325,8 +340,7 @@ fn questions() {
     p.ui.set_status(tom());
     assert!(!p.rt.block_on(asked).unwrap());
     let asked = ask_screen("");
-    // SAFETY: WM_CLOSE carries no pointers.
-    unsafe { windows_sys::Win32::UI::WindowsAndMessaging::PostMessageW(a.hwnd(), 0x0010, 0, 0) };
+    testing::act(a, User::Close);
     assert!(!p.rt.block_on(asked).unwrap());
     assert!(!on(a, |a| a.shown.get()));
     ask_screen("").abort();
@@ -335,6 +349,9 @@ fn questions() {
 
 #[test]
 fn allow_is_disabled_at_first() {
+    if !nh_winui::testing::screen() {
+        return;
+    }
     let p = part("en", Duration::from_secs(3600));
     let ui = p.ui.clone();
     let _asked = p.rt.spawn(async move { ui.ask_allow("", Mode::Supervised).await });
@@ -346,6 +363,9 @@ fn allow_is_disabled_at_first() {
 
 #[test]
 fn summary_of_a_missed_session() {
+    if !nh_winui::testing::screen() {
+        return;
+    }
     let p = part("en", Duration::ZERO);
     let lines =
         vec!["09:05  Session started with Tom (changes need approval).".into(), "09:10  Checked: disk\x1b".into()];
@@ -389,6 +409,9 @@ fn summary_of_a_missed_session() {
 
 #[test]
 fn times_in_the_summary() {
+    if !nh_winui::testing::screen() {
+        return;
+    }
     let at = |d, h| Local.with_ymd_and_hms(2026, 3, d, h, 7, 0).unwrap().to_utc();
     assert_eq!(summary::when("en", at(5, 9), None), "5 Mar 2026, 09:07");
     assert_eq!(summary::when("de", at(5, 9), None), "05.03.2026, 09:07");
@@ -399,6 +422,9 @@ fn times_in_the_summary() {
 /// The menu asks before it turns off, and the result is told.
 #[test]
 fn turning_off() {
+    if !nh_winui::testing::screen() {
+        return;
+    }
     let p = part("en", Duration::ZERO);
     p.ui.set_status(tom());
     for yes in [false, true] {
@@ -434,6 +460,9 @@ fn turning_off() {
 
 #[test]
 fn activity_and_off() {
+    if !nh_winui::testing::screen() {
+        return;
+    }
     let p = part("en", Duration::ZERO);
     let w = p.windows();
     p.ui.add_activity("10:00  Checked: disk\x1b");
@@ -453,6 +482,9 @@ fn activity_and_off() {
 
 #[test]
 fn fallback_tray() {
+    if !nh_winui::testing::screen() {
+        return;
+    }
     let _one = one_at_a_time();
     let dialogs = hook_dialogs();
     for (lang, tip, menu, info) in [

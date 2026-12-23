@@ -1,7 +1,8 @@
 //! Pictures of windows and checks of their layout, for tests and screenshots.
 
 use super::sys::{rect, size, size_of, system_fn, Gdi, Selected, WindowDc, EMPTY};
-use super::window::{window_rect, Window, WindowHandle};
+use super::window::window_rect;
+use crate::WindowHandle;
 use std::io;
 use std::path::Path;
 use std::ptr::null_mut;
@@ -145,28 +146,6 @@ fn same_rect(a: &[u8], b: &[u8], width: usize, r: &RECT) -> bool {
 /// Whether nothing was drawn into a bitmap filled with SENTINEL.
 fn unpainted(bgra: &[u8]) -> bool {
     bgra.as_chunks::<4>().0.iter().all(|px| px[..3] == SENTINEL[..3])
-}
-
-/// The visible controls' layout problems: for each pair whose rectangles intersect,
-/// `A|B` with their texts, and for each that is not entirely inside the client area,
-/// `A|window`. Cards are not controls and never count.
-pub fn overlaps(w: &Window) -> Vec<String> {
-    let (cw, ch) = w.client_size();
-    let visible: Vec<_> = w.controls().into_iter().filter(|c| c.is_visible()).collect();
-    let mut out = Vec::new();
-    for (i, a) in visible.iter().enumerate() {
-        let (ax, ay, acx, acy) = a.rect();
-        if ax < 0 || ay < 0 || ax + acx > cw || ay + acy > ch {
-            out.push(format!("{}|window", a.text()));
-        }
-        for b in &visible[i + 1..] {
-            let (bx, by, bcx, bcy) = b.rect();
-            if ax < bx + bcx && bx < ax + acx && ay < by + bcy && by < ay + acy {
-                out.push(format!("{}|{}", a.text(), b.text()));
-            }
-        }
-    }
-    out
 }
 
 #[cfg(test)]

@@ -14,23 +14,22 @@ path = "src/main.rs"
 
 [dependencies]
 nh-core.workspace = true
+nh-platform.workspace = true
+nh-service.workspace = true
 nh-session.workspace = true
+nh-update.workspace = true
+nh-winui.workspace = true
 
 anyhow.workspace = true
 async-trait.workspace = true
 chrono.workspace = true
+futures-util.workspace = true
 tokio.workspace = true
 
 [build-dependencies]
 embed-resource = "3"
 
 [target.'cfg(windows)'.dependencies]
-nh-platform.workspace = true
-nh-service.workspace = true
-nh-update.workspace = true
-nh-winui.workspace = true
-
-futures-util.workspace = true
 rand.workspace = true
 windows-sys = { workspace = true, features = [
     "Win32_Foundation",
@@ -41,5 +40,5 @@ windows-sys = { workspace = true, features = [
     "Win32_System_Threading",
 ] }
 
-[target.'cfg(windows)'.dev-dependencies]
-windows-sys = { workspace = true, features = ["Win32_UI_WindowsAndMessaging"] }
+[target.'cfg(not(windows))'.dependencies]
+rustix = { workspace = true, features = ["process", "termios"] }

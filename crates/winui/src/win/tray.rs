@@ -3,9 +3,9 @@
 use super::sys::{copy_wide, size_of, wide};
 use super::system::{app_icon, small_icon_size, AppIcon};
 use super::window::{last_error, Window, WM_TRAY};
+use crate::menu::{MenuItem, TrayIcon, MAX_MENU_ITEMS};
 use std::cell::{Cell, RefCell};
 use std::io;
-use std::rc::Rc;
 use windows_sys::Win32::Foundation::POINT;
 use windows_sys::Win32::UI::Shell::{
     Shell_NotifyIconW, NIF_ICON, NIF_MESSAGE, NIF_TIP, NIM_ADD, NIM_DELETE, NIM_MODIFY, NOTIFYICONDATAW,
@@ -17,52 +17,6 @@ const TRAY_ID: u32 = 1;
 /// The command ID of the menu's first item; control IDs count up from 100, far
 /// below.
 const MENU_FIRST_ID: u16 = 0xE000;
-const MAX_MENU_ITEMS: usize = 64;
-
-/// Which icon the tray shows.
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
-pub enum TrayIcon {
-    /// The plain program icon: permanent access is on, nobody is connected.
-    Idle,
-    /// Someone is connected. A new window's tray uses it until
-    /// [`Window::set_tray_icon`].
-    #[default]
-    Connected,
-}
-
-/// One entry of the tray icon's menu.
-#[derive(Clone)]
-pub struct MenuItem {
-    pub text: String,
-    on_click: Rc<dyn Fn()>,
-    /// Greys the item out; choosing it does nothing.
-    pub disabled: bool,
-    /// Ticks the item.
-    pub checked: bool,
-}
-
-impl MenuItem {
-    /// An item that runs `on_click` on the window's thread when it is chosen.
-    pub fn new(text: impl Into<String>, on_click: impl Fn() + 'static) -> MenuItem {
-        MenuItem { text: text.into(), on_click: Rc::new(on_click), disabled: false, checked: false }
-    }
-
-    pub fn checked(self, checked: bool) -> MenuItem {
-        MenuItem { checked, ..self }
-    }
-
-    pub fn disabled(self, disabled: bool) -> MenuItem {
-        MenuItem { disabled, ..self }
-    }
-
-    /// Does what choosing the item does. For tests.
-    pub fn click(&self) {
-        if !self.disabled {
-            (self.on_click)();
-        }
-    }
-}
-
 /// A window's tray icon.
 #[derive(Default)]
 pub(crate) struct Tray {

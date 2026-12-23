@@ -2,9 +2,11 @@
 
 use super::*;
 use crate::ui::testing::{wait_for, Running};
-use nh_winui::{overlaps, testing::set_dpi};
+use nh_winui::{
+    overlaps,
+    testing::{self, set_dpi, User},
+};
 use std::{sync::mpsc, time::Duration};
-use windows_sys::Win32::UI::WindowsAndMessaging::{SendMessageW, IDCANCEL, IDOK, WM_CLOSE, WM_COMMAND};
 
 fn open(lang: &'static str, at: Option<At>) -> Running<SetupWindow> {
     Running::start(SetupWindow::destroy, move || SetupWindow::open_with(lang, "1.2.3", at, "X", true))
@@ -15,24 +17,23 @@ impl SetupWindow {
         self.ui.call(|v| f(v)).expect("the window is gone")
     }
 
-    fn send(&self, message: u32, wparam: i32) {
-        self.on(move |v| {
-            // SAFETY: the window's own thread, and no pointers.
-            unsafe { SendMessageW(v.w.handle().hwnd(), message, wparam as usize, 0) };
-        });
+    /// Returns once it is done.
+    fn act(&self, user: User) {
+        testing::act(&self.ui, user);
+        self.ui.call(|_| ());
     }
 
     /// Enter on a page without a default button.
     fn enter(&self) {
-        self.send(WM_COMMAND, IDOK);
+        self.act(User::Enter);
     }
 
     fn esc(&self) {
-        self.send(WM_COMMAND, IDCANCEL);
+        self.act(User::Esc);
     }
 
     fn close_box(&self) {
-        self.send(WM_CLOSE, 0);
+        self.act(User::Close);
     }
 
     fn gone(&self) -> bool {
@@ -40,13 +41,7 @@ impl SetupWindow {
     }
 
     fn caption(&self) -> String {
-        use windows_sys::Win32::UI::WindowsAndMessaging::GetWindowTextW;
-        self.on(|v| {
-            let mut buf = [0; 100];
-            // SAFETY: the buffer has the size passed.
-            let n = unsafe { GetWindowTextW(v.w.handle().hwnd(), buf.as_mut_ptr(), buf.len() as i32) };
-            String::from_utf16_lossy(&buf[..n as usize])
-        })
+        testing::title(&self.ui)
     }
 }
 
@@ -79,6 +74,9 @@ fn no_act() -> Act {
 
 #[test]
 fn start_page() {
+    if !nh_winui::testing::screen() {
+        return;
+    }
     for lang in ["en", "de"] {
         let (s, calls) = (open(lang, None), Calls::new());
         s.show_start(calls.act("help"), Some(calls.act("install")));
@@ -108,6 +106,9 @@ fn start_page() {
 
 #[test]
 fn confirm_pages() {
+    if !nh_winui::testing::screen() {
+        return;
+    }
     const DIR: &str = r"C:\Program Files\NewHelp";
     for lang in ["en", "de"] {
         let (s, calls) = (open(lang, None), Calls::new());
@@ -142,6 +143,9 @@ fn confirm_pages() {
 
 #[test]
 fn progress_page() {
+    if !nh_winui::testing::screen() {
+        return;
+    }
     let s = open("en", None);
     s.set_step(0, StepState::Done); // no steps yet
     let steps = ["a", "b", "c"].map(String::from);
@@ -172,6 +176,9 @@ fn progress_page() {
 
 #[test]
 fn last_pages() {
+    if !nh_winui::testing::screen() {
+        return;
+    }
     for lang in ["en", "de"] {
         let (s, calls) = (open(lang, None), Calls::new());
         let kinds = |s: &SetupWindow| s.on(|v| [v.buttons[0].kind(), v.buttons[1].kind()]);
@@ -209,6 +216,9 @@ fn last_pages() {
 /// notice, which goes with its page.
 #[test]
 fn layout() {
+    if !nh_winui::testing::screen() {
+        return;
+    }
     let long = "Es ist ein Fehler aufgetreten, bitte versuchen Sie es erneut. ".repeat(10);
     for dpi in [96, 192] {
         set_dpi(dpi);
@@ -237,6 +247,9 @@ fn layout() {
 
 #[test]
 fn position() {
+    if !nh_winui::testing::screen() {
+        return;
+    }
     let at = At { x: 300, y: 200 };
     assert_eq!(open("en", Some(at)).position(), at);
     assert_ne!(open("en", None).position(), At { x: 0, y: 0 });

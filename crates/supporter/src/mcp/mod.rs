@@ -378,7 +378,7 @@ impl Server {
                 let version = SESSION_VERSIONS.into_iter().find(|v| *v == asked).unwrap_or(SESSION_VERSIONS[0]);
                 self.batches = BATCH_VERSIONS.contains(&version);
                 reply.send(Ok(object(
-                    json!({"protocolVersion": version, "capabilities": capabilities(), "serverInfo": server_info()}),
+                    json!({"protocolVersion": version, "capabilities": capabilities(), "serverInfo": server_info(), "instructions": text::INSTRUCTIONS}),
                 )));
                 return Ok(());
             }
@@ -397,7 +397,7 @@ impl Server {
             ("logging/setLevel", false) => reply.send(Ok(Map::new())),
             ("server/discover", true) => {
                 let versions: Vec<_> = std::iter::once(REQUEST_VERSION).chain(SESSION_VERSIONS).collect();
-                reply.send(Ok(object(json!({"ttlMs": 0, "cacheScope": "public", "supportedVersions": versions, "capabilities": capabilities()}))));
+                reply.send(Ok(object(json!({"ttlMs": 0, "cacheScope": "public", "supportedVersions": versions, "capabilities": capabilities(), "instructions": text::INSTRUCTIONS}))));
             }
             ("subscriptions/listen", true) => self.listen(params.remove("notifications"), reply.clone()),
             ("tools/list" | "resources/list" | "resources/templates/list" | "prompts/list", _) => {

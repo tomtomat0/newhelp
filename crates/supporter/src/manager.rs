@@ -9,7 +9,13 @@ use crate::{
     permanent::Paired,
 };
 use chrono::{DateTime, Local, Utc};
-use nh_core::{code, lan::Nearby, proto::Hello, relay_client::RelayError, CancellationToken};
+use nh_core::{
+    code,
+    lan::Nearby,
+    proto::{Hello, Shell},
+    relay_client::RelayError,
+    CancellationToken,
+};
 use std::{
     collections::BTreeMap,
     sync::{Arc, Mutex},
@@ -21,6 +27,8 @@ pub struct SessionInfo {
     pub id: String,
     pub computer: String,
     pub user: String,
+    /// The language of its scripts.
+    pub shell: Shell,
     pub mode: nh_core::proto::Mode,
     pub started: DateTime<Local>,
 }
@@ -292,7 +300,14 @@ impl Manager {
         st.sessions.retain(|_, (s, _)| !s.has_ended());
         let info = |(s, started): &(Arc<Session>, DateTime<Local>)| {
             let h = s.hello();
-            SessionInfo { id: s.id().into(), computer: h.computer, user: h.user, mode: h.mode, started: *started }
+            SessionInfo {
+                id: s.id().into(),
+                computer: h.computer,
+                user: h.user,
+                shell: h.shell,
+                mode: h.mode,
+                started: *started,
+            }
         };
         st.sessions.values().map(info).collect()
     }

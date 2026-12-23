@@ -8,6 +8,7 @@ publish = false
 [dependencies]
 nh-core.workspace = true
 nh-update.workspace = true
+nh-winui.workspace = true
 anyhow.workspace = true
 async-trait.workspace = true
 base64.workspace = true
@@ -29,8 +30,10 @@ unicode-properties.workspace = true
 [build-dependencies]
 embed-resource = "3"
 
+[target.'cfg(unix)'.dependencies]
+rustix = { workspace = true, features = ["event", "fs", "process", "stdio", "termios"] }
+
 [target.'cfg(windows)'.dependencies]
-nh-winui.workspace = true
 windows-sys = { workspace = true, features = [
     "Win32_Foundation",
     "Win32_Security_Cryptography",
@@ -44,3 +47,7 @@ tokio = { workspace = true, features = ["test-util"] }
 
 [target.'cfg(windows)'.dev-dependencies]
 windows-sys = { workspace = true, features = ["Win32_UI_WindowsAndMessaging"] }
+
+[target.'cfg(not(windows))'.dev-dependencies]
+rustix = { workspace = true, features = ["pty"] }
+x11rb.workspace = true

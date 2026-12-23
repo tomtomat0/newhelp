@@ -125,6 +125,9 @@ pub fn decode_state(b: &[u8], protect: &dyn Protector) -> Result<State> {
 /// it with `dir_sddl` or, if it is there, requires a real folder (no link)
 /// owned by a trusted owner; loading requires the same. Files are written to a
 /// temp file created with `sddl`, flushed and renamed over the old one.
+///
+/// On Linux it is the same with owners and modes, see [`super::linux`]: the
+/// folder gets 0755 and the files 0600, and `sddl` and `dir_sddl` mean nothing.
 #[derive(Clone)]
 pub struct FileStore {
     pub dir: PathBuf,
@@ -222,28 +225,10 @@ pub(crate) fn valid_name(name: &str) -> bool {
     !matches!(name, "" | "." | "..") && !name.contains(['/', '\\', ':'])
 }
 
+#[cfg(not(windows))]
+use linux::StoreDir;
 #[cfg(windows)]
 use win::StoreDir;
-
-/// The data folder exists on Windows only.
-#[cfg(not(windows))]
-struct StoreDir(std::convert::Infallible);
-
-#[cfg(not(windows))]
-impl StoreDir {
-    fn open(_: &std::path::Path, _: &str, _: bool, _: &dyn Fn(&str) -> bool) -> Result<StoreDir> {
-        Err(Error::WindowsOnly)
-    }
-    fn read_file(&self, _: &str, _: &dyn Fn(&str) -> bool) -> Result<Vec<u8>> {
-        match self.0 {}
-    }
-    fn write_file(&self, _: &str, _: &[u8], _: &str) -> Result<()> {
-        match self.0 {}
-    }
-    fn remove(&self, _: &str) -> Result<()> {
-        match self.0 {}
-    }
-}
 
 #[cfg(test)]
 pub(super) mod tests {

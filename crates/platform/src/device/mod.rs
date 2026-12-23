@@ -1,8 +1,11 @@
 //! The stored state of a PC that has permanent access set up: its identity
 //! and pairing (`device.json`), the lock that keeps two sessions from running
 //! at once (`session.lock`) and the folder they live in,
-//! `%ProgramData%\NewHelp`, which only SYSTEM and Administrators may write.
+//! `%ProgramData%\NewHelp`, which only SYSTEM and Administrators may write, or
+//! `/var/lib/newhelp`, which only root may.
 
+#[cfg(not(windows))]
+pub mod linux;
 mod lock;
 mod protect;
 mod store;
@@ -51,11 +54,20 @@ pub const SID_SYSTEM: &str = "S-1-5-18";
 
 /// Whether `sid` is Administrators or SYSTEM, the owners the data folder and
 /// its files must have.
+#[cfg(windows)]
 pub fn trusted_sid(sid: &str) -> bool {
     sid == SID_ADMINISTRATORS || sid == SID_SYSTEM
 }
 
-/// Which owners (SID strings) are trusted; tests add their own user.
+/// Whether the user ID `uid` (as text, where Windows has a SID) is root's, who
+/// must own the data folder and its files.
+#[cfg(not(windows))]
+pub fn trusted_sid(uid: &str) -> bool {
+    uid == "0"
+}
+
+/// Which owners (SID strings, on Linux user IDs) are trusted; tests add their
+/// own user.
 pub type Trusted = Arc<dyn Fn(&str) -> bool + Send + Sync>;
 
 /// [`trusted_sid`] as a [`Trusted`].
@@ -70,7 +82,8 @@ pub enum Error {
     NoState,
     /// The data folder or a file in it is not what the service made: a link
     /// (junction, symbolic link, hard link), not a plain folder or file, or
-    /// owned by someone other than Administrators or SYSTEM.
+    /// owned by someone other than Administrators or SYSTEM (on Linux root),
+    /// or, on Linux, writable by others.
     #[error("device: {0}: unsafe folder or file")]
     Unsafe(String),
     #[error("device: Windows only")]
@@ -182,7 +195,8 @@ pub fn data_dir() -> PathBuf {
     PathBuf::from(crate::winutil::system_volume() + r"\ProgramData\NewHelp")
 }
 
-/// Where the service would keep its files; it runs on Windows only.
+/// Where the service keeps its files. Everybody may look into the folder: the
+/// activity log is for the helpee to read.
 #[cfg(not(windows))]
 pub fn data_dir() -> PathBuf {
     PathBuf::from("/var/lib/newhelp")
@@ -210,6 +224,8 @@ mod tests {
         assert_eq!(DATA_DIR_SDDL, format!("{OWNER_SDDL}{DATA_DIR_DACL}"));
         assert_eq!(FILE_SDDL, format!("{OWNER_SDDL}{FILE_DACL}"));
         assert!(!DATA_DIR_DACL.contains("O:") && !FILE_DACL.contains("O:"));
-        assert!(trusted_sid(SID_SYSTEM) && trusted_sid(SID_ADMINISTRATORS) && !trusted_sid("S-1-5-32-545"));
+        let trusted: &[&str] = if cfg!(windows) { &[SID_SYSTEM, SID_ADMINISTRATORS] } else { &["0"] };
+        assert!(trusted.iter().all(|owner| trusted_sid(owner)));
+        assert!(!["S-1-5-32-545", "1000", ""].iter().any(|owner| trusted_sid(owner)));
     }
 }

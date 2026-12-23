@@ -66,6 +66,12 @@ use tokio_util::{
 /// the programs that share a port.
 pub const PORT: u16 = 47821;
 
+/// Where a [`Host`] on Linux listens for connections: on the first of these
+/// that is free, or, if none is, on any. The firewalls there are opened for
+/// ports, so it must be known which. (Windows opens its firewall for the
+/// program: any port will do.)
+pub const TCP_PORTS: std::ops::RangeInclusive<u16> = 47823..=47838;
+
 /// The multicast group of the questions (organization-local scope).
 pub const GROUP: Ipv4Addr = Ipv4Addr::new(239, 255, 78, 72);
 
@@ -104,6 +110,11 @@ const FAILED_AFTER: Duration = Duration::from_secs(10);
 /// The port in use: [`PORT`] or `NEWHELP_LAN_PORT`.
 pub fn port() -> u16 {
     std::env::var("NEWHELP_LAN_PORT").ok().and_then(|p| p.parse().ok()).unwrap_or(PORT)
+}
+
+/// The two UDP ports in use: a program on a helped PC listens on one of them.
+pub fn udp_ports() -> [u16; 2] {
+    ports(port())
 }
 
 /// The two ports that questions go to.
@@ -287,7 +298,7 @@ impl Host {
     /// [`port`]). On Windows, allow this program in the firewall first, or
     /// Windows asks the user.
     pub async fn start(computer: &str, port: u16) -> io::Result<Host> {
-        let tcp = TcpListener::bind((Ipv4Addr::UNSPECIFIED, 0)).await?;
+        let tcp = listen_tcp(if cfg!(windows) { None } else { Some(TCP_PORTS) }).await?;
         let udp = listen_udp(port)?;
         let shared = Arc::new(Shared {
             computer: textsafe::cut(computer, MAX_NAME),
@@ -323,6 +334,16 @@ impl Host {
         self.shared.offers.lock().unwrap().insert(offer.clone(), (number, tx));
         Offered { offer, number, rx, shared: self.shared.clone() }
     }
+}
+
+/// Listens on the first free port of `ports`, else on any.
+async fn listen_tcp(ports: Option<std::ops::RangeInclusive<u16>>) -> io::Result<TcpListener> {
+    for port in ports.into_iter().flatten() {
+        if let Ok(l) = TcpListener::bind((Ipv4Addr::UNSPECIFIED, port)).await {
+            return Ok(l);
+        }
+    }
+    TcpListener::bind((Ipv4Addr::UNSPECIFIED, 0)).await
 }
 
 /// The first program on a PC has the first port; further ones share the
@@ -710,6 +731,22 @@ fn ask_socket(ip: Ipv4Addr) -> io::Result<UdpSocket> {
     UdpSocket::from_std(s.into())
 }
 
+/// The addresses of the network of `ip` that are asked one by one: all of a
+/// small one. Of a larger one `near` asks for the 254 next to `ip`: a Linux
+/// firewall lets no answer to a broadcast question through, only those to
+/// questions sent straight to a PC.
+fn sweep(ip: Ipv4Addr, prefix: u8, near: bool) -> Option<std::ops::Range<u32>> {
+    let prefix = if !mask(prefix) < MAX_SWEEP {
+        prefix
+    } else if near {
+        24
+    } else {
+        return None;
+    };
+    let net = u32::from(ip) & mask(prefix);
+    (prefix < 31).then(|| net + 1..net + !mask(prefix))
+}
+
 /// Asks by broadcast and multicast, again and again since either can get lost,
 /// and meanwhile, unless `done`, each address.
 async fn send_questions(s: &UdpSocket, (ip, prefix): (Ipv4Addr, u8), port: u16, msg: &[u8], done: &CancellationToken) {
@@ -721,7 +758,7 @@ async fn send_questions(s: &UdpSocket, (ip, prefix): (Ipv4Addr, u8), port: u16, 
     if ip.is_loopback() {
         return send(ip).await;
     }
-    let (net, broadcast) = (u32::from(ip) & mask(prefix), Ipv4Addr::from(u32::from(ip) | !mask(prefix)));
+    let broadcast = Ipv4Addr::from(u32::from(ip) | !mask(prefix));
     let everybody = async {
         for wait in [0, 250, 350].into_iter().chain(std::iter::repeat(700)) {
             tokio::time::sleep(Duration::from_millis(wait)).await;
@@ -731,15 +768,13 @@ async fn send_questions(s: &UdpSocket, (ip, prefix): (Ipv4Addr, u8), port: u16, 
         }
     };
     let each = async {
-        if prefix >= 31 || !mask(prefix) >= MAX_SWEEP {
-            return;
-        }
+        let Some(addresses) = sweep(ip, prefix, cfg!(not(windows))) else { return };
         tokio::time::sleep(Duration::from_millis(600)).await;
-        for (i, host) in (1..!mask(prefix)).enumerate() {
+        for (i, address) in addresses.enumerate() {
             if done.is_cancelled() {
                 return;
             }
-            send(Ipv4Addr::from(net + host)).await;
+            send(Ipv4Addr::from(address)).await;
             if i % 32 == 31 {
                 tokio::time::sleep(Duration::from_millis(5)).await;
             }
@@ -1224,6 +1259,36 @@ mod tests {
         let nets = networks();
         assert!(nets.iter().any(|(net, prefix)| *net == ip && (1..=32).contains(prefix)), "{ip} in {nets:?}");
         assert!(is_local(ip.into()));
+    }
+
+    #[test]
+    fn who_is_asked_one_by_one() {
+        let asked = |ip: [u8; 4], prefix, near| {
+            sweep(ip.into(), prefix, near).map(|r| (Ipv4Addr::from(r.start).to_string(), r.len()))
+        };
+        for near in [false, true] {
+            assert_eq!(asked([192, 168, 1, 7], 24, near), Some(("192.168.1.1".into(), 254)));
+            assert_eq!(asked([10, 1, 7, 7], 22, near), Some(("10.1.4.1".into(), 1022)));
+            assert_eq!(asked([10, 1, 7, 7], 30, near), Some(("10.1.7.5".into(), 2)));
+            assert_eq!(asked([10, 1, 7, 7], 31, near), None);
+            assert_eq!(asked([10, 1, 7, 7], 32, near), None);
+        }
+        assert_eq!(asked([172, 17, 3, 9], 16, false), None);
+        assert_eq!(asked([172, 17, 3, 9], 16, true), Some(("172.17.3.1".into(), 254)));
+    }
+
+    #[tokio::test]
+    async fn listens_where_a_firewall_can_let_it() {
+        let taken = TcpListener::bind((Ipv4Addr::UNSPECIFIED, 0)).await.unwrap();
+        let port = |l: &TcpListener| l.local_addr().unwrap().port();
+        let first = port(&taken);
+        // Whatever comes after it may be in use as well.
+        let got = port(&listen_tcp(Some(first..=first.saturating_add(20))).await.unwrap());
+        assert_ne!(got, first);
+        let other = port(&listen_tcp(Some(first..=first)).await.unwrap());
+        assert!(other != first && other != 0, "none of them is free");
+        assert!(port(&listen_tcp(None).await.unwrap()) != 0);
+        assert!(!TCP_PORTS.contains(&PORT) && !ports(PORT).iter().any(|p| TCP_PORTS.contains(p)));
     }
 
     #[test]

@@ -5,7 +5,7 @@ use crate::{
     clock::Clock,
     files::file_matches,
     latest::{download_any, latest, Found},
-    manifest::{Manifest, HELPER},
+    manifest::{Manifest, HELPER_HERE},
     system::Files,
     LogFn, UpdateError,
 };
@@ -47,13 +47,14 @@ pub(crate) const UNCONFIRMED_GRACE: Duration = Duration::from_secs(10 * 60);
 
 /// The swap's state, in the protected data folder.
 pub const STATE_FILE: &str = "update.json";
-// In the program folder (Program Files, whose access a standard user can't
-// change).
-pub(crate) const EXE: &str = "helper.exe";
-pub(crate) const NEW: &str = "helper.new.exe";
-pub(crate) const OLD: &str = "helper.old.exe";
-pub(crate) const BAD: &str = "helper.bad.exe";
-pub(crate) const TMP: &str = "helper.exe.tmp";
+// In the program folder (Program Files or /opt/newhelp/bin, whose access a
+// standard user can't change). The comments here and in the watchdog use the
+// Windows names; on Linux it is helper, helper.new, helper.old and so on.
+pub(crate) const EXE: &str = if cfg!(windows) { "helper.exe" } else { "helper" };
+pub(crate) const NEW: &str = if cfg!(windows) { "helper.new.exe" } else { "helper.new" };
+pub(crate) const OLD: &str = if cfg!(windows) { "helper.old.exe" } else { "helper.old" };
+pub(crate) const BAD: &str = if cfg!(windows) { "helper.bad.exe" } else { "helper.bad" };
+pub(crate) const TMP: &str = if cfg!(windows) { "helper.exe.tmp" } else { "helper.tmp" };
 
 /// update.json: the swap under way, and the version not to try again.
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -273,7 +274,7 @@ impl Updater {
     async fn fetch(&self) -> Result<Option<Manifest>, UpdateError> {
         let Some(key) = &self.d.key else { return Ok(None) };
         let sources: Vec<Client> = self.d.github.iter().chain(&self.d.relay).cloned().collect();
-        let found = latest(&sources, key, HELPER, &self.d.log).await?;
+        let found = latest(&sources, key, HELPER_HERE, &self.d.log).await?;
         let p = {
             let _guard = self.lock();
             self.load()?

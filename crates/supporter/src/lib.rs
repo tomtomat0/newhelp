@@ -7,6 +7,8 @@ pub mod approval;
 mod audit;
 pub mod client;
 pub mod config;
+#[cfg(not(windows))]
+pub mod desktop;
 pub mod devices;
 pub mod error;
 pub mod feed;
@@ -20,7 +22,6 @@ mod testing;
 #[cfg(test)]
 mod tests;
 pub mod ui;
-#[cfg(windows)]
 pub mod windows_ui;
 
 pub use client::{Client, Options, Relay, Session};

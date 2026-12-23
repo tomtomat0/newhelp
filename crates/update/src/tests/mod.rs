@@ -5,7 +5,7 @@ mod updater;
 mod watchdog;
 
 use crate::{
-    manifest::{sign, Manifest, HELPER},
+    manifest::{sign, Manifest, HELPER_HERE},
     testing::{Answer, FakeSource},
     Client, LogFn,
 };
@@ -15,6 +15,23 @@ use std::sync::{Arc, Mutex};
 
 const OLD_BODY: &[u8] = b"MZ the old program";
 const NEW_BODY: &[u8] = b"MZ the new program, a bit longer";
+
+/// Where this system's helper asks the relay.
+const MANIFEST: &str = if cfg!(windows) { "/v1/update/manifest" } else { "/v1/update/manifest-linux.json" };
+
+/// What this system calls the helper's file with the Windows name `name`.
+fn here(name: &str) -> String {
+    if cfg!(windows) {
+        return name.into();
+    }
+    name.replace("helper.exe.tmp", "helper.tmp").replace(".exe", "")
+}
+
+/// `here` for each of the calls that are expected.
+#[track_caller]
+fn assert_calls(sys: &nh_platform::testing::FakeSystem, want: &[&str]) {
+    assert_eq!(sys.calls(), want.iter().map(|call| here(call)).collect::<Vec<_>>());
+}
 
 fn new_key() -> (VerifyingKey, SigningKey) {
     let k = SigningKey::from_bytes(&rand::random());
@@ -27,7 +44,7 @@ fn sum(b: &[u8]) -> String {
 
 fn manifest_for(version: &str, body: &[u8]) -> Manifest {
     Manifest {
-        product: HELPER.into(),
+        product: HELPER_HERE.into(),
         version: version.into(),
         sha256: sum(body),
         size: body.len() as u64,
@@ -76,7 +93,7 @@ impl Relay {
             g.push(path);
             let f = f.lock().unwrap();
             match path {
-                "/v1/update/manifest" => match (s.lock().unwrap())() {
+                MANIFEST => match (s.lock().unwrap())() {
                     200 if f.0.is_empty() => Answer::status(404),
                     200 => Answer::ok(f.0.clone()),
                     s => Answer::status(s),
@@ -105,7 +122,7 @@ impl Relay {
         *self.status.lock().unwrap() = Box::new(f);
     }
     fn probes(&self) -> usize {
-        self.gets.count("/v1/update/manifest")
+        self.gets.count(MANIFEST)
     }
     fn downloads(&self) -> usize {
         self.gets.count("/v1/update/helper.exe")

@@ -112,7 +112,8 @@ pub fn setup_lock() -> Arc<Mutex<()>> {
 /// supporter gets new ones, and the relay is
 /// asked to forget the old ID (best effort). If turning permanent access on
 /// fails, the old state (or none) is put back and a service made here is
-/// deleted.
+/// deleted. A PC that can't have the service (a Linux without systemd) is an
+/// error with the text "no_systemd" of [`i18n`], before anybody is asked.
 ///
 /// Dropping the future while it asks is a No as well. Once the helpee has
 /// allowed it, the setup is finished (or undone) whatever happens to `cancel`
@@ -126,6 +127,9 @@ pub async fn pair(
 ) -> Result<PairResult> {
     let supporter_key =
         VerifyingKey::try_from(&r.supporter_key[..]).map_err(|_| anyhow!("install: invalid supporter key"))?;
+    if !d.sys.has_services() {
+        bail!("install: {}", i18n::t(&d.lang, "no_systemd"));
+    }
     let Ok(busy) = d.busy.clone().try_lock_owned() else {
         bail!("install: permanent access is already being set up");
     };

@@ -19,13 +19,8 @@ use std::{
     time::Duration,
 };
 use tokio::{sync::mpsc, time::timeout};
-use windows_sys::Win32::UI::WindowsAndMessaging::{
-    PostMessageW, SendMessageW, IDCANCEL, WM_CLOSE, WM_COMMAND, WM_KEYDOWN, WM_KEYUP,
-};
 
 const SOON: Duration = Duration::from_secs(10);
-const VK_RETURN: usize = 0x0D;
-const VK_ESCAPE: usize = 0x1B;
 
 /// The windows' test settings are the process's.
 fn one_at_a_time() -> MutexGuard<'static, ()> {
@@ -33,9 +28,73 @@ fn one_at_a_time() -> MutexGuard<'static, ()> {
     LOCK.lock().unwrap_or_else(|e| e.into_inner())
 }
 
-fn post(w: &WindowHandle, message: u32, wp: usize) {
-    // SAFETY: these messages carry no pointers.
-    unsafe { PostMessageW(w.hwnd(), message, wp, 0) };
+/// What a person does to a window.
+#[cfg(windows)]
+mod user {
+    use nh_winui::WindowHandle;
+    use windows_sys::Win32::UI::WindowsAndMessaging::{
+        PostMessageW, SendMessageW, IDCANCEL, WM_CLOSE, WM_COMMAND, WM_KEYDOWN, WM_KEYUP,
+    };
+
+    pub const RETURN: usize = 0x0D;
+    pub const ESCAPE: usize = 0x1B;
+
+    fn post(w: &WindowHandle, message: u32, wp: usize) {
+        // SAFETY: these messages carry no pointers.
+        unsafe { PostMessageW(w.hwnd(), message, wp, 0) };
+    }
+
+    pub fn close(w: &WindowHandle) {
+        post(w, WM_CLOSE, 0);
+    }
+
+    pub fn press(w: &WindowHandle, key: usize) {
+        post(w, WM_KEYDOWN, key);
+        post(w, WM_KEYUP, key);
+    }
+
+    pub fn cancel(w: &WindowHandle) {
+        post(w, WM_COMMAND, IDCANCEL as usize);
+    }
+
+    pub fn default_button(w: &WindowHandle) -> bool {
+        // SAFETY: DM_GETDEFID carries no pointers.
+        unsafe { SendMessageW(w.hwnd(), 0x0400, 0, 0) >> 16 != 0 }
+    }
+}
+
+/// What a person does to a window. Keys are not here: the windows take none
+/// that are made up.
+#[cfg(not(windows))]
+mod user {
+    use nh_winui::WindowHandle;
+    use std::sync::atomic::{AtomicUsize, Ordering};
+    use x11rb::{
+        connection::Connection,
+        protocol::xproto::{AtomEnum, ClientMessageEvent, ConnectionExt, EventMask},
+        rust_connection::RustConnection,
+    };
+
+    /// As the window manager does it when its close button is clicked. The
+    /// window is found by a title that no other one has.
+    pub fn close(w: &WindowHandle) {
+        static NEXT: AtomicUsize = AtomicUsize::new(0);
+        let title = format!("close me {}", NEXT.fetch_add(1, Ordering::Relaxed));
+        w.call({
+            let title = title.clone();
+            move |w| w.set_title(&title)
+        });
+        let (c, screen) = RustConnection::connect(None).unwrap();
+        let root = c.setup().roots[screen].root;
+        let named = |id: &u32| {
+            let name = c.get_property(false, *id, AtomEnum::WM_NAME, AtomEnum::ANY, 0, 64).unwrap().reply();
+            name.is_ok_and(|n| n.value == title.as_bytes())
+        };
+        let id = c.query_tree(root).unwrap().reply().unwrap().children.into_iter().find(named).expect("no window");
+        let atom = |name: &str| c.intern_atom(false, name.as_bytes()).unwrap().reply().unwrap().atom;
+        let close = ClientMessageEvent::new(32, id, atom("WM_PROTOCOLS"), [atom("WM_DELETE_WINDOW"), 0, 0, 0, 0]);
+        c.send_event(false, id, EventMask::NO_EVENT, close).unwrap().check().unwrap();
+    }
 }
 
 fn run(body: &str) -> Approval {
@@ -69,6 +128,9 @@ async fn answer(d: Open) -> anyhow::Result<bool> {
 
 #[test]
 fn approving_a_change() {
+    if !nh_winui::testing::screen() {
+        return;
+    }
     let rt = tokio::runtime::Runtime::new().unwrap();
     let mut script = lines(70);
     script[3] = "Get-Date \u{202e}etad-teG".into();
@@ -104,25 +166,28 @@ fn approving_a_change() {
 /// answers nothing.
 #[test]
 fn declining_a_change() {
+    if !nh_winui::testing::screen() {
+        return;
+    }
     let rt = tokio::runtime::Runtime::new().unwrap();
-    let decline: [fn(&Open); 4] = [
+    let decline: &[fn(&Open)] = &[
         |d| look(d, |d| d.decline.click()),
-        |d| post(&d.ui, WM_CLOSE, 0),
-        |d| {
-            post(&d.ui, WM_KEYDOWN, VK_ESCAPE);
-            post(&d.ui, WM_KEYUP, VK_ESCAPE);
-        },
-        |d| post(&d.ui, WM_COMMAND, IDCANCEL as usize),
+        |d| user::close(&d.ui),
+        #[cfg(windows)]
+        |d| user::press(&d.ui, user::ESCAPE),
+        #[cfg(windows)]
+        |d| user::cancel(&d.ui),
     ];
     for f in decline {
         let d = open(&run("Restart-Service Spooler"), Duration::ZERO);
         assert!(look(&d, |d| d.approve.is_enabled()));
-        post(&d.ui, WM_KEYDOWN, VK_RETURN);
-        post(&d.ui, WM_KEYUP, VK_RETURN);
-        std::thread::sleep(Duration::from_millis(100));
-        assert!(!d.ui.is_destroyed(), "Enter answered");
-        // SAFETY: DM_GETDEFID carries no pointers.
-        assert_eq!(unsafe { SendMessageW(d.ui.hwnd(), 0x0400, 0, 0) } >> 16, 0, "a default button");
+        #[cfg(windows)]
+        {
+            user::press(&d.ui, user::RETURN);
+            std::thread::sleep(Duration::from_millis(100));
+            assert!(!d.ui.is_destroyed(), "Enter answered");
+            assert!(!user::default_button(&d.ui), "a default button");
+        }
         f(&d);
         assert!(!rt.block_on(answer(d)).unwrap());
     }
@@ -134,6 +199,9 @@ fn declining_a_change() {
 
 #[test]
 fn dropping_the_question_closes_it() {
+    if !nh_winui::testing::screen() {
+        return;
+    }
     let d = open(&run("x"), Duration::ZERO);
     let w = d.ui.clone();
     drop(d);
@@ -143,6 +211,9 @@ fn dropping_the_question_closes_it() {
 /// A body over 256 KiB is cut, with a warning above it.
 #[test]
 fn a_long_file() {
+    if !nh_winui::testing::screen() {
+        return;
+    }
     let a = Approval {
         action: Change::Write,
         path: r"C:\Users\Public\x.bat".into(),
@@ -170,6 +241,9 @@ fn a_long_file() {
 /// further line of a field starts with the marker, and nothing is lost.
 #[test]
 fn a_long_path() {
+    if !nh_winui::testing::screen() {
+        return;
+    }
     let path = format!(
         r"C:\Users\Public\{}{}Windows\System32\drivers\etc\hosts",
         r"Ordner-mit-einem-sehr-langen-Namen\".repeat(30),
@@ -198,6 +272,9 @@ fn a_long_path() {
 /// A run of blanks cannot hide the rest of a line.
 #[test]
 fn long_blanks_are_collapsed() {
+    if !nh_winui::testing::screen() {
+        return;
+    }
     let a = run(&format!(r#"Write-Output "ok"{}; Remove-Item C:\ -Recurse -Force"#, " ".repeat(3000)));
     let body = look(&open(&a, Duration::ZERO), |d| d.body.text());
     assert_eq!(body, r#"Write-Output "ok"[3000 spaces]; Remove-Item C:\ -Recurse -Force"#);
@@ -205,6 +282,9 @@ fn long_blanks_are_collapsed() {
 
 #[test]
 fn nothing_overlaps() {
+    if !nh_winui::testing::screen() {
+        return;
+    }
     let _one = one_at_a_time();
     let rt = tokio::runtime::Runtime::new().unwrap();
     let _rt = rt.enter();
@@ -224,6 +304,9 @@ fn nothing_overlaps() {
 /// Closing a question gives the safe answer, and dropping it closes it.
 #[test]
 fn yes_no_questions() {
+    if !nh_winui::testing::screen() {
+        return;
+    }
     let _one = one_at_a_time();
     let (tx, mut opened) = mpsc::unbounded_channel();
     testing::set_dialog_test_hook(Some(Arc::new(move |spec, press| drop(tx.send((spec, press))))));
@@ -286,8 +369,10 @@ impl Controls for FakeControls {
 
     fn act(self: Arc<Self>, _cancel: CancellationToken, action: Action, id: String) -> Work {
         Box::pin(async move {
+            // First: once the call is seen, the test may set another one.
+            let error = *self.stop_error.lock().unwrap();
             let _ = self.calls.send(format!("{action:?} {id}"));
-            match (action, *self.stop_error.lock().unwrap()) {
+            match (action, error) {
                 (Action::Stop, Some(e)) => anyhow::bail!(e),
                 _ => Ok(()),
             }
@@ -368,6 +453,9 @@ async fn wait_lines(w: &Ui<FeedWindow>, n: usize, last: &str) -> Vec<String> {
 /// 500 lines, is minimised when closed and shown again by the next connect.
 #[tokio::test(flavor = "multi_thread")]
 async fn feed_lines() {
+    if !nh_winui::testing::screen() {
+        return;
+    }
     let mut t = FeedTest::start(&["s1"]);
     assert!(timeout(Duration::from_millis(100), t.opened.recv()).await.is_err(), "open before a session connected");
     let script = "Get-Service\n\x1b[2JRemove-Item C:\\x";
@@ -386,7 +474,7 @@ async fn feed_lines() {
     })
     .await;
 
-    post(&w, WM_CLOSE, 0);
+    user::close(&w);
     t.feed.publish(event("s1", op::STOP, "", "nothing to stop"));
     wait_lines(&w, 4, "nothing to stop").await;
     assert_eq!(on(&w, |w| (w.shown.get(), w.minimized.get())).await, (1, 1));
@@ -411,6 +499,9 @@ async fn feed_lines() {
 /// never on another than the supporter meant.
 #[tokio::test(flavor = "multi_thread")]
 async fn feed_buttons() {
+    if !nh_winui::testing::screen() {
+        return;
+    }
     let mut t = FeedTest::start(&["s1"]);
     t.feed.publish(connect("s1"));
     let w = t.window().await;
@@ -493,6 +584,9 @@ async fn unanswered_buttons() {
 /// the next connect restores it.
 #[tokio::test(flavor = "multi_thread")]
 async fn feed_window_is_minimised_not_closed() {
+    if !nh_winui::testing::screen() {
+        return;
+    }
     let (feed, stop) = (Arc::new(Feed::default()), CancellationToken::new());
     let (tx, mut opened) = mpsc::unbounded_channel();
     let test = TestOptions { opened: Some(Arc::new(move |w| drop(tx.send(w)))), ..Default::default() };
@@ -502,7 +596,7 @@ async fn feed_window_is_minimised_not_closed() {
     wait_lines(&w, 1, "s1").await;
     let state = |w: &FeedWindow| (w.w.is_visible(), w.w.is_minimized());
     assert_eq!(on(&w, state).await, (true, false));
-    post(&w, WM_CLOSE, 0);
+    user::close(&w);
     for _ in 0..500 {
         if on(&w, state).await.1 {
             break;
@@ -523,6 +617,9 @@ async fn feed_window_is_minimised_not_closed() {
 #[test]
 #[ignore = "for looking at; run it alone with NH_SHOTS_DIR set"]
 fn shots() {
+    if !nh_winui::testing::screen() {
+        return;
+    }
     let dir = std::path::PathBuf::from(std::env::var_os("NH_SHOTS_DIR").expect("NH_SHOTS_DIR is not set"));
     std::fs::create_dir_all(&dir).unwrap();
     let _one = one_at_a_time();

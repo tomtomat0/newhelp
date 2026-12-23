@@ -1,0 +1,14 @@
+# Reads the screens in scripts/smoke.py. Installed with --no-deps, because
+# rapidocr asks for the opencv that needs a desktop.
+flatbuffers==26.12.11
+numpy==2.5.5
+onnxruntime==1.32.0
+opencv-python-headless==5.1.0.95
+packaging==26.4
+pillow==13.0.0
+protobuf==7.37.1
+pyclipper==1.4.0
+PyYAML==6.0.5
+rapidocr-onnxruntime==1.2.3
+shapely==2.2.0
+six==1.17.0

@@ -42,10 +42,23 @@ pub fn replace_file(from: &Path, to: &Path) -> io::Result<()> {
     Ok(())
 }
 
-/// Moves `from` over `to` in one step.
+/// Moves `from` over `to` in one step: after a power loss `to` is the whole
+/// old or the whole new file. A program that runs from `to` goes on with the
+/// old one.
 #[cfg(not(windows))]
 pub fn replace_file(from: &Path, to: &Path) -> io::Result<()> {
-    fs::rename(from, to)
+    fs::rename(from, to)?;
+    to.parent().into_iter().for_each(nh_platform::linuxutil::sync_dir);
+    Ok(())
+}
+
+/// Lets everybody run the downloaded file `p` (on Windows there is nothing to
+/// do).
+pub(crate) fn make_program(p: &Path) -> io::Result<()> {
+    #[cfg(not(windows))]
+    fs::set_permissions(p, std::os::unix::fs::PermissionsExt::from_mode(0o755))?;
+    let _ = p;
+    Ok(())
 }
 
 /// Starts `exe update-watch` on its own: no console, its own process group
@@ -75,8 +88,19 @@ pub fn start_watchdog(exe: &Path) -> anyhow::Result<()> {
     Ok(())
 }
 
-/// Starting the watchdog of the service, on Windows only.
+/// Starts `exe update-watch` as a service of its own
+/// (newhelp-update-….service), which systemd forgets once it has ended: what
+/// the NewHelp service starts itself, systemd ends together with it. An error
+/// if it does not run.
 #[cfg(not(windows))]
-pub fn start_watchdog(_exe: &Path) -> anyhow::Result<()> {
-    anyhow::bail!("update: Windows only")
+pub fn start_watchdog(exe: &Path) -> anyhow::Result<()> {
+    use std::ffi::{OsStr, OsString};
+    let mut id = [0; 8];
+    rustix::rand::getrandom(&mut id, rustix::rand::GetRandomFlags::empty()).map_err(io::Error::from)?;
+    let unit = OsString::from(format!("--unit=newhelp-update-{}", hex::encode(id)));
+    let options = ["--quiet", "--collect", "--service-type=exec", "--description=NewHelp update"].map(OsStr::new);
+    let command = [OsStr::new("--"), exe.as_os_str(), OsStr::new("update-watch")];
+    let args = [&options[..], &[&*unit], &command].concat();
+    nh_platform::linuxutil::Tools::new().run_ok("systemd-run", &args, std::time::Duration::from_secs(60))?;
+    Ok(())
 }

@@ -8,7 +8,7 @@ use crate::{
     error::{Error, Result, StaleRegistration},
     feed::outcome,
     keys::clean_pc_name,
-    requests::{Request, UNKNOWN_TYPE},
+    requests::{answer, Request, UNKNOWN_TYPE},
 };
 use chrono::Utc;
 use nh_core::{
@@ -64,17 +64,19 @@ impl Session {
             replaces: replaces.as_ref().map(|d| d.name.clone()).unwrap_or_default(),
         };
         self.publish(hello.mode, op::PAIR, &name, outcome::WAITING.into(), false);
-        let yes = match &self.client.approver {
-            None => false,
+        let answer = match &self.client.approver {
+            None => Ok(false),
             Some(ap) => tokio::select! {
-                ok = ap.confirm_permanent(&ask) => ok.unwrap_or(false),
-                _ = self.done().cancelled() => false,
-                _ = cancel.cancelled() => false,
+                r = ap.confirm_permanent(&ask) => answer(r),
+                _ = self.done().cancelled() => Ok(false),
+                _ = cancel.cancelled() => Ok(false),
             },
         };
         let refused = if self.has_ended() {
             Some(self.ended_err())
-        } else if !yes {
+        } else if let Err(e) = answer {
+            Some(e)
+        } else if !matches!(answer, Ok(true)) {
             Some(Error::NotConfirmed)
         } else if cancel.is_cancelled() {
             // Confirmed after the call was given up: the helpee is not asked.

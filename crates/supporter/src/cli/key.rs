@@ -74,19 +74,16 @@ fn import(files: &Files, file: &Path, force: bool, io: &mut Io<'_>) -> Result<()
     Ok(())
 }
 
-/// Asks for a passphrase. On the Windows console what is typed is not shown.
+/// Asks for a passphrase. On a console or terminal what is typed is not shown.
 fn read_passphrase(prompt: &str, io: &mut Io<'_>) -> Result<Vec<u8>> {
     write!(io.out, "{prompt}")?;
     io.out.flush()?;
-    #[cfg(windows)]
     if let Some(hidden) = io.stdin.then(console::hide).transpose()?.flatten() {
         let line = read_line(io.input);
         drop(hidden);
         writeln!(io.out)?;
         return Ok(line?);
     }
-    #[cfg(not(windows))]
-    let _ = io.stdin;
     Ok(read_line(io.input)?)
 }
 
@@ -135,6 +132,47 @@ mod console {
         fn drop(&mut self) {
             // SAFETY: h is still the console handle it was.
             unsafe { SetConsoleMode(self.0, self.1) };
+        }
+    }
+}
+
+#[cfg(not(windows))]
+mod console {
+    use anyhow::{Context, Result};
+    use rustix::{
+        stdio::stdin,
+        termios::{tcgetattr, tcsetattr, LocalModes, OptionalActions, Termios},
+    };
+
+    /// While it lives, the terminal does not show what is typed.
+    pub struct Hidden(Termios);
+
+    /// `None` if stdin is not a terminal but a pipe or a file.
+    pub fn hide() -> Result<Option<Hidden>> {
+        let Ok(mode) = tcgetattr(stdin()) else { return Ok(None) };
+        let mut quiet = mode.clone();
+        quiet.local_modes -= LocalModes::ECHO;
+        // Ctrl-C would leave the terminal like that.
+        let shown = mode.clone();
+        let interrupted = tokio::signal::unix::signal(tokio::signal::unix::SignalKind::interrupt());
+        if let Ok(mut interrupted) = interrupted {
+            tokio::spawn(async move {
+                if interrupted.recv().await.is_some() {
+                    let _ = tcsetattr(stdin(), OptionalActions::Now, &shown);
+                    eprintln!();
+                    std::process::exit(130);
+                }
+            });
+        }
+        // What was typed before is not the passphrase.
+        tcsetattr(stdin(), OptionalActions::Flush, &quiet)
+            .context("could not switch off the display of what you type")?;
+        Ok(Some(Hidden(mode)))
+    }
+
+    impl Drop for Hidden {
+        fn drop(&mut self) {
+            let _ = tcsetattr(stdin(), OptionalActions::Now, &self.0);
         }
     }
 }

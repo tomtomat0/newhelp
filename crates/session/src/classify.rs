@@ -1,5 +1,6 @@
-//! Deciding whether a script only reads, with PowerShell's own parser and an
-//! allowlist (classify.ps1). The script is never run for it.
+//! Deciding whether a script only reads, without running it: a PowerShell
+//! script with PowerShell's own parser and an allowlist (classify.ps1), a bash
+//! script with a parser and an allowlist of its own ([`bash`]).
 
 use crate::exec::{ps_command, ExecError, ExecResult, Program};
 use anyhow::{anyhow, bail, Context};
@@ -8,6 +9,17 @@ use base64::{engine::general_purpose::STANDARD, Engine};
 use nh_core::CancellationToken;
 use serde::Deserialize;
 use std::{ffi::OsString, path::PathBuf, time::Duration};
+
+pub(crate) mod bash;
+
+pub use bash::BashClassifier;
+
+/// Classifies the scripts of this PC, which are in [`nh_core::proto::Shell::HERE`].
+#[cfg(windows)]
+pub type ScriptClassifier = PowerShellClassifier;
+/// Classifies the scripts of this PC, which are in [`nh_core::proto::Shell::HERE`].
+#[cfg(not(windows))]
+pub type ScriptClassifier = BashClassifier;
 
 /// Whether a script may run without the human's approval.
 #[derive(Clone, Debug, PartialEq, Eq)]

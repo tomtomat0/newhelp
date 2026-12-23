@@ -2,7 +2,13 @@
 //! the human supporter and, unless [`crate::mcp`] has a better one, to the AI
 //! agent; the audit log records them.
 
-use nh_core::{code::BadCode, lan::LanError, proto, relay_client::RelayError, secure::SecureError};
+use nh_core::{
+    code::BadCode,
+    lan::LanError,
+    proto::{self, Shell},
+    relay_client::RelayError,
+    secure::SecureError,
+};
 use std::net::IpAddr;
 
 pub type Result<T, E = Error> = std::result::Result<T, E>;
@@ -74,6 +80,14 @@ pub enum Error {
     SessionEnded { reason: String },
     #[error("the supporter did not approve this change")]
     ApprovalDeclined,
+    /// The supporter could not be asked, see [`crate::approval::CannotAsk`]:
+    /// nothing was done.
+    #[error("the supporter could not be asked, so this was not done: {0}")]
+    CannotAsk(String),
+    /// The script is in another language than the PC's scripts (or the PC's is
+    /// one this program does not know); nothing was sent and nobody was asked.
+    #[error("{}", wrong_shell(.pc))]
+    WrongShell { pc: Shell },
     /// The supporter stopped the request.
     #[error("{}", proto::ERR_STOPPED)]
     Stopped,
@@ -139,6 +153,16 @@ impl Error {
     }
     pub fn is_ended(&self) -> bool {
         matches!(self, Error::SessionEnded { .. })
+    }
+}
+
+fn wrong_shell(pc: &Shell) -> String {
+    match pc {
+        Shell::Unknown => {
+            "this PC runs scripts in a language this supporter does not know: update the supporter (`supporter update`)"
+                .into()
+        }
+        pc => format!("this PC runs only {} scripts", pc.name()),
     }
 }
 
