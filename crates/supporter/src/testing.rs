@@ -56,6 +56,7 @@ pub fn hello(caps: Option<&[&str]>) -> impl Fn(&Envelope) -> Answer + Clone + Se
         screen_away: false,
         version: "1.4.0".into(),
         caps: caps.map(|c| c.iter().map(|s| s.to_string()).collect()),
+        ..Default::default()
     };
     move |env| match env.typ.as_str() {
         typ::START => Some((typ::HELLO, json!(Hello { mode: env.parse::<Start>().unwrap().mode, ..h.clone() }))),

@@ -32,6 +32,34 @@ impl fmt::Display for Mode {
     }
 }
 
+/// The language of a script. Absent on the wire means PowerShell: programs
+/// that know no other don't say it.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum Shell {
+    /// Windows PowerShell.
+    #[default]
+    PowerShell,
+    /// Bash, on Linux.
+    Bash,
+    /// One this program does not know.
+    #[serde(other)]
+    Unknown,
+}
+
+impl Shell {
+    /// The one this program's PC runs scripts with.
+    pub const HERE: Shell = if cfg!(windows) { Shell::PowerShell } else { Shell::Bash };
+
+    pub fn name(self) -> &'static str {
+        match self {
+            Shell::PowerShell => "PowerShell",
+            Shell::Bash => "bash",
+            Shell::Unknown => "an unknown shell",
+        }
+    }
+}
+
 /// Message types carried in [`Envelope::typ`].
 pub mod typ {
     pub const START: &str = "start";
@@ -84,6 +112,8 @@ pub const ERR_DATA_FOLDER_UNSAFE: &str =
     r"the NewHelp data folder on this PC is not safe to use: %ProgramData%\NewHelp";
 /// Answers start when the session lock failed for another reason.
 pub const ERR_SESSION_LOCK: &str = "this PC could not check whether another session is running";
+/// Starts the `Error.message` for a script in another language than the PC's.
+pub const ERR_WRONG_SHELL: &str = "this PC does not run scripts in that language";
 /// Answers a screenshot when nobody is logged in.
 pub const ERR_NOBODY_LOGGED_IN: &str = "nobody is logged in";
 /// Answers a screenshot when the screen is locked.
@@ -188,6 +218,9 @@ pub struct Hello {
     /// The features it has (see [`cap`]); see [`Hello::has`].
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub caps: Option<Vec<String>>,
+    /// The language of the scripts it runs.
+    #[serde(default, skip_serializing_if = "is_default")]
+    pub shell: Shell,
 }
 
 impl Default for Hello {
@@ -205,6 +238,7 @@ impl Default for Hello {
             screen_away: false,
             version: String::new(),
             caps: None,
+            shell: Shell::PowerShell,
         }
     }
 }
@@ -283,7 +317,7 @@ pub struct PairResult {
 #[derive(Clone, Debug, Default, Serialize, Deserialize)]
 pub struct Denied {}
 
-/// Asks the helper to execute a PowerShell script.
+/// Asks the helper to execute a script.
 #[derive(Clone, Debug, Default, Serialize, Deserialize)]
 pub struct Run {
     #[serde(default)]
@@ -296,6 +330,11 @@ pub struct Run {
     /// shows it. The same holds for `note` in the other requests.
     #[serde(default, skip_serializing_if = "String::is_empty")]
     pub note: String,
+    /// What the script is written in. A PC refuses one in another language
+    /// than its [`Hello::shell`], so a supporter that knows only PowerShell
+    /// never has its scripts run by bash.
+    #[serde(default, skip_serializing_if = "is_default")]
+    pub shell: Shell,
 }
 
 /// Asks for up to `max_bytes` of a file, starting at `offset`.
@@ -518,6 +557,17 @@ mod tests {
         .parse()
         .unwrap();
         assert!(h.has(cap::FILES) && !h.has(cap::PERMANENT_SETUP));
+        assert_eq!(h.shell, Shell::PowerShell);
+    }
+
+    #[test]
+    fn shells() {
+        let run = |json| decode(json).unwrap().parse::<Run>().unwrap().shell;
+        assert_eq!(run(br#"{"type":"run","body":{"script":"ls"}}"#), Shell::PowerShell);
+        assert_eq!(run(br#"{"type":"run","body":{"script":"ls","shell":"bash"}}"#), Shell::Bash);
+        assert_eq!(run(br#"{"type":"run","body":{"script":"ls","shell":"fish"}}"#), Shell::Unknown);
+        let b = encode(typ::RUN, "r1", &Run { script: "ls".into(), shell: Shell::Bash, ..Default::default() }).unwrap();
+        assert_eq!(b, br#"{"type":"run","id":"r1","body":{"script":"ls","shell":"bash"}}"#);
     }
 
     #[test]
