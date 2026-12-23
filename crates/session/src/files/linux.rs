@@ -4,7 +4,10 @@
 
 use super::file_error;
 use crate::classify::bash;
-use nh_core::proto::{FileData, ReadFile, Written};
+use nh_core::{
+    proto::{FileData, ReadFile, Written},
+    CancellationToken,
+};
 use rand::RngCore;
 use rustix::{
     fs::{self, AtFlags, FileType, Mode, OFlags, Stat},
@@ -189,7 +192,7 @@ fn find_place(p: &str) -> Result<(OwnedFd, String), String> {
 
 /// See [`super::write_file`]. The new file has the owner and permissions of the
 /// one it replaces, or of a file made by whose folder it is.
-pub fn write_file(p: &str, data: &[u8]) -> Result<Written, String> {
+pub fn write_file(p: &str, data: &[u8], stop: &CancellationToken) -> Result<Written, String> {
     let (dir, name) = find_place(p)?;
     if is_made_up(&dir) {
         return Err(format!("{p} is no file on a disk; use run_shell to change it"));
@@ -228,6 +231,7 @@ pub fn write_file(p: &str, data: &[u8]) -> Result<Written, String> {
             keep_attributes(old, &f);
         }
         f.sync_all()?;
+        super::check_stop(stop)?;
         fs::renameat(&dir, &*tmp, &dir, &*name)?;
         // The new name is on the disk, too, if the file system can do that.
         if let Ok(dir) = fs::openat(&dir, ".", OFlags::RDONLY | OFlags::DIRECTORY | OFlags::CLOEXEC, Mode::empty()) {
@@ -256,8 +260,11 @@ fn keep_attributes(old: &OwnedFd, new: &File) {
 
 #[cfg(test)]
 mod tests {
-    use super::super::{check_path, linux::write_file, list_dir, read_file, MAX_READ_BYTES};
-    use nh_core::proto::{FileData, ReadFile, Written};
+    use super::super::{check_path, list_dir, read_file, MAX_READ_BYTES};
+    use nh_core::{
+        proto::{FileData, ReadFile, Written},
+        CancellationToken,
+    };
     use std::{
         fs,
         os::unix::fs::{symlink, FileTypeExt, MetadataExt, PermissionsExt},
@@ -272,6 +279,24 @@ mod tests {
 
     fn read(p: &str) -> Result<FileData, String> {
         read_file(&ReadFile { path: p.into(), ..Default::default() })
+    }
+
+    fn write_file(p: &str, data: &[u8]) -> Result<Written, String> {
+        super::write_file(p, data, &CancellationToken::new())
+    }
+
+    /// A write that was stopped leaves everything as it was.
+    #[test]
+    fn stopped_write() {
+        let (t, dir) = temp();
+        let path = format!("{dir}/a.txt");
+        fs::write(&path, "old").unwrap();
+        let stop = CancellationToken::new();
+        stop.cancel();
+        let e = super::write_file(&path, b"new", &stop).unwrap_err();
+        assert!(e.contains("stopped before it was written"), "{e}");
+        assert_eq!(fs::read(&path).unwrap(), b"old");
+        assert_eq!(fs::read_dir(t.path()).unwrap().count(), 1);
     }
 
     fn is_root() -> bool {

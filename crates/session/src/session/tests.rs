@@ -862,3 +862,100 @@ async fn writes_need_approval() {
     assert!(h.error("1").await.contains("does not exist"));
     assert_eq!(h.ui.last_act(), (Act::WroteFile, shown));
 }
+
+// --- Work that never ends, as with a dead network drive ---
+
+/// Asks a file on a dead network drive.
+struct Hanging;
+
+#[async_trait]
+impl Classifier for Hanging {
+    async fn read_only(&self, _: &CancellationToken, _: &str) -> anyhow::Result<Verdict> {
+        never().await
+    }
+}
+
+/// It can be stopped, ends by itself in the end, and does not keep a session
+/// from ending.
+#[tokio::test(start_paused = true)]
+async fn hanging_work() {
+    let hanging = || Harness::started_with(Supervised, |_, d| d.classify = Arc::new(Hanging));
+    let h = hanging().await;
+    let start = Instant::now();
+    h.run("1", "cat /mnt/nas/x").await;
+    h.run("2", "date").await;
+    assert_eq!(h.error("2").await, "busy");
+    h.send_raw(r#"{"type":"cancel","id":"1"}"#).await;
+    assert_eq!(h.error("1").await, ERR_STOPPED);
+    assert_eq!(h.ui.last_act(), (Act::Stopped, note("")));
+    assert_eq!(start.elapsed().as_secs(), STOP_GRACE.as_secs());
+
+    h.run("3", "cat /mnt/nas/x").await;
+    let reason = h.expect::<ApprovalRequired>(typ::APPROVAL_REQUIRED, "3").await.reason;
+    assert!(reason.starts_with("could not check the script: no answer within 60 s"), "{reason}");
+    assert_eq!(h.exec.count(), 0);
+
+    h.run("4", "cat /mnt/nas/x").await;
+    h.cancel.cancel_with(REASON_ENDED_AT_PC);
+    assert_eq!(h.expect::<End>(typ::END, "").await.reason, REASON_ENDED_AT_PC);
+    let (ui, start) = (h.ui.clone(), Instant::now());
+    h.wait().await.unwrap();
+    assert_eq!(ui.get().ended, [REASON_ENDED_AT_PC]);
+    assert!(start.elapsed() <= STOP_GRACE, "{:?}", start.elapsed());
+
+    let h = hanging().await;
+    h.run("1", "cat /mnt/nas/x").await;
+    h.send(typ::END, "", &End { reason: "done".into() }).await;
+    let ui = h.ui.clone();
+    h.wait().await.unwrap();
+    assert_eq!(ui.get().ended, ["done"]);
+}
+
+/// The same for the work with files, whose thread nothing can stop.
+#[tokio::test(start_paused = true)]
+async fn hanging_file_work() {
+    let message = |o: &Outcome| proto::decode(&o.msg).unwrap().parse::<ErrorMsg>().unwrap().message;
+    for (typ, stop) in [
+        (typ::DIR_LIST, true),
+        (typ::DIR_LIST, false),
+        (typ::FILE_DATA, true),
+        (typ::WRITTEN, true),
+        (typ::WRITTEN, false),
+    ] {
+        let (release, held) = std::sync::mpsc::channel::<()>();
+        let cancel = CancellationToken::new();
+        let work = file_work(&cancel, typ, "1", move || held.recv().map_err(|e| e.to_string()));
+        // Time does not pass by itself while a blocking thread works.
+        let time = async {
+            if stop {
+                cancel.cancel();
+            }
+            let limit = if stop { STOP_GRACE } else { FILE_LIMIT };
+            tokio::task::yield_now().await;
+            tokio::time::advance(limit - Duration::from_millis(10)).await;
+            tokio::task::yield_now().await;
+            tokio::time::advance(Duration::from_millis(20)).await;
+        };
+        let start = Instant::now();
+        let (o, ()) = tokio::join!(work, time);
+        assert!(start.elapsed() < FILE_LIMIT + Duration::from_secs(1));
+        assert!(o.typ == typ::ERROR && o.id == "1" && o.interrupted, "{typ}");
+        // A write that has not happened yet must not.
+        assert!(cancel.is_cancelled());
+        let said = message(&o);
+        assert!(said.starts_with(if stop { "stopped" } else { "no answer within 60 s" }), "{said}");
+        // Whether the file is written is not known, and the supporter hears it.
+        let written = typ == typ::WRITTEN;
+        assert_eq!(said.contains("may still be written"), written, "{said}");
+        assert_eq!(message(&o.stopped()), if written { &said } else { ERR_STOPPED });
+        drop(release);
+    }
+
+    // What ends in time is answered as it is.
+    let cancel = CancellationToken::new();
+    cancel.cancel();
+    let o = file_work(&cancel, typ::DIR_LIST, "1", || Ok(7)).await;
+    assert!(o.typ == typ::DIR_LIST && !o.interrupted);
+    let o = file_work(&cancel, typ::DIR_LIST, "1", || Err::<(), _>("no".into())).await;
+    assert_eq!((message(&o), o.unsettled), ("no".into(), false));
+}

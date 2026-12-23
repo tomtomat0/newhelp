@@ -235,6 +235,14 @@ fn session_vars(names: &[&'static str]) -> Vec<(&'static str, String)> {
     names.iter().filter_map(var).collect()
 }
 
+/// Where an X client looks for its key while XAUTHORITY is not set, `home` being
+/// its user's: a copy with another HOME has to be told.
+fn default_authority(home: &Path) -> Option<(&'static str, String)> {
+    let file = home.join(".Xauthority");
+    let path = file.to_str().filter(|p| valid("XAUTHORITY", p) && file.is_file())?;
+    Some(("XAUTHORITY", path.into()))
+}
+
 /// Whether the program started with `args` talks to the person in the
 /// terminal: it is told to, or there is no desktop.
 fn in_terminal<S: AsRef<str>>(args: &[S], desktop: bool) -> bool {
@@ -255,7 +263,10 @@ pub fn relaunch_elevated<S: AsRef<str>>(args: &[S]) -> io::Result<Elevation> {
     if !exe.is_file() {
         return Err(io::Error::other("the program's file is gone; download and start it again"));
     }
-    let vars = session_vars(&SESSION_VARS);
+    let mut vars = session_vars(&SESSION_VARS);
+    if vars.iter().any(|(name, _)| *name == "DISPLAY") && env::var_os("XAUTHORITY").is_none() {
+        vars.extend(env::var_os("HOME").and_then(|home| default_authority(Path::new(&home))));
+    }
     let terminal = in_terminal(args, vars.iter().any(|(name, _)| is_desktop(name)));
     let mut command = vec![exe.clone().into_os_string()];
     if !is_elevated() {
@@ -561,6 +572,21 @@ mod tests {
         ] {
             assert_eq!(session_var(arg).is_some(), ok, "{arg}");
         }
+    }
+
+    #[test]
+    fn authority_without_a_variable() {
+        let home = tempfile::tempdir().unwrap();
+        assert_eq!(default_authority(home.path()), None);
+        let file = home.path().join(".Xauthority");
+        fs::create_dir(&file).unwrap();
+        assert_eq!(default_authority(home.path()), None);
+        fs::remove_dir(&file).unwrap();
+        fs::write(&file, "").unwrap();
+        let found = default_authority(home.path()).unwrap();
+        assert_eq!(found, ("XAUTHORITY", file.to_str().unwrap().to_string()));
+        assert_eq!(session_var(&format!("{}={}", found.0, found.1)), Some((found.0, &*found.1)));
+        assert_eq!(default_authority(Path::new("relative")), None);
     }
 
     #[test]

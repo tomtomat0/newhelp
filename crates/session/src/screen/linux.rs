@@ -11,6 +11,7 @@ use anyhow::{anyhow, bail, Context};
 use image::RgbImage;
 use std::{
     io::{Read, Write},
+    path::Path,
     process::Stdio,
     sync::mpsc,
     thread,
@@ -75,10 +76,15 @@ fn capture_own() -> anyhow::Result<RgbImage> {
     Ok(img)
 }
 
+/// This program, also if its file was deleted, moved or replaced since it was
+/// started, as a download may be.
+const THIS_PROGRAM: &str = "/proc/self/exe";
+
 /// Runs this program as `user` to have the picture.
 fn capture_as(user: &host::DesktopUser) -> anyhow::Result<RgbImage> {
-    let exe = std::env::current_exe()?;
-    let mut cmd = host::as_user(user, &exe);
+    // As it sets the user, it is looked up in the new process, which is still
+    // this program.
+    let mut cmd = host::as_user(user, Path::new(THIS_PROGRAM));
     cmd.arg("capture").stdin(Stdio::null()).stdout(Stdio::piped()).stderr(Stdio::null());
     let mut child = cmd.spawn().context("start the program as the signed-in user")?;
     let out = child.stdout.take().context("its output is missing")?;
@@ -146,6 +152,34 @@ fn decode(data: &[u8]) -> anyhow::Result<anyhow::Result<RgbImage>> {
 mod tests {
     use super::*;
     use image::Rgb;
+
+    /// What [`role_without_its_file`] runs: a copy of these tests whose file is
+    /// gone.
+    #[test]
+    fn child() {
+        const CHILD: &str = "NH_TEST_FILE_GONE";
+        let Some(file) = std::env::var_os(CHILD) else { return };
+        std::fs::remove_file(file).unwrap();
+        let user = host::own_account();
+        let mut cmd = host::as_user(&user, Path::new(THIS_PROGRAM));
+        let out = cmd.args(["--list", "--exact", "no such test"]).output().unwrap();
+        assert!(out.status.success(), "{out:?}");
+        print!("<it ran>");
+    }
+
+    #[test]
+    fn role_without_its_file() {
+        if !host::is_elevated() {
+            return eprintln!("skipped: only root can start a program as a user");
+        }
+        let dir = tempfile::tempdir().unwrap();
+        let file = dir.path().join("helper");
+        std::fs::copy(std::env::current_exe().unwrap(), &file).unwrap();
+        let mut cmd = std::process::Command::new(&file);
+        cmd.args(["--exact", "screen::linux::tests::child", "--nocapture"]).env("NH_TEST_FILE_GONE", &file);
+        let out = cmd.output().unwrap();
+        assert!(String::from_utf8_lossy(&out.stdout).contains("<it ran>"), "{out:?}");
+    }
 
     #[test]
     fn pictures_between_processes() {

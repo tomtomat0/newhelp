@@ -403,6 +403,11 @@ the tools that act on the PC also take an optional `note`.
 technical details, so they know why you are doing something. It is
 user-facing text: no commands, no jargon.
 
+The file tools give up after 60 seconds, or 3 seconds after they are stopped,
+when a drive does not answer (a network drive whose server is gone). A stopped
+`write_file` replaces nothing, unless it was just doing that: then the answer
+says that the file may still be written later.
+
 `write_file` replaces the file in one step (temp file, then rename): ACLs and
 attributes of an existing file are not kept, and a read-only target fails (use
 `run_powershell` to clear the attribute first).
@@ -1132,7 +1137,11 @@ Record the results in the PR description.
 Known limitations:
 
 - Processes started by a script are killed when the script ends, so scripts
-  cannot start long-running background programs.
+  cannot start long-running background programs. On Linux they first get up to
+  2 seconds to finish. Services restarted with `systemctl` stay; on a Linux PC
+  without systemd, where init scripts start the services themselves, a program
+  that has detached itself like a daemon (its own session, none of the script's
+  input or output) stays too, unless the script was stopped or timed out.
 
 ## License
 

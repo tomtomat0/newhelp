@@ -18,6 +18,7 @@ use nh_platform::device::Release;
 use serde::{de::DeserializeOwned, Deserialize, Serialize};
 use serde_json::value::RawValue;
 use std::{
+    future::Future,
     sync::{Arc, Mutex, OnceLock},
     time::Duration,
 };
@@ -38,6 +39,13 @@ pub const IDLE_TIMEOUT: Duration = Duration::from_secs(30 * 60);
 /// Closes a screen view question the helpee has not answered, which then
 /// counts as no: the supporter's session must not wait for hours.
 pub const ASK_SCREEN_VIEW_TIMEOUT: Duration = Duration::from_secs(120);
+
+/// Bounds the work with files that one request asks for. What a network drive
+/// whose server is gone was asked never returns.
+const FILE_LIMIT: Duration = Duration::from_secs(60);
+/// How long such work may go on once it is to stop, before nobody waits for it
+/// any more.
+const STOP_GRACE: Duration = Duration::from_secs(3);
 
 /// Bounds every message the helper sends.
 const SEND_TIMEOUT: Duration = Duration::from_secs(30);
@@ -426,11 +434,24 @@ struct Outcome {
     /// same, with a result, a written file or a yes from the helpee, is
     /// answered as it is even if the supporter asked to stop it.
     interrupted: bool,
+    /// It may still do what it was asked for. Its error says so, and is sent
+    /// even if the supporter stopped it.
+    unsettled: bool,
+}
+
+impl Outcome {
+    /// The answer if the supporter stopped the request and that cut it short.
+    fn stopped(self) -> Outcome {
+        match self.unsettled {
+            true => self,
+            false => error_outcome(&self.id, proto::ERR_STOPPED),
+        }
+    }
 }
 
 fn outcome<T: Serialize>(typ: &'static str, id: &str, body: &T) -> Outcome {
     match proto::encode(typ, id, body) {
-        Ok(msg) => Outcome { typ, id: id.into(), msg, interrupted: false },
+        Ok(msg) => Outcome { typ, id: id.into(), msg, interrupted: false, unsettled: false },
         Err(e) => error_outcome(id, format!("could not encode the reply: {e}")),
     }
 }
@@ -438,7 +459,7 @@ fn outcome<T: Serialize>(typ: &'static str, id: &str, body: &T) -> Outcome {
 fn error_outcome(id: &str, message: impl Into<String>) -> Outcome {
     let message = message.into();
     let msg = proto::encode(typ::ERROR, id, &proto::ErrorMsg { message }).unwrap_or_default();
-    Outcome { typ: typ::ERROR, id: id.into(), msg, interrupted: true }
+    Outcome { typ: typ::ERROR, id: id.into(), msg, interrupted: true, unsettled: false }
 }
 
 /// A mode as sent, which may be missing or unknown.
@@ -708,7 +729,7 @@ impl Session {
         *idle_end = Instant::now() + IDLE_TIMEOUT;
         if stopped && o.interrupted {
             self.ui.activity(ActivityKind::Stopped, "");
-            o = error_outcome(&o.id, proto::ERR_STOPPED);
+            o = o.stopped();
         }
         self.reply(o).await
     }
@@ -749,9 +770,9 @@ impl Session {
         }
         match env.typ.as_str() {
             typ::RUN => self.handle_run(&cancel, mode, id, body!()).await,
-            typ::READ_FILE => self.handle_read_file(id, body!()).await,
-            typ::LIST_DIR => self.handle_list_dir(id, body!()).await,
-            typ::WRITE_FILE => self.handle_write_file(mode, id, body!()).await,
+            typ::READ_FILE => self.handle_read_file(&cancel, id, body!()).await,
+            typ::LIST_DIR => self.handle_list_dir(&cancel, id, body!()).await,
+            typ::WRITE_FILE => self.handle_write_file(&cancel, mode, id, body!()).await,
             typ::SCREENSHOT => self.handle_screenshot(&cancel, id, body!()).await,
             typ::SYSTEM_INFO => self.handle_system_info(&cancel, id, body!()).await,
             typ::ASK_SCREEN_VIEW => self.handle_ask_screen_view(&cancel, id, body!()).await,
@@ -761,28 +782,34 @@ impl Session {
     }
 
     /// Reading needs no approval in either mode.
-    async fn handle_read_file(&self, id: &str, mut r: proto::ReadFile) -> Outcome {
+    async fn handle_read_file(&self, cancel: &CancellationToken, id: &str, mut r: proto::ReadFile) -> Outcome {
         r.path = match files::check_path(&r.path) {
             Ok(p) => p,
             Err(e) => return error_outcome(id, e),
         };
         self.ui.activity(ActivityKind::ReadFile, &note_or(&r.note, &path_detail(&r.path)));
-        file_work(typ::FILE_DATA, id, move || files::read_file(&r)).await
+        file_work(cancel, typ::FILE_DATA, id, move || files::read_file(&r)).await
     }
 
     /// Listing needs no approval in either mode.
-    async fn handle_list_dir(&self, id: &str, l: proto::ListDir) -> Outcome {
+    async fn handle_list_dir(&self, cancel: &CancellationToken, id: &str, l: proto::ListDir) -> Outcome {
         let p = match files::check_path(&l.path) {
             Ok(p) => p,
             Err(e) => return error_outcome(id, e),
         };
         self.ui.activity(ActivityKind::ListDir, &note_or(&l.note, &path_detail(&p)));
-        file_work(typ::DIR_LIST, id, move || files::list_dir(&p)).await
+        file_work(cancel, typ::DIR_LIST, id, move || files::list_dir(&p)).await
     }
 
     /// In Supervised mode every write needs the human's approval, bound to the
     /// path and data as received.
-    async fn handle_write_file(&self, mode: Mode, id: &str, w: proto::WriteFile) -> Outcome {
+    async fn handle_write_file(
+        &self,
+        cancel: &CancellationToken,
+        mode: Mode,
+        id: &str,
+        w: proto::WriteFile,
+    ) -> Outcome {
         let p = match files::check_write(&w) {
             Ok(p) => p,
             Err(e) => return error_outcome(id, e),
@@ -793,7 +820,8 @@ impl Session {
             return outcome(typ::APPROVAL_REQUIRED, id, &proto::ApprovalRequired { reason: "writes a file".into() });
         }
         self.ui.activity(ActivityKind::WroteFile, &detail);
-        file_work(typ::WRITTEN, id, move || files::write_file(&p, &w.data)).await
+        let stop = cancel.clone();
+        file_work(cancel, typ::WRITTEN, id, move || files::write_file(&p, &w.data, &stop)).await
     }
 
     /// A screenshot needs no approval in either mode, only screen view, which
@@ -909,11 +937,16 @@ impl Session {
         let detail = note_or(&r.note, &first_line(&r.script));
         let mut kind = ActivityKind::RanChange;
         if mode != Mode::Auto && r.approved_sha256 != proto::script_hash(&r.script) {
-            let reason = match self.d.classify.read_only(cancel, &r.script).await {
-                Ok(Verdict::ReadOnly) => None,
-                Ok(Verdict::Changes(reason)) if reason.is_empty() => Some("the script may change the computer".into()),
-                Ok(Verdict::Changes(reason)) => Some(reason),
-                Err(e) => Some(format!("could not check the script: {e:#}")),
+            // It may look at the files that the script names.
+            let reason = match patiently(cancel, self.d.classify.read_only(cancel, &r.script)).await {
+                Ok(Ok(Verdict::ReadOnly)) => None,
+                Ok(Ok(Verdict::Changes(reason))) if reason.is_empty() => {
+                    Some("the script may change the computer".into())
+                }
+                Ok(Ok(Verdict::Changes(reason))) => Some(reason),
+                Ok(Err(e)) => Some(format!("could not check the script: {e:#}")),
+                Err(Abandoned::Stopped) => return error_outcome(id, "stopped"),
+                Err(e) => Some(format!("could not check the script: {e}")),
             };
             if let Some(reason) = reason {
                 self.ui.activity(ActivityKind::ApprovalAsked, &detail);
@@ -966,16 +999,51 @@ fn is_request(t: &str) -> bool {
     .contains(&t)
 }
 
-/// Runs file work, which cannot be stopped half way, off the async threads.
+/// Why nobody waits for some work any more, which may go on.
+#[derive(Debug, thiserror::Error)]
+enum Abandoned {
+    #[error("stopped")]
+    Stopped,
+    #[error("no answer within {} s; if it is on a network drive, its server may be gone", FILE_LIMIT.as_secs())]
+    TimeUp,
+}
+
+/// The result of `work` with files, which nothing can stop while the system
+/// waits for a drive: this waits only for [`FILE_LIMIT`], and for
+/// [`STOP_GRACE`] once `cancel` is cancelled.
+async fn patiently<T>(cancel: &CancellationToken, work: impl Future<Output = T>) -> Result<T, Abandoned> {
+    let stopped = async {
+        cancel.cancelled().await;
+        sleep(STOP_GRACE).await;
+    };
+    tokio::select! {
+        biased;
+        r = work => Ok(r),
+        _ = stopped => Err(Abandoned::Stopped),
+        _ = sleep(FILE_LIMIT) => Err(Abandoned::TimeUp),
+    }
+}
+
+/// Runs file work, `f`, off the async threads. One that takes too long is told
+/// by `cancel`, as when it is stopped, and left to itself.
 async fn file_work<T: Serialize + Send + 'static>(
+    cancel: &CancellationToken,
     typ: &'static str,
     id: &str,
     f: impl FnOnce() -> Result<T, String> + Send + 'static,
 ) -> Outcome {
-    match tokio::task::spawn_blocking(f).await {
-        Ok(Ok(body)) => outcome(typ, id, &body),
-        Ok(Err(e)) => error_outcome(id, e),
-        Err(_) => error_outcome(id, "internal error"),
+    match patiently(cancel, tokio::task::spawn_blocking(f)).await {
+        Ok(Ok(Ok(body))) => outcome(typ, id, &body),
+        Ok(Ok(Err(e))) => error_outcome(id, e),
+        Ok(Err(_)) => error_outcome(id, "internal error"),
+        Err(e) => {
+            cancel.cancel();
+            if typ != typ::WRITTEN {
+                return error_outcome(id, e.to_string());
+            }
+            let message = format!("{e}. The file may still be written later: check it before you write it again");
+            Outcome { unsettled: true, ..error_outcome(id, message) }
+        }
     }
 }
 

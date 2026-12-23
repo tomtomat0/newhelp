@@ -1,6 +1,7 @@
 //! Running scripts, in PowerShell on Windows and in bash on Linux: with the
 //! rights of this process, without a window, with a time limit and a cap on
-//! the output. Everything a script starts is ended when it ends.
+//! the output. Everything a script starts is ended when it ends, except for
+//! daemons on a Linux PC without systemd (see `linux.rs`).
 
 use async_trait::async_trait;
 use base64::{engine::general_purpose::STANDARD, Engine};
@@ -164,6 +165,8 @@ pub(crate) struct Program {
     pub dir: Option<PathBuf>,
     /// The null device if `None`.
     pub stdin: Option<Vec<u8>>,
+    /// On Linux: daemons it has started stay when it ends by itself.
+    pub keep_daemons: bool,
 }
 
 impl Program {
@@ -179,6 +182,7 @@ impl Program {
             env: vec![],
             dir: None,
             stdin: Some(stdin),
+            keep_daemons: false,
         })
     }
 
@@ -256,7 +260,7 @@ impl Program {
         cmd.stdout(Stdio::piped()).stderr(Stdio::piped());
         // Elsewhere the job's end must not be cut short.
         cmd.kill_on_drop(cfg!(windows));
-        job.prepare(&mut cmd);
+        job.prepare(&mut cmd, self.keep_daemons);
         let start = Instant::now();
         let mut process = Process(Some(cmd.spawn().map_err(|e| ExecError::Io(starting, e))?));
         let child = process.child();
@@ -420,7 +424,7 @@ impl Job {
 
     /// No window, and suspended until it is in the job, so that it cannot
     /// start a process outside it.
-    fn prepare(&self, cmd: &mut Command) {
+    fn prepare(&self, cmd: &mut Command, _keep_daemons: bool) {
         use windows_sys::Win32::System::Threading::{CREATE_NO_WINDOW, CREATE_SUSPENDED};
         cmd.creation_flags(CREATE_NO_WINDOW | CREATE_SUSPENDED);
     }
@@ -510,6 +514,7 @@ mod tests {
             env: vec![(CHILD, what.into())],
             dir: None,
             stdin: stdin.map(Vec::from),
+            keep_daemons: false,
         }
     }
 

@@ -1,7 +1,10 @@
 //! The file requests: read_file, list_dir and write_file. Errors are plain
 //! words for the agent.
 
-use nh_core::proto::{DirEntry, DirList, FileData, ReadFile, WriteFile, Written};
+use nh_core::{
+    proto::{DirEntry, DirList, FileData, ReadFile, WriteFile, Written},
+    CancellationToken,
+};
 #[cfg(windows)]
 use rand::RngCore;
 #[cfg(windows)]
@@ -183,16 +186,26 @@ pub fn check_write(w: &WriteFile) -> Result<String, String> {
 
 /// Replaces the file at `p`, a checked path, with `data`, or creates it; its
 /// folder must exist. The data goes to a temp file in the same folder first,
-/// which is then renamed over the file, so the file is never half written.
-pub fn write_file(p: &str, data: &[u8]) -> Result<Written, String> {
+/// which is then renamed over the file, so the file is never half written, and
+/// not at all if `stop` is cancelled before that.
+pub fn write_file(p: &str, data: &[u8], stop: &CancellationToken) -> Result<Written, String> {
     #[cfg(windows)]
-    return replace_file(p, data);
+    return replace_file(p, data, stop);
     #[cfg(not(windows))]
-    linux::write_file(p, data)
+    linux::write_file(p, data, stop)
+}
+
+/// An error if a write was stopped: a drive that answers again hours later must
+/// not get the file then.
+fn check_stop(stop: &CancellationToken) -> io::Result<()> {
+    match stop.is_cancelled() {
+        true => Err(io::Error::other("stopped before it was written")),
+        false => Ok(()),
+    }
 }
 
 #[cfg(windows)]
-fn replace_file(p: &str, data: &[u8]) -> Result<Written, String> {
+fn replace_file(p: &str, data: &[u8], stop: &CancellationToken) -> Result<Written, String> {
     let (dir, name) = p.rsplit_once('\\').unwrap_or_default();
     if name.is_empty() || fs::metadata(p).is_ok_and(|m| m.is_dir()) {
         return Err(format!("{p} is a folder"));
@@ -214,7 +227,7 @@ fn replace_file(p: &str, data: &[u8]) -> Result<Written, String> {
     let mut f = f.map_err(|e| file_error(&folder, e))?;
     let written = f.write_all(data).and_then(|()| f.sync_all());
     drop(f);
-    if let Err(e) = written.and_then(|()| fs::rename(&tmp, p)) {
+    if let Err(e) = written.and_then(|()| check_stop(stop)).and_then(|()| fs::rename(&tmp, p)) {
         let _ = fs::remove_file(&tmp);
         return Err(file_error(p, e));
     }
@@ -291,6 +304,10 @@ mod tests {
             let t = tempfile::tempdir().unwrap();
             let p = check_path(t.path().to_str().unwrap()).unwrap();
             (t, p)
+        }
+
+        fn write_file(p: &str, data: &[u8]) -> Result<Written, String> {
+            super::super::write_file(p, data, &CancellationToken::new())
         }
 
         fn names(dir: &str) -> Vec<String> {
@@ -386,6 +403,13 @@ mod tests {
             assert_eq!(e, format!(r"folder {dir}\missing does not exist; write_file does not create folders"));
             assert!(write_file(&format!(r"{path}\a.txt"), b"x").is_err()); // below a file
             assert_eq!(names(&dir), ["a.txt"], "a temp file was left");
+
+            // One that was stopped changes nothing.
+            let stop = CancellationToken::new();
+            stop.cancel();
+            let e = super::super::write_file(&path, b"new", &stop).unwrap_err();
+            assert!(e.contains("stopped before it was written"), "{e}");
+            assert_eq!((fs::read(&path).unwrap(), names(&dir)), (vec![], vec!["a.txt".into()]));
 
             // A write that fails late leaves the file as it was, and no other.
             fs::write(&path, "original").unwrap();
