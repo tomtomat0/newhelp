@@ -37,8 +37,9 @@
 //!
 //! Win32 on Windows; on Linux the X11 protocol (which Wayland desktops speak
 //! through XWayland) with the crate's own drawing, and the tray icon over D-Bus.
-//! There, [`has_display`] tells whether there is a screen to show windows on, and
-//! [`set_display_user`] whose it is when the program runs as root.
+//! There, [`has_display`] tells whether there is a screen to show windows on,
+//! [`has_font`] whether there is a font to write with, and [`set_display_user`]
+//! whose screen it is when the program runs as root.
 
 mod button;
 mod dialog;

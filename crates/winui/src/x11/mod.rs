@@ -24,7 +24,7 @@ pub use control::Control;
 pub use desktop::current_palette;
 pub use display::{has_display, set_display_user};
 pub use surfaces::Card;
-pub use window::{init_dpi, Window};
+pub use window::{has_font, init_dpi, Window};
 
 pub(crate) use raster::{size, EMPTY};
 pub(crate) use window::{primary_work_area, Native};
@@ -55,6 +55,7 @@ pub(crate) fn message_box(
 /// time.
 pub mod testing {
     pub use super::desktop::set_palette;
+    pub use super::text::set_no_fonts;
     use super::keyboard::{Code, Key};
     pub use super::window::set_dpi;
     pub use crate::dialog::{set_dialog_shot_hook, set_dialog_test_hook, PressDialog};

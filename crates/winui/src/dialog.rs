@@ -54,6 +54,11 @@ pub struct DialogSpec {
     pub buttons: Vec<DialogButton>,
     pub cancel_result: i32,
     pub top_most: bool,
+    /// The dialog opens by itself, while the user may be typing or clicking in another
+    /// program. On Linux it is then an [`Options::quiet`] window, the button of
+    /// `cancel_result` has the focus, and the others stay disabled for two seconds. It
+    /// changes nothing on Windows.
+    pub quiet: bool,
     /// Closes the dialog with `cancel_result` when it is cancelled (what the dialog asks
     /// about is gone).
     pub close: Option<CancellationToken>,
@@ -78,6 +83,10 @@ const BELOW: i32 = PAD - RING;
 const MIN_BUTTON: i32 = 100;
 /// The least height of a scrolling text box.
 const MIN_BOX: i32 = 60;
+
+/// How long a quiet dialog keeps the buttons disabled that do more than closing it.
+#[cfg(not(windows))]
+pub(crate) const QUIET_DELAY: std::time::Duration = std::time::Duration::from_secs(2);
 
 const WARNING_COLOR: u32 = rgb(0x9A, 0x67, 0x00);
 
@@ -163,6 +172,7 @@ fn try_dialog(owner: Option<&WindowHandle>, spec: DialogSpec) -> Option<i32> {
         no_minimize: true,
         hidden,
         popup: false,
+        quiet: spec.quiet,
     })
     .ok()?;
     let d = Rc::new(DialogWindow {
@@ -184,6 +194,8 @@ fn try_dialog(owner: Option<&WindowHandle>, spec: DialogSpec) -> Option<i32> {
         w.set_owner(o);
     }
     d.build();
+    #[cfg(not(windows))]
+    d.guard();
     d.centre();
     if let Some(o) = &d.owner {
         o.enable(false, w.handle());
@@ -333,6 +345,24 @@ impl DialogWindow {
             right -= BUTTON_GAP;
         }
         w.set_client_size(width, y + BUTTON_H + BELOW);
+    }
+
+    /// Keeps what the user types or clicks for another program from answering a quiet
+    /// dialog.
+    #[cfg(not(windows))]
+    fn guard(&self) {
+        if !self.spec.quiet {
+            return;
+        }
+        for (b, spec) in self.buttons.borrow().iter().zip(&self.spec.buttons) {
+            if spec.result == self.spec.cancel_result {
+                b.focus();
+            } else {
+                b.enable(false);
+                let b = b.clone();
+                self.w.after(QUIET_DELAY, move || b.enable(true));
+            }
+        }
     }
 
     /// Moves the dialog to the centre of its owner, or of the screen's work area, and

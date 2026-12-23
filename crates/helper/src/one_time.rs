@@ -66,8 +66,9 @@ pub fn run(o: OneTime, args: &[String]) -> i32 {
         return run_console(o, args);
     }
     #[cfg(not(windows))]
-    if !nh_winui::has_display() {
-        // No screen a window can be shown on, for instance through SSH.
+    if !nh_winui::has_display() || !nh_winui::has_font() {
+        // No screen a window can be shown on, for instance through SSH, or nothing to
+        // write in it with.
         let args = [args, &["--console".into()]].concat();
         return run_console(OneTime { console: true, ..o }, &args);
     }

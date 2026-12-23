@@ -63,6 +63,8 @@ pub(crate) struct Inner {
     /// A label keeps its text on one line.
     pub single_line: Cell<bool>,
     checked: Cell<bool>,
+    /// The Space bar clicks it only when the user has stopped typing.
+    pub careful: Cell<bool>,
 
     pub button_kind: Cell<ButtonKind>,
     /// A button shows the shield before its text.
@@ -107,6 +109,7 @@ impl Window {
             colors: Cell::default(),
             single_line: Cell::default(),
             checked: Cell::default(),
+            careful: Cell::default(),
             button_kind: Cell::default(),
             shield: Cell::default(),
             description: RefCell::default(),
@@ -306,7 +309,7 @@ impl Control {
     /// gives it to the window.
     pub fn show(&self, on: bool) {
         if !on {
-            self.drop_focus();
+            self.drop_input();
         }
         if self.0.visible.replace(on) != on {
             self.redraw();
@@ -322,7 +325,7 @@ impl Control {
     /// focus gives it to the window.
     pub fn enable(&self, on: bool) {
         if !on {
-            self.drop_focus();
+            self.drop_input();
         }
         if self.0.enabled.replace(on) != on {
             self.redraw();
@@ -351,10 +354,19 @@ impl Control {
         self.0.w.focus_id() == Some(self.0.id)
     }
 
-    fn drop_focus(&self) {
+    /// Gives up the keyboard focus, and the click whose mouse button is still down: it
+    /// was not meant for what the control stands for later.
+    fn drop_input(&self) {
+        self.0.w.forget_press(Some(self.id()));
         if self.has_focus() {
             self.0.w.set_focus(None);
         }
+    }
+
+    /// Has the Space bar click the button only after a moment without other keys, so
+    /// that a text typed for another program doesn't.
+    pub(crate) fn set_careful(&self, on: bool) {
+        self.0.careful.set(on);
     }
 
     // --- check boxes ---

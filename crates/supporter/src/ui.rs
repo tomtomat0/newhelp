@@ -1,6 +1,8 @@
 //! How the human supporter is asked and shown what happens: in windows, or
 //! on Linux without a desktop on the terminal.
 
+#[cfg(not(windows))]
+use crate::approval::{approval_text, permanent_text, wrap_text};
 use crate::{
     approval::{Approval, Approver, PermanentRequest},
     manager::Manager,
@@ -18,21 +20,23 @@ impl Approver for DialogApprover {
         #[cfg(not(windows))]
         if !windows_ui::available() {
             let q = "NewHelp: Start this session in Supervised mode? Yes = Supervised (recommended), No = Auto [Y/n] ";
-            return Ok(if terminal::ask(q.into(), true).await? { Mode::Supervised } else { Mode::Auto });
+            return Ok(if terminal::ask(|_| q.into(), true).await? { Mode::Supervised } else { Mode::Auto });
         }
         windows_ui::choose_mode().await
     }
     async fn approve(&self, a: &Approval) -> anyhow::Result<bool> {
         #[cfg(not(windows))]
         if !windows_ui::available() {
-            return terminal::ask(format!("NewHelp: {} [y/N] ", crate::approval::approval_text(a)), false).await;
+            let a = a.clone();
+            return terminal::ask(move |width| format!("NewHelp:\n{} ", approval_text(&a, width)), false).await;
         }
         windows_ui::approve(a).await
     }
     async fn confirm_permanent(&self, r: &PermanentRequest) -> anyhow::Result<bool> {
         #[cfg(not(windows))]
         if !windows_ui::available() {
-            return terminal::ask(format!("NewHelp: {} [y/N] ", crate::approval::permanent_text(r)), false).await;
+            let text = permanent_text(r) + " [y/N]";
+            return terminal::ask(move |width| format!("NewHelp:\n{} ", wrap_text(&text, width)), false).await;
         }
         windows_ui::confirm_permanent(r).await
     }
@@ -51,12 +55,15 @@ pub async fn run_feed_window(m: Arc<Manager>, stop: CancellationToken) -> anyhow
 /// carry the MCP protocol.
 #[cfg(not(windows))]
 mod terminal {
-    use crate::approval::CannotAsk;
+    use crate::{
+        approval::CannotAsk,
+        windows_ui::{unavailable, Unavailable},
+    };
     use rustix::{
         event::{poll, PollFd, PollFlags, Timespec},
         io::Errno,
         process::getpgrp,
-        termios::{tcflush, tcgetattr, tcgetpgrp, LocalModes, QueueSelector},
+        termios::{tcflush, tcgetattr, tcgetpgrp, tcgetwinsize, LocalModes, QueueSelector},
     };
     use std::{
         fs::{File, OpenOptions},
@@ -71,14 +78,18 @@ mod terminal {
     /// How often a question looks whether it is still wanted.
     const LOOK: Timespec = Timespec { tv_sec: 0, tv_nsec: 100_000_000 };
 
-    /// Asks on the terminal; [`CannotAsk`] if that can't be done. If the future
-    /// is dropped, the question is taken back.
-    pub async fn ask(question: String, default: bool) -> anyhow::Result<bool> {
+    /// Asks on the terminal what `question` makes for its width in columns;
+    /// [`CannotAsk`] if that can't be done. If the future is dropped, the question
+    /// is taken back.
+    pub async fn ask(question: impl FnOnce(usize) -> String + Send + 'static, default: bool) -> anyhow::Result<bool> {
         let (tx, rx) = oneshot::channel();
         std::thread::spawn(move || {
             let _one = TERMINAL.lock();
             if !tx.is_closed() {
-                let r = open().map_err(Into::into).and_then(|tty| ask_on(tty, &question, default, || tx.is_closed()));
+                let r = open().map_err(Into::into).and_then(|tty| {
+                    let question = question(width(&tty));
+                    ask_on(tty, &question, default, || tx.is_closed())
+                });
                 let _ = tx.send(r);
             }
         });
@@ -88,11 +99,7 @@ mod terminal {
     /// The terminal, if a person can answer there: this program is in its
     /// foreground, and no other one, such as Claude Code, reads it key by key.
     fn open() -> Result<File, CannotAsk> {
-        let cannot = |why: &str| {
-            CannotAsk(format!(
-                "NewHelp cannot open a window (there is no desktop, or DISPLAY is not set), and it cannot ask on the terminal either: {why}. Start Claude Code from a terminal window on the desktop of this PC"
-            ))
-        };
+        let cannot = |why| cannot_ask(unavailable(), why);
         let tty = OpenOptions::new().read(true).write(true).open("/dev/tty").map_err(|_| cannot("there is none"))?;
         if tcgetpgrp(&tty) != Ok(getpgrp()) {
             return Err(cannot("this program runs in the background"));
@@ -101,6 +108,24 @@ mod terminal {
             return Err(cannot("another program uses it"));
         }
         Ok(tty)
+    }
+
+    /// `window` says why there is none, `why` why the terminal can't be used.
+    fn cannot_ask(window: Option<Unavailable>, why: &str) -> CannotAsk {
+        // It may be there again by now.
+        let (no_window, advice) = window.map_or(("it failed", "Try again"), |w| (w.why, w.advice));
+        CannotAsk(format!(
+            "NewHelp cannot open a window ({no_window}), and it cannot ask on the terminal either: {why}. {advice}"
+        ))
+    }
+
+    /// How many columns a text may use. The last one stays free: some terminals
+    /// go on to the next line as soon as it is written to.
+    fn width(tty: &File) -> usize {
+        match tcgetwinsize(tty) {
+            Ok(size) if size.ws_col > 1 => usize::from(size.ws_col) - 1,
+            _ => 79,
+        }
     }
 
     /// Whether what is typed is shown and comes line by line.
@@ -155,13 +180,45 @@ mod terminal {
         }
     }
 
+    /// Without a font there is no window, although there is a screen: the terminal is
+    /// asked, and where there is none, the reason is told instead of a "declined".
+    #[test]
+    fn no_font() {
+        use crate::{approval::Approver, ui::DialogApprover};
+        const CHILD: &str = "NH_TEST_NO_FONT";
+        if std::env::var_os(CHILD).is_none() {
+            // It must not ask on the terminal the tests are started from.
+            let mut me = std::process::Command::new(std::env::current_exe().unwrap());
+            let out = me.args(["--exact", "ui::terminal::no_font"]).env(CHILD, "1").output().unwrap();
+            assert!(out.status.success(), "{}", String::from_utf8_lossy(&out.stdout));
+            return;
+        }
+        rustix::process::setsid().unwrap();
+        if !nh_winui::testing::screen() {
+            return;
+        }
+        assert!(unavailable().is_none());
+        nh_winui::testing::set_no_fonts(true);
+        let rt = tokio::runtime::Runtime::new().unwrap();
+        let e = rt.block_on(DialogApprover.approve(&Default::default())).unwrap_err();
+        let CannotAsk(why) = e.downcast().expect("counts as declined");
+        assert_eq!(
+            why,
+            "NewHelp cannot open a window (there is no font on this PC), and it cannot ask on the terminal either: there is none. Install one on this PC, such as DejaVu Sans (the package fonts-dejavu-core)"
+        );
+        assert!(rt.block_on(DialogApprover.choose_mode()).unwrap_err().is::<CannotAsk>());
+        assert!(rt.block_on(DialogApprover.confirm_permanent(&Default::default())).unwrap_err().is::<CannotAsk>());
+        std::env::set_var("DISPLAY", "");
+        assert!(unavailable().unwrap().why.starts_with("there is no desktop"));
+    }
+
     /// What was typed before the question was there does not answer it, and
     /// neither does what another program is meant to read.
     #[test]
     fn questions_on_a_terminal() {
         use rustix::{
             pty::{grantpt, openpt, ptsname, unlockpt, OpenptFlags},
-            termios::{tcsetattr, OptionalActions},
+            termios::{tcsetattr, tcsetwinsize, OptionalActions, Winsize},
         };
         use std::{ffi::OsStr, os::unix::ffi::OsStrExt, time::Duration};
 
@@ -178,6 +235,10 @@ mod terminal {
             o.open(OsStr::from_bytes(name.to_bytes())).unwrap()
         };
         let tty = open();
+        assert_eq!(width(&tty), 79, "it does not know");
+        let size = |ws_col| Winsize { ws_row: 24, ws_col, ws_xpixel: 0, ws_ypixel: 0 };
+        tcsetwinsize(&tty, size(132)).unwrap();
+        assert_eq!(width(&tty), 131);
         let seen = |person: &mut File, text: &str| {
             let (mut all, mut b) = (String::new(), [0; 256]);
             while !all.contains(text) {

@@ -23,7 +23,7 @@ use std::sync::{mpsc, Arc, Mutex, MutexGuard, OnceLock};
 use std::time::{Duration, Instant};
 use x11rb::connection::Connection;
 use x11rb::protocol::xproto::{
-    ConnectionExt as _, EventMask, ImageFormat, KeyButMask, KeyPressEvent, BUTTON_PRESS_EVENT, BUTTON_RELEASE_EVENT,
+    ConnectionExt as _, CreateWindowAux, EventMask, ImageFormat, InputFocus, KeyButMask, KeyPressEvent, WindowClass, BUTTON_PRESS_EVENT, BUTTON_RELEASE_EVENT,
     KEY_PRESS_EVENT, KEY_RELEASE_EVENT, MOTION_NOTIFY_EVENT,
 };
 use x11rb::protocol::xtest::ConnectionExt as _;
@@ -246,6 +246,68 @@ impl User {
         self.button(true, button);
         self.button(false, button);
         std::thread::sleep(SHORT);
+    }
+}
+
+/// The program the user is typing in: a window of another client that has the keyboard.
+struct OtherProgram(User, u32);
+
+impl OtherProgram {
+    fn start() -> OtherProgram {
+        let user = User::new();
+        let (c, id) = (&user.conn, user.conn.generate_id().unwrap());
+        let class = WindowClass::INPUT_OUTPUT;
+        c.create_window(0, id, user.root, 0, 0, 300, 200, 0, class, 0, &CreateWindowAux::new()).unwrap();
+        c.map_window(id).unwrap().check().unwrap();
+        let other = OtherProgram(user, id);
+        // A window manager puts it into its frame first.
+        let focus = || other.0.conn.set_input_focus(InputFocus::PARENT, id, x11rb::CURRENT_TIME).unwrap().check();
+        assert!(wait_for(TIMEOUT, || focus().is_ok()));
+        std::thread::sleep(SHORT);
+        assert!(focus().is_ok() && other.has_keyboard());
+        other
+    }
+
+    fn has_keyboard(&self) -> bool {
+        self.0.conn.get_input_focus().unwrap().reply().unwrap().focus == self.1
+    }
+}
+
+/// An X server of its own with a window manager. The tests' own one has none.
+struct Managed {
+    own: std::ffi::OsString,
+    server: Child,
+    manager: Child,
+}
+
+impl Managed {
+    /// `None` if this PC has no openbox.
+    fn start() -> Option<Managed> {
+        let (mut server, display) = xvfb(&[])?;
+        let mut openbox = Command::new("openbox");
+        openbox.env("DISPLAY", &display).stdin(Stdio::null()).stdout(Stdio::null()).stderr(Stdio::null());
+        let Ok(manager) = openbox.spawn() else {
+            println!("skipped: this test needs openbox");
+            let _ = server.kill();
+            let _ = server.wait();
+            return None;
+        };
+        let own = std::env::var_os("DISPLAY").unwrap();
+        std::env::set_var("DISPLAY", display);
+        let managed = Managed { own, server, manager };
+        let up = || super::display::Display::get().is_ok_and(|d| d.managed.get());
+        assert!(wait_for(TIMEOUT, up), "the window manager does not start");
+        Some(managed)
+    }
+}
+
+impl Drop for Managed {
+    fn drop(&mut self) {
+        std::env::set_var("DISPLAY", &self.own);
+        for p in [&mut self.manager, &mut self.server] {
+            let _ = p.kill();
+            let _ = p.wait();
+        }
     }
 }
 
@@ -795,6 +857,58 @@ fn the_mouse() {
     assert_eq!(clicks.try_iter().count(), 0, "a click on a disabled button");
 }
 
+/// A press is over when its button is disabled, hidden or no longer on the screen: the
+/// release does not click what the button stands for by then.
+#[test]
+fn a_press_ends_with_its_button() {
+    let Some(_s) = serial() else { return };
+    let (tx, clicks) = mpsc::channel();
+    let t = start(hidden(300, 200), move |w| {
+        let b = w.button(10, 10, 100, 34, "a");
+        b.set_on_click(move || tx.send(()).unwrap());
+        b
+    });
+    bring_up(&t);
+    let user = User::new();
+    let at = t.on(middle);
+    let gone_and_back: [fn(&Control); 4] = [
+        |b| {
+            b.enable(false);
+            b.enable(true);
+        },
+        |b| {
+            b.show(false);
+            b.show(true);
+        },
+        |b| b.window().hide(),
+        |b| b.window().minimize(),
+    ];
+    for f in gone_and_back {
+        user.move_to(at.0, at.1);
+        user.button(true, 1);
+        assert!(wait_for(TIMEOUT, || t.on(|b| b.window().is_pressed(b.id()))));
+        t.on(move |b| f(b));
+        std::thread::sleep(SHORT);
+        t.on(|b| assert!(!b.window().is_pressed(b.id())));
+        if t.on(|b| b.window().is_visible() && !b.window().is_minimized()) {
+            user.button(false, 1);
+        } else {
+            // The release goes elsewhere, and so does a new press beside the button.
+            user.button(false, 1);
+            t.on(|b| b.window().show());
+            bring_up(&t);
+            user.move_to(at.0 + 150, at.1 + 100);
+            user.button(true, 1);
+            user.move_to(at.0, at.1);
+            user.button(false, 1);
+        }
+        std::thread::sleep(SHORT);
+        assert_eq!(clicks.try_iter().count(), 0);
+    }
+    user.click(at, 1);
+    clicks.recv_timeout(TIMEOUT).expect("a whole click");
+}
+
 /// Another program may send made-up key presses and clicks: they answer nothing.
 #[test]
 fn made_up_input_is_ignored() {
@@ -1214,6 +1328,96 @@ fn no_display_is_an_error() {
     assert!(has_display());
 }
 
+/// On Windows a panic cannot leave a window procedure; here it must end the program as
+/// well, or a dead window would stay on the screen while the session goes on.
+#[test]
+fn a_panic_in_a_window_ends_the_program() {
+    const CHILD: &str = "NH_TEST_PANIC";
+    if std::env::var_os(CHILD).is_some() {
+        let (ui, _thread) = Window::start(hidden(100, 100), |_| Rc::new(())).unwrap();
+        ui.post(|_| panic!("on purpose"));
+        std::thread::sleep(TIMEOUT);
+        return; // no signal
+    }
+    let Some(_s) = serial() else { return };
+    let mut me = Command::new(std::env::current_exe().unwrap());
+    me.args(["--exact", "x11::tests::a_panic_in_a_window_ends_the_program"]).env(CHILD, "1");
+    let status = me.stdout(Stdio::null()).stderr(Stdio::null()).status().unwrap();
+    assert_eq!(std::os::unix::process::ExitStatusExt::signal(&status), Some(6), "{status}");
+}
+
+#[test]
+fn no_font_is_an_error() {
+    let Some(_s) = serial() else { return };
+    assert!(has_font());
+    testing::set_no_fonts(true);
+    let made = Window::start(hidden(100, 100), |_| Rc::new(())).map(drop);
+    let (screen, font) = (has_display(), has_font());
+    testing::set_no_fonts(false);
+    assert!(made.unwrap_err().to_string().contains("no font") && screen && !font);
+}
+
+// --- windows that open by themselves ---
+
+/// A quiet window comes up without taking the keyboard from the program the user types in,
+/// with a window manager and without one; a click gives it the keyboard.
+#[test]
+fn a_quiet_window_leaves_the_keyboard_alone() {
+    let Some(_s) = serial() else { return };
+    for managed in [false, true] {
+        let desktop = managed.then(Managed::start);
+        if matches!(desktop, Some(None)) {
+            return;
+        }
+        for quiet in [true, false] {
+            let other = OtherProgram::start();
+            let (tx, clicks) = mpsc::channel();
+            let o = Options { quiet, top_most: true, hidden: false, ..hidden(300, 200) };
+            let t = start(o, move |w| {
+                let b = w.button(10, 10, 100, 34, "a");
+                b.set_on_click(move || tx.send(()).unwrap());
+                b
+            });
+            assert!(wait_for(TIMEOUT, || t.on(|b| b.window().0.paints.get() > 0)));
+            t.on(|b| b.window().flash());
+            std::thread::sleep(3 * SHORT);
+            assert_eq!(other.has_keyboard(), quiet, "managed: {managed}");
+            if !quiet {
+                continue;
+            }
+            other.0.key(TAB);
+            other.0.key(SPACE);
+            assert!(clicks.try_recv().is_err(), "typed for the other program");
+            other.0.click(t.on(middle), 1);
+            clicks.recv_timeout(TIMEOUT).expect("a click");
+            assert!(wait_for(TIMEOUT, || t.on(|b| b.window().focus_is_here())), "managed: {managed}");
+        }
+    }
+}
+
+/// Even if the window manager gives it the keyboard, the Space bar clicks nothing in a
+/// quiet window while the user is typing.
+#[test]
+fn typing_clicks_nothing_in_a_quiet_window() {
+    let Some(_s) = serial() else { return };
+    let (tx, clicks) = mpsc::channel();
+    let t = start(Options { quiet: true, ..hidden(300, 100) }, move |w| {
+        for (x, text) in [(10, "a"), (120, "b")] {
+            let tx = tx.clone();
+            w.button(x, 10, 100, 34, text).set_on_click(move || tx.send(text).unwrap());
+        }
+    });
+    bring_up(&t);
+    let user = User::new();
+    for key in [TAB, SPACE, DOWN, SPACE, SPACE] {
+        user.key(key);
+    }
+    assert!(clicks.try_recv().is_err());
+    std::thread::sleep(Duration::from_millis(1100));
+    user.key(SPACE);
+    assert_eq!(clicks.try_iter().collect::<Vec<_>>(), ["b"]);
+}
+
 // --- tray ---
 
 /// A session bus of its own with a tray that notes what it is told.
@@ -1401,6 +1605,42 @@ fn the_button_that_stands_in_for_the_tray() {
     assert!(chip().is_none());
 }
 
+/// The window manager may move its frame after it has put the window into it, without
+/// telling: the window knows its place all the same.
+#[test]
+fn places_under_a_window_manager() {
+    let Some(_s) = serial() else { return };
+    let Some(_desktop) = Managed::start() else { return };
+    // Where the server says it is, and where it believes to be.
+    let places = |w: &Window| {
+        let d = &w.0.display;
+        let at = d.conn.translate_coordinates(w.xid(), d.root, 0, 0).unwrap().reply().unwrap();
+        ((i32::from(at.dst_x), i32::from(at.dst_y)), w.handle().position())
+    };
+    let window = |w: &Window| {
+        assert!(w.add_tray("tip").is_err());
+        w.clone()
+    };
+    let all: Vec<_> = (0..12).map(|_| start(hidden(300, 200), window)).collect();
+    for t in all {
+        let shown = || t.on(|w| w.tray_chip().is_some_and(|c| c.0.paints.get() > 0));
+        assert!(wait_for(TIMEOUT, shown));
+        std::thread::sleep(2 * SHORT);
+        let (is, believed) = t.on(move |w| places(&w.tray_chip().unwrap()));
+        assert_eq!(is, believed);
+        assert!(is.0 > 800 && is.1 > 600, "not at the bottom right: {is:?}");
+    }
+    // Whatever it believes, a click tells.
+    let t = start(Options { popup: true, ..hidden(300, 200) }, |w| w.button(10, 10, 100, 34, "a"));
+    bring_up(&t);
+    std::thread::sleep(2 * SHORT);
+    let at = t.on(middle);
+    t.on(|b| b.window().lose_place());
+    User::new().click(at, 1);
+    let (is, believed) = t.on(move |b| places(b.window()));
+    assert_eq!(is, believed);
+}
+
 // --- dialogs ---
 
 /// Runs a dialog on a thread of its own, with `opened` called on it before its loop
@@ -1478,6 +1718,30 @@ fn enter_answers_no_dialog() {
         });
     });
     assert_eq!(result, 77);
+}
+
+/// In a quiet dialog only the button that does what closing it does works from the start,
+/// and it has the focus.
+#[test]
+fn a_quiet_dialog_waits() {
+    let Some(_s) = serial() else { return };
+    let started = Instant::now();
+    let spec = DialogSpec { quiet: true, cancel_result: 10, ..two_buttons() };
+    let result = run_dialog(None, spec, |d, _| {
+        let [no, yes] = &d.buttons.borrow()[..] else { panic!() };
+        assert!(no.has_focus() && no.is_enabled() && !yes.is_enabled());
+        yes.click(); // ignored
+        let yes = yes.clone();
+        let w = d.w.clone();
+        d.w.set_timer(d.w.new_timer_id(), SHORT / 10, move || {
+            if yes.is_enabled() && !w.is_destroyed() {
+                yes.click();
+            }
+        });
+    });
+    assert_eq!(result, 20);
+    assert!(started.elapsed() >= crate::dialog::QUIET_DELAY);
+    assert_eq!(run_dialog(None, two_buttons(), |d, _| d.buttons.borrow()[1].click()), 20);
 }
 
 /// While a dialog is open, its owner takes no input and cannot be closed.
@@ -1752,4 +2016,37 @@ async fn question_delay_and_ends() {
     t.ui.destroy();
     assert!(!last.await.unwrap());
     assert!(!asker.ask(info("too late"), Duration::ZERO).await);
+}
+
+/// Neither a mouse press made for the question before nor what is typed for another
+/// program allows a question.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+#[allow(clippy::await_holding_lock)]
+async fn a_question_is_not_answered_by_accident() {
+    let Some(_s) = serial() else { return };
+    let (t, asker) = ask_window();
+    bring_up(&t);
+    let user = User::new();
+    let one = ask(&asker, info("one"), Duration::ZERO);
+    wait_open(&t, "one").await;
+    let at = t.on(|s| middle(&s.allow));
+    user.move_to(at.0, at.1);
+    user.button(true, 1);
+    assert!(wait_for(TIMEOUT, || t.on(|s| s.allow.window().is_pressed(s.allow.id()))));
+    let two = ask(&asker, info("two"), Duration::from_millis(200));
+    assert!(!one.await.unwrap());
+    wait_open(&t, "two").await;
+    assert!(wait_for(TIMEOUT, || t.on(|s| s.allow.is_enabled())));
+    user.button(false, 1);
+    std::thread::sleep(SHORT);
+    assert!(t.on(|s| s.asker.current().is_some()), "answered by the press made for the first question");
+
+    // From the list over Deny to Allow.
+    user.key(TAB);
+    user.key(TAB);
+    user.key(SPACE);
+    assert!(t.on(|s| s.allow.has_focus() && s.asker.current().is_some()));
+    std::thread::sleep(Duration::from_millis(1100));
+    user.key(SPACE);
+    assert!(two.await.unwrap());
 }

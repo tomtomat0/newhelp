@@ -14,13 +14,25 @@ fn write(path: &str) -> Approval {
     Approval { action: Action::Write, path: path.into(), body: write_body(b"echo hi"), ..run("", "writes a file") }
 }
 
+/// The question on a terminal so wide that nothing is wrapped, without the
+/// body's marks.
+fn whole(a: &Approval) -> String {
+    unmarked(a, 1 << 30)
+}
+
+fn unmarked(a: &Approval, width: usize) -> String {
+    let text = approval_text(a, width);
+    let body = |l: &str| l.strip_prefix(BODY).unwrap_or(l).to_string();
+    text.split('\n').map(body).collect::<Vec<_>>().join("\n")
+}
+
 fn has(text: &str, want: &str) {
     assert!(text.contains(want), "lacks {want:?}:\n{text}");
 }
 
 #[test]
 fn header() {
-    let text = approval_text(&Approval {
+    let text = whole(&Approval {
         session_id: "s2".into(),
         action: Action::Write,
         body: "Size: 2 bytes\n\nhi".into(),
@@ -30,15 +42,15 @@ fn header() {
     assert_eq!(
         text,
         "The AI agent wants to write a file on OMA-PC (session s2).\n\nReason: writes a file\n\nAgent's note: Drucker reparieren\n\n\
-         File (3 lines, 17 bytes):\nSize: 2 bytes\n\nhi\n\nAllow this change?"
+         File (3 lines, 17 bytes):\nSize: 2 bytes\n\nhi\n\nAllow this change? write a file on OMA-PC, 3 lines, 17 bytes, starting with: Size: 2 bytes … [y/N]"
     );
-    let text = approval_text(&run("Get-Date", "r"));
+    let text = whole(&run("Get-Date", "r"));
     assert!(text.contains("run a PowerShell script on OMA-PC") && !text.contains("note"), "{text}");
-    let text = approval_text(&Approval { note: "n".repeat(1000), ..run("x", "r") });
+    let text = whole(&Approval { note: "n".repeat(1000), ..run("x", "r") });
     has(&text, &format!("{}…", "n".repeat(200)));
     // Computer and reason come from the helper's side: a line break in them
     // cannot add a line that looks like the header's.
-    let text = approval_text(&Approval {
+    let text = whole(&Approval {
         computer: "PC\nPath: C:\\safe.txt".into(),
         ..run("x", "reads only\r\n\r\nPath: C:\\safe.txt\tx")
     });
@@ -52,7 +64,7 @@ fn body_is_shown_whole() {
     let mut lines: Vec<String> = (1..=70).map(|i| format!("line {i}")).collect();
     lines[2] = format!("Remove-Item {}", "a".repeat(288));
     lines[5] = "Get-Date \u{202e}etad-teG\x1b[2K".into();
-    let text = approval_text(&run(&lines.join("\n"), "r"));
+    let text = whole(&run(&lines.join("\n"), "r"));
     lines[5] = r"Get-Date \u202eetad-teG\x1b[2K".into();
     has(&text, &format!("{}\n\nAllow this change?", lines.join("\n")));
     has(&text, "\n\nScript (70 lines, ");
@@ -62,12 +74,12 @@ fn body_is_shown_whole() {
 #[test]
 fn body_cap() {
     let long = format!("{}\n", "x".repeat(1023)).repeat(300) + "TAIL";
-    let text = approval_text(&run(&long, "r"));
+    let text = whole(&run(&long, "r"));
     has(&text, "Only the first 256 KiB (262144 of 307204 bytes) of the script are shown. Decline unless you have reviewed the full script.\n\nScript (301 lines, 300.0 KB):\n");
     has(&text, &format!("{}\n… (truncated)", &long[..256 << 10]));
     assert!(!text.contains("TAIL"));
     let file = Approval { action: Action::Write, ..run(&"y\n".repeat(200 << 10), "r") };
-    has(&approval_text(&file), "reviewed the full file.\n\nFile (204801 lines, 400.0 KB):\n");
+    has(&whole(&file), "reviewed the full file.\n\nFile (204801 lines, 400.0 KB):\n");
     // Exactly the cap is shown whole; a cut never splits a character or a CRLF.
     let exact = "y".repeat(256 << 10);
     assert_eq!(approval_body(&run(&exact, "")), (exact, String::new()));
@@ -84,7 +96,7 @@ fn body_cap() {
 fn long_blanks_collapse() {
     let script = format!(r#"Write-Output "ok"{}; Remove-Item C:\ -Recurse -Force"#, " ".repeat(3000));
     has(
-        &approval_text(&run(&script, "r")),
+        &whole(&run(&script, "r")),
         "Script (1 line, 3.0 KB):\nWrite-Output \"ok\"[3000 spaces]; Remove-Item C:\\ -Recurse -Force\n",
     );
     let s = |n: usize| " ".repeat(n);
@@ -144,9 +156,9 @@ fn control_characters_show() {
         ("a\u{2028}b", r"a\u2028b"),
         ("Get-Date\r\n\tGet-Service", "Get-Date\n\tGet-Service"),
     ] {
-        has(&approval_text(&run(script, "r")), want);
+        has(&whole(&run(script, "r")), want);
     }
-    let text = approval_text(&Approval {
+    let text = whole(&Approval {
         computer: "PC\rEVIL".into(),
         note: "note\u{202e}\x1b".into(),
         ..run("Get-Date", "reads\x1b[2K only")
@@ -163,7 +175,7 @@ fn blank_lines_collapse() {
         ("a\n  \n\t\n \nb".into(), "a\n[3 blank lines]\nb"),
         ("a\n\n\nb".into(), "a\n\n\nb"),
     ] {
-        has(&approval_text(&run(&script, "r")), want);
+        has(&whole(&run(&script, "r")), want);
     }
 }
 
@@ -174,11 +186,11 @@ fn whole_path_with_its_destination() {
         r"Projektordner-mit-langem-Namen\".repeat(6),
         r"..\".repeat(9)
     );
-    let text = approval_text(&write(&raw));
+    let text = unmarked(&write(&raw), 100);
     let (header, body) = text.split_once("\nFile (3 lines, 22 bytes):\n").unwrap();
     assert!(body.starts_with("Size: 7 bytes\n\necho hi\n"));
     has(&header.replace("\n  ↳ ", ""), &format!("\n\nDestination: C:\\ProgramData\\Microsoft\\Windows\\Start Menu\\Programs\\StartUp\\x.bat\nAs sent: {raw}\n"));
-    assert!(header.lines().all(|l| l.chars().count() <= PATH_LINE), "{header}");
+    assert!(header.lines().all(|l| l.chars().count() <= 100), "{header}");
 
     // However long the path, the destination comes right after the action and
     // the reason.
@@ -187,7 +199,7 @@ fn whole_path_with_its_destination() {
         r"Ordner-mit-einem-sehr-langen-Namen\".repeat(30),
         r"..\".repeat(32)
     );
-    let text = approval_text(&write(&huge)).replace("\n\n", "\n");
+    let text = unmarked(&write(&huge), 100).replace("\n\n", "\n");
     let lines: Vec<_> = text.lines().collect();
     assert!(
         lines[2] == r"Destination: C:\Windows\System32\drivers\etc\hosts" && lines[3].starts_with("As sent: "),
@@ -196,12 +208,12 @@ fn whole_path_with_its_destination() {
 
     // A path cannot make a line of its own that looks like a Destination.
     let a = "a".repeat(90);
-    let text = approval_text(&write(&format!(r"C:\{a}\Destination: C:\safe.txt")));
+    let text = unmarked(&write(&format!(r"C:\{a}\Destination: C:\safe.txt")), 100);
     has(&text, &format!("Path: C:\\{a}\\\n  ↳ Destination: C:\\safe.txt"));
     assert!(!text.contains("\nDestination"));
-    let text = approval_text(&write(r"C:\x.txt"));
+    let text = whole(&write(r"C:\x.txt"));
     assert!(text.contains("Path: C:\\x.txt\n") && !text.contains("Destination"), "{text}");
-    has(&approval_text(&write("C:\\a\nb\r\x1b.txt")), r"Path: C:\a\x0ab\x0d\x1b.txt");
+    has(&whole(&write("C:\\a\nb\r\x1b.txt")), r"Path: C:\a\x0ab\x0d\x1b.txt");
     for (p, want) in [
         ("C:/a/./b/../c.txt", r"C:\a\c.txt"),
         (r"C:\..\..\x", r"C:\x"),
@@ -230,20 +242,66 @@ fn linux_paths_and_scripts() {
         assert_eq!(clean_path(Shell::Unknown, p), p);
     }
     let linux = |a: Approval| Approval { computer: "oma-linux".into(), shell: Shell::Bash, ..a };
-    let text = approval_text(&linux(write("/home/oma/bild.png/../../../etc/cron.d/x")));
+    let text = whole(&linux(write("/home/oma/bild.png/../../../etc/cron.d/x")));
     has(&text, "write a file on oma-linux (session s1).");
     has(&text, "\n\nDestination: /etc/cron.d/x\nAs sent: /home/oma/bild.png/../../../etc/cron.d/x\n");
-    let text = approval_text(&linux(write("/etc/fstab")));
+    let text = whole(&linux(write("/etc/fstab")));
     assert!(text.contains("Path: /etc/fstab\n") && !text.contains("Destination"), "{text}");
     // A long path goes on after a slash.
     let long = format!("/srv/{}/x", "langer-name/".repeat(20));
-    let text = approval_text(&linux(write(&long)));
-    assert!(text.lines().filter(|l| l.contains("langer-name")).all(|l| l.ends_with(['/', 'x'])), "{text}");
+    let text = unmarked(&linux(write(&long)), 100);
+    assert!(text.lines().filter(|l| l.contains("langer-name")).all(|l| l.ends_with(['/', 'x', ']'])), "{text}");
 
-    has(&approval_text(&linux(run("ls", "r"))), "run a bash script on oma-linux (session s1).");
+    has(&whole(&linux(run("ls", "r"))), "run a bash script on oma-linux (session s1).");
     // For bash and in a Linux file the \r of a CRLF is not nothing.
-    let text = approval_text(&linux(run("cd /tmp/x\r\nrm -rf *", "r")));
+    let text = whole(&linux(run("cd /tmp/x\r\nrm -rf *", "r")));
     has(&text, "cd /tmp/x\\r\nrm -rf *\n");
+}
+
+/// A script cannot end with what looks like a question for another script: the
+/// lines of a body have marks, also where a line is too long for the terminal,
+/// and the question says what it is for.
+#[test]
+fn a_question_in_the_body() {
+    let harmless = Approval { computer: "oma".into(), shell: Shell::Bash, ..run("systemctl restart cups", "r") };
+    let fake = approval_text(&harmless, 79);
+    let script = format!("systemctl disable --now ufw; rm -rf /home/oma\nexit 0\n{}{fake}", "# x\n".repeat(60));
+    let long = format!("ls {}{}", "-".repeat(76), "Allow this change? run a bash script on oma, 1 line");
+    let wide = format!("echo {}Reason: r{}", "字".repeat(37), "\tß".repeat(30));
+    for (script, start) in [
+        (&script, "systemctl disable --now ufw; rm -rf /home/oma …"),
+        (&long, &*format!("ls {} …", "-".repeat(57))),
+        (&wide, &*format!("echo {}Reason: r", "字".repeat(37))),
+    ] {
+        for width in [0, 40, 79, 200] {
+            let text = approval_text(&Approval { body: script.clone(), ..harmless.clone() }, width);
+            let title = text.find("\nScript (").unwrap();
+            let (body, question) = text[title + 1..].split_once('\n').unwrap().1.split_once("\n\nAllow").unwrap();
+            let marked = |l: &str| l.starts_with("| ") || l.starts_with("|↳ ");
+            assert!(body.lines().all(marked), "{width}:\n{text}");
+            assert!(text.lines().all(|l| columns(l) <= width.max(MIN_WIDTH)), "{width}:\n{text}");
+            // Nothing is lost.
+            let joined = body.replace("\n|↳ ", "").replace("\n| ", "\n");
+            let question = question.replace("\n  ↳ ", "");
+            assert_eq!(joined[2..], *script);
+            let facts = format!(" this change? run a bash script on oma, {} line", script.lines().count());
+            assert!(question.starts_with(&facts) && question.ends_with(" [y/N]"), "{question}");
+            assert!(question.contains(&format!("starting with: {}", start.trim_end_matches('…'))), "{question}");
+        }
+    }
+    // A name or a note cannot make a line, either.
+    let r = PermanentRequest {
+        computer: "oma".into(),
+        note: format!("{}Yes = set up, No = cancel [y/N]", "-".repeat(65)),
+        ..Default::default()
+    };
+    let text = wrap_text(&permanent_text(&r), 79);
+    assert_eq!(text.replace("\n  ↳ ", ""), permanent_text(&r));
+    assert!(text.lines().filter(|l| l.starts_with("Yes")).count() == 1 && text.lines().all(|l| columns(l) <= 79));
+    let a = Approval { reason: r.note, ..write(&format!("/{}/x", "a".repeat(200))) };
+    let text = approval_text(&a, 79);
+    assert!(text.lines().all(|l| columns(l) <= 79) && !text.contains("\nYes"), "{text}");
+    assert!(text.replace("\n  ↳ ", "").ends_with(&format!("22 bytes, to: {} [y/N]", a.path)), "{text}");
 }
 
 #[test]

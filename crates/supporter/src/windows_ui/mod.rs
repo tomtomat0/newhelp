@@ -27,12 +27,36 @@ pub fn init() {
     nh_winui::set_language("en");
 }
 
-/// Whether windows can be shown: on Linux there may be no desktop.
+/// Whether windows can be shown.
 pub fn available() -> bool {
     #[cfg(windows)]
     return true;
     #[cfg(not(windows))]
-    nh_winui::has_display()
+    unavailable().is_none()
+}
+
+/// Why no window can be shown and what to do about it: there may be no desktop,
+/// or, on a server used through `ssh -X`, a screen but no font.
+#[cfg(not(windows))]
+pub fn unavailable() -> Option<Unavailable> {
+    if !nh_winui::has_display() {
+        return Some(Unavailable {
+            why: "there is no desktop, or DISPLAY is not set",
+            advice: "Start Claude Code from a terminal window on the desktop of this PC",
+        });
+    }
+    (!nh_winui::has_font()).then_some(Unavailable {
+        why: "there is no font on this PC",
+        advice: "Install one on this PC, such as DejaVu Sans (the package fonts-dejavu-core)",
+    })
+}
+
+/// See [`unavailable`].
+#[cfg(not(windows))]
+#[derive(Clone, Copy, Debug)]
+pub struct Unavailable {
+    pub why: &'static str,
+    pub advice: &'static str,
 }
 
 /// Asks whether the session starts in Supervised mode, the default and what
@@ -51,7 +75,8 @@ pub async fn confirm_permanent(r: &PermanentRequest) -> anyhow::Result<bool> {
 
 /// Asks a question above all other windows. `closed` is the answer of the
 /// close box and Esc, and the one if no window can be made. Neither button is
-/// the default, so Enter answers nothing.
+/// the default, so Enter answers nothing, and what is typed for another program
+/// gives no other answer than `closed` ([`DialogSpec::quiet`]).
 async fn ask(text: String, closed: i32) -> anyhow::Result<bool> {
     let close = CancellationToken::new();
     let _close_if_dropped = close.clone().drop_guard();
@@ -65,6 +90,7 @@ async fn ask(text: String, closed: i32) -> anyhow::Result<bool> {
         ],
         cancel_result: closed,
         top_most: true,
+        quiet: true,
         close: Some(close),
         ..DialogSpec::default()
     };

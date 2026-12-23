@@ -667,3 +667,48 @@ fn shots() {
     testing::set_palette(None);
     testing::set_dpi(0);
 }
+
+/// The questions open by themselves, so typing goes on in the program that has the
+/// keyboard, and what is typed there answers none of them.
+#[cfg(not(windows))]
+#[test]
+fn questions_leave_the_keyboard_alone() {
+    use x11rb::{
+        connection::Connection,
+        protocol::xproto::{ConnectionExt, CreateWindowAux, InputFocus, WindowClass},
+        rust_connection::RustConnection,
+    };
+    if !nh_winui::testing::screen() {
+        return;
+    }
+    let _one = one_at_a_time();
+    let (c, screen) = RustConnection::connect(None).unwrap();
+    let (root, other) = (c.setup().roots[screen].root, c.generate_id().unwrap());
+    let class = WindowClass::INPUT_OUTPUT;
+    c.create_window(0, other, root, 0, 0, 100, 100, 0, class, 0, &CreateWindowAux::new()).unwrap().check().unwrap();
+    c.map_window(other).unwrap().check().unwrap();
+    c.set_input_focus(InputFocus::PARENT, other, x11rb::CURRENT_TIME).unwrap().check().unwrap();
+    let focus = || c.get_input_focus().unwrap().reply().unwrap().focus;
+    assert_eq!(focus(), other);
+
+    let d = approval_dialog::open(run("systemctl restart cups"), Duration::ZERO, false).unwrap();
+    std::thread::sleep(Duration::from_millis(300));
+    assert!(look(&d, |d| d.w.is_visible() && d.decline.has_focus()));
+    assert_eq!(focus(), other, "the approval took the keyboard");
+    drop(d);
+
+    let (tx, mut opened) = mpsc::unbounded_channel();
+    testing::set_dialog_shot_hook(Some(Arc::new(move |_, press| drop(tx.send(press)))));
+    let rt = tokio::runtime::Runtime::new().unwrap();
+    rt.block_on(async {
+        let mode = tokio::spawn(super::choose_mode());
+        let permanent = tokio::spawn(async { super::confirm_permanent(&Default::default()).await });
+        let presses = [opened.recv().await.unwrap(), opened.recv().await.unwrap()];
+        tokio::time::sleep(Duration::from_millis(300)).await;
+        assert_eq!(focus(), other, "a question took the keyboard");
+        presses.iter().for_each(|p| p.press(super::NO));
+        assert_eq!(mode.await.unwrap().unwrap(), Mode::Auto);
+        assert!(!permanent.await.unwrap().unwrap());
+    });
+    testing::set_dialog_shot_hook(None);
+}

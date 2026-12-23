@@ -346,9 +346,13 @@ the change is declined.
 
 **On a Linux supporter PC** the dialogs and the live feed are windows as well.
 Start Claude Code from a terminal window on the desktop, so that they find the
-screen. Without a desktop, `supporter shell` asks on its terminal. `supporter
-mcp` can't do that while Claude Code uses the terminal: then every session is
-Supervised and every change is refused, and the agent is told why.
+screen. The dialogs come up in front but leave the keyboard to the program you
+are typing in: click one to answer it. Every button but the safe one is enabled
+after 2 seconds, and Space presses a button only when you have not typed for a
+second. Without a desktop (or, over `ssh -X`, without a font on the server),
+`supporter shell` asks on its terminal. `supporter mcp` can't do that while
+Claude Code uses the terminal: then every session is Supervised and every change
+is refused, and the agent is told why.
 
 **Trust boundary.** The mode and approvals are human decisions only as long
 as the AI agent is confined to NewHelp's MCP tools. An agent that can run

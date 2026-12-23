@@ -42,6 +42,12 @@ pub struct Options {
     pub popup: bool,
     /// Leaves out the minimize box (a dialog).
     pub no_minimize: bool,
+    /// The window opens by itself, while the user may be typing in another program.
+    /// On Linux it then comes up in front without taking the keyboard from that
+    /// program ([`Window::flash`] does not, either), and the Space bar clicks a button
+    /// only after a second without other keys. It changes nothing on Windows, which
+    /// itself keeps a program in the background from taking the keyboard.
+    pub quiet: bool,
 }
 
 impl Options {

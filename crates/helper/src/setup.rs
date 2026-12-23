@@ -150,9 +150,9 @@ pub fn install(o: Install, args: &[String]) -> i32 {
 pub fn uninstall(o: Uninstall, args: &[String]) -> i32 {
     let lang = o.lang;
     if !is_elevated() {
-        // On Linux without a screen the terminal asks for the password.
+        // On Linux without a screen (or a font) the terminal asks for the password.
         #[cfg(not(windows))]
-        if !nh_winui::has_display() {
+        if !nh_winui::has_display() || !nh_winui::has_font() {
             return elevate(lang, &with_command("uninstall", args));
         }
         #[cfg(windows)]

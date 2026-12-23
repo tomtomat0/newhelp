@@ -72,7 +72,9 @@ impl<T: 'static> Asker<T> {
     /// An asker over the window's `allow` and `deny` buttons, which it shows while a
     /// question is open and whose clicks it handles. Neither should be the default
     /// button, so Enter answers nothing. `focus` gets the keyboard focus when a question
-    /// opens, so a key pressed meanwhile can't answer it.
+    /// opens, so a key pressed meanwhile can't answer it. On Linux, where the window may
+    /// take the keyboard from a program the user types in, the Space bar also clicks
+    /// `allow` only after a second without other keys.
     pub fn new(w: &Window, allow: &Control, deny: &Control, focus: Option<&Control>) -> Asker<T> {
         let inner = Rc::new(Inner {
             w: w.clone(),
@@ -88,6 +90,9 @@ impl<T: 'static> Asker<T> {
             button.set_on_click(move || inner.answer(yes));
             button.show(false);
         }
+        // The question may come while the user types somewhere else.
+        #[cfg(not(windows))]
+        allow.set_careful(true);
         w.on_destroy({
             let inner = inner.clone();
             // The hooks usually refer back to what owns the asker, and whoever waits

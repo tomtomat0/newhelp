@@ -35,7 +35,9 @@ use x11rb::wrapper::ConnectionExt as _;
 const SIZE_DISPUTE: Duration = Duration::from_millis(150);
 /// How long it may take to minimise a window.
 const MINIMIZE_TIME: Duration = Duration::from_millis(700);
-/// The timers for the two.
+/// How long the user must not have typed before the Space bar clicks a careful button.
+const TYPING_PAUSE: Duration = Duration::from_secs(1);
+/// The timers for the first two.
 const SIZE_TIMER: usize = 1;
 const MINIMIZE_TIMER: usize = 2;
 /// The height of a title bar in DIPs, until the window manager has told.
@@ -230,6 +232,8 @@ pub(crate) struct Inner {
     focus: Cell<Option<u16>>,
     /// The keyboard was used to move around, so the focus is shown.
     pub show_focus: Cell<bool>,
+    /// When the window got the keyboard, or a key other than one that clicks a button.
+    typed: Cell<Instant>,
     /// The button the Space bar holds down, and the key.
     space_down: Cell<Option<(u16, u8)>>,
     /// The control the mouse is over, and the one its left button went down on.
@@ -345,6 +349,7 @@ impl Window {
             urgent: Cell::default(),
             focus: Cell::default(),
             show_focus: Cell::default(),
+            typed: Cell::new(Instant::now()),
             space_down: Cell::default(),
             hovered: Cell::default(),
             captured: Cell::default(),
@@ -434,11 +439,26 @@ impl Window {
             static RUNNING: RefCell<Vec<WindowHandle>> = RefCell::default();
         }
         if !self.0.options.hidden && !self.is_destroyed() {
-            self.show_window(true);
+            let quiet = self.0.options.quiet;
+            if quiet {
+                self.set_urgent(true);
+            }
+            self.show_window(!quiet);
         }
         RUNNING.with(|r| r.borrow_mut().push(self.handle().clone()));
+        /// On Windows a panic cannot leave a window procedure: it ends the program. It must
+        /// here, too, or the window would stay on the screen, dead, and what its buttons
+        /// can end would go on.
+        struct EndProgram;
+        impl Drop for EndProgram {
+            fn drop(&mut self) {
+                std::process::abort();
+            }
+        }
+        let on_panic = EndProgram;
         // A loop around this one whose window is gone must return, so this one does.
         self.0.display.clone().run_until(&|| RUNNING.with(|r| r.borrow().iter().any(WindowHandle::is_destroyed)));
+        std::mem::forget(on_panic);
         RUNNING.with(|r| r.borrow_mut().pop());
     }
 
@@ -763,6 +783,12 @@ impl Window {
         self.set_place(|p| (p.client, p.work) = (client, work));
     }
 
+    /// Makes the window believe it is somewhere else, for tests.
+    #[cfg(test)]
+    pub(crate) fn lose_place(&self) {
+        self.moved_to(0, 0);
+    }
+
     pub(crate) fn reparented(&self, parent: u32) {
         self.0.framed.set(parent != self.0.display.root);
         self.0.moved.set(true);
@@ -843,7 +869,7 @@ impl Window {
 
     /// Draws the user's attention: it restores the window if it is minimised, tries to
     /// bring it to the front and marks it in the taskbar until it is in front. A hidden
-    /// window is left alone.
+    /// window is left alone, and an [`Options::quiet`] one does not take the keyboard.
     pub fn flash(&self) {
         if !self.is_visible() {
             return;
@@ -854,7 +880,11 @@ impl Window {
         if !self.0.active.get() {
             self.set_urgent(true);
         }
-        self.activate();
+        if !self.0.options.quiet {
+            self.activate();
+        } else if !self.0.display.managed.get() {
+            self.raise();
+        }
     }
 
     fn set_urgent(&self, on: bool) {
@@ -867,6 +897,12 @@ impl Window {
         self.0.display.tell_manager(self.xid(), a._NET_WM_STATE, data);
     }
 
+    /// Puts the window above the others.
+    fn raise(&self) {
+        let above = ConfigureWindowAux::new().stack_mode(StackMode::ABOVE);
+        let _ = self.0.display.conn.configure_window(self.xid(), &above);
+    }
+
     /// Asks for the window to come to the front and get the keyboard.
     pub(crate) fn activate(&self) {
         let d = &self.0.display;
@@ -874,7 +910,7 @@ impl Window {
             d.tell_manager(self.xid(), d.atoms._NET_ACTIVE_WINDOW, [1, d.time.get(), 0, 0, 0]);
             return;
         }
-        let _ = d.conn.configure_window(self.xid(), &ConfigureWindowAux::new().stack_mode(StackMode::ABOVE));
+        self.raise();
         // An error if the window is not on the screen yet; `mapped` tries again.
         let _ = d.conn.set_input_focus(InputFocus::PARENT, self.xid(), x11rb::CURRENT_TIME);
     }
@@ -889,13 +925,16 @@ impl Window {
             w.flash();
             // Window managers may refuse to change the active window, but a program may pass
             // the keyboard on among its own windows.
-            let _ = d.conn.configure_window(w.xid(), &ConfigureWindowAux::new().stack_mode(StackMode::ABOVE));
+            w.raise();
             let _ = d.conn.set_input_focus(InputFocus::PARENT, w.xid(), x11rb::CURRENT_TIME);
         });
     }
 
     /// The server shows the window.
     pub(crate) fn mapped(&self) {
+        // The window manager may have moved its frame since it put the window into it, which
+        // the window is not told.
+        self.0.moved.set(true);
         if self.0.activate_on_map.replace(false) {
             self.activate();
         }
@@ -930,6 +969,9 @@ impl Window {
             if self.0.owned.get() {
                 state.push(a._NET_WM_STATE_MODAL);
             }
+            if self.0.urgent.get() {
+                state.push(a._NET_WM_STATE_DEMANDS_ATTENTION);
+            }
             let _ = c.change_property32(PropMode::REPLACE, xid, a._NET_WM_STATE, AtomEnum::ATOM, &state);
             self.set_size_hints();
         }
@@ -941,7 +983,7 @@ impl Window {
         }
         self.0.activate_on_map.set(activate);
         if !d.managed.get() {
-            let _ = c.configure_window(xid, &ConfigureWindowAux::new().stack_mode(StackMode::ABOVE));
+            self.raise();
         }
         let _ = c.map_window(xid);
         let _ = c.flush();
@@ -1117,6 +1159,7 @@ impl Window {
         }
         if on {
             self.set_urgent(false);
+            self.0.typed.set(Instant::now());
         }
         self.0.space_down.set(None);
         if let Some(c) = self.focused() {
@@ -1154,6 +1197,10 @@ impl Window {
         let c = self.usable(self.0.focus.get());
         let kind = c.as_ref().map(|c| c.0.kind);
         let on_button = matches!(kind, Some(Kind::Button | Kind::CheckBox));
+        let paused = self.0.typed.get().elapsed() >= TYPING_PAUSE;
+        if !(on_button && k.code == Code::Char(' ')) {
+            self.0.typed.set(Instant::now());
+        }
         match k.code {
             Code::Tab if !k.ctrl => return self.move_focus(!k.shift),
             Code::Escape if !k.held && self.0.options.esc_closes => return self.close(),
@@ -1172,7 +1219,8 @@ impl Window {
             Code::Char(' ') if on_button => {
                 // The click comes when the key goes up again. A key that was down before
                 // the window got the focus was not meant for it.
-                if let Some(c) = c.filter(|_| !k.held) {
+                let careful = |c: &Control| c.0.careful.get() || self.0.options.quiet;
+                if let Some(c) = c.filter(|c| !k.held && (paused || !careful(c))) {
                     self.0.space_down.set(Some((c.id(), k.raw)));
                     c.redraw();
                 }
@@ -1216,6 +1264,16 @@ impl Window {
     pub(crate) fn press(&self, e: &ButtonPressEvent) {
         self.user_acted();
         let (x, y) = (i32::from(e.event_x), i32::from(e.event_y));
+        // Not every window manager tells where it moved the window.
+        self.moved_to(i32::from(e.root_x) - x, i32::from(e.root_y) - y);
+        if e.detail == 1 {
+            self.forget_press(None);
+            let d = &self.0.display;
+            if !d.managed.get() && !self.0.active.get() {
+                // Nobody else gives a window the keyboard when it is clicked.
+                let _ = d.conn.set_input_focus(InputFocus::PARENT, self.xid(), x11rb::CURRENT_TIME);
+            }
+        }
         if let Some(dialog) = self.handle().blocked_by() {
             if e.detail <= 3 {
                 self.pass_focus(&dialog);
@@ -1240,6 +1298,19 @@ impl Window {
             4 | 5 => c.wheel(0, if e.detail == 4 { -1 } else { 1 }),
             6 | 7 => c.wheel(if e.detail == 6 { -1 } else { 1 }, 0),
             _ => {}
+        }
+    }
+
+    /// Forgets that the mouse button went down on control `id`, or on any: its release
+    /// clicks nothing.
+    pub(crate) fn forget_press(&self, id: Option<u16>) {
+        if id.is_some() && id != self.0.captured.get() {
+            return;
+        }
+        self.0.drag.set(None);
+        if let Some(c) = self.0.captured.take().and_then(|id| self.control(id)) {
+            c.redraw();
+            c.released();
         }
     }
 
@@ -1452,6 +1523,11 @@ impl Window {
         // The loops around may belong to it.
         d.waker.wake();
     }
+}
+
+/// Whether the PC has a font; without one no window can be made.
+pub fn has_font() -> bool {
+    window_font(96).is_some()
 }
 
 /// The font of controls without their own, 9 points as in message boxes on Windows.

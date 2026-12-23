@@ -1,10 +1,11 @@
-//! Where the desktop is, on Linux: in environment variables. Whoever starts
-//! the MCP server may leave them out, so they are taken from the programs it
-//! was started by.
+//! Where the desktop and the user's configuration are, on Linux: in environment
+//! variables. Whoever starts the MCP server may leave them out, so they are taken
+//! from the programs it was started by.
 
 use std::{
     collections::HashMap,
     ffi::{OsStr, OsString},
+    path::Path,
     os::unix::{
         ffi::{OsStrExt, OsStringExt},
         fs::MetadataExt,
@@ -17,6 +18,10 @@ const DISPLAY: &str = "DISPLAY";
 const WAYLAND: &str = "WAYLAND_DISPLAY";
 const XAUTHORITY: &str = "XAUTHORITY";
 const DBUS: &str = "DBUS_SESSION_BUS_ADDRESS";
+
+/// The folder of the user's configuration, if it is not the usual one: without it
+/// the supporter would have another key there, no relay and no paired PCs.
+const CONFIG: &str = "XDG_CONFIG_HOME";
 
 /// How far up the programs are looked at.
 const MAX_ANCESTORS: usize = 64;
@@ -37,6 +42,11 @@ fn get<'a>(env: &'a Env, name: &str) -> Option<&'a OsString> {
     env.get(OsStr::new(name)).filter(|v| !v.is_empty())
 }
 
+/// The configuration folder; only a full path counts, as its specification says.
+fn config(env: &Env) -> Option<&OsString> {
+    get(env, CONFIG).filter(|v| Path::new(v).is_absolute())
+}
+
 /// What `own` lacks and the first of `above` that has it.
 fn missing(own: &Env, above: impl Iterator<Item = Env>) -> Vec<(&'static str, OsString)> {
     let mut found = vec![];
@@ -45,6 +55,7 @@ fn missing(own: &Env, above: impl Iterator<Item = Env>) -> Vec<(&'static str, Os
     // Without it X looks in the home folder, which many desktops do not use.
     let mut need_authority = !need_display && get(own, DISPLAY).is_some() && get(own, XAUTHORITY).is_none();
     let mut need_dbus = get(own, DBUS).is_none();
+    let mut need_config = config(own).is_none();
     for env in above {
         let mut take = |names: &[&'static str]| {
             found.extend(names.iter().filter_map(|n| get(&env, n).map(|v| (*n, v.clone()))));
@@ -62,7 +73,11 @@ fn missing(own: &Env, above: impl Iterator<Item = Env>) -> Vec<(&'static str, Os
             take(&[DBUS]);
             need_dbus = false;
         }
-        if !(need_display || need_authority || need_dbus) {
+        if need_config && config(&env).is_some() {
+            take(&[CONFIG]);
+            need_config = false;
+        }
+        if !(need_display || need_authority || need_dbus || need_config) {
             break;
         }
     }
@@ -131,6 +146,15 @@ mod tests {
             ("DISPLAY=:1 XAUTHORITY=/x DBUS_SESSION_BUS_ADDRESS=d", &["DISPLAY=:2 XAUTHORITY=/b"], ""),
             ("WAYLAND_DISPLAY=w", &["DISPLAY=:2 XAUTHORITY=/b"], ""),
             ("", &[], ""),
+            // Another folder for the configuration, by itself and only a full path.
+            (
+                "DISPLAY=:1 XAUTHORITY=/x DBUS_SESSION_BUS_ADDRESS=d",
+                &["XDG_CONFIG_HOME=cfg", "XDG_CONFIG_HOME=/cfg DISPLAY=:2", "XDG_CONFIG_HOME=/other"],
+                "XDG_CONFIG_HOME=/cfg",
+            ),
+            ("XDG_CONFIG_HOME=", &["DISPLAY=:1 DBUS_SESSION_BUS_ADDRESS=d", "XDG_CONFIG_HOME=/cfg"],
+                "DISPLAY=:1 DBUS_SESSION_BUS_ADDRESS=d XDG_CONFIG_HOME=/cfg"),
+            ("XDG_CONFIG_HOME=/own", &["XDG_CONFIG_HOME=/cfg DISPLAY=:1"], "DISPLAY=:1"),
         ] {
             assert_eq!(found(own, above), want, "{own:?} {above:?}");
         }

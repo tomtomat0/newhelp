@@ -18,7 +18,7 @@ use tokio::sync::oneshot;
 
 /// How long Approve stays disabled once the dialog is up, so a click or key
 /// press meant for another window cannot approve a change the supporter has
-/// not read.
+/// not read. The window is an [`Options::quiet`] one for the same reason.
 const APPROVE_DELAY: Duration = Duration::from_secs(2);
 
 // The layout, in DIPs.
@@ -96,6 +96,7 @@ pub(super) fn open(a: Approval, delay: Duration, hidden: bool) -> io::Result<Ope
         top_most: true,
         esc_closes: true,
         hidden,
+        quiet: true,
         ..Options::new("NewHelp – approve change?", WIDTH, HEIGHT)
     };
     let (ui, _thread) = Window::start(options, move |w| Dialog::new(w, &a, delay, tx))?;

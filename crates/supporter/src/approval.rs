@@ -96,13 +96,18 @@ pub struct PermanentRequest {
 const MAX_BODY: usize = 256 << 10;
 /// How many characters of the agent's note are shown.
 const MAX_NOTE: usize = 200;
-/// How many characters a line of a path has at most in the terminal's header
-/// (label included); a longer path goes on over more lines, always in full.
-const PATH_LINE: usize = 100;
 /// Starts each further line of a wrapped header field. No value can start a
 /// line of its own (its line breaks are escaped), so a path cannot pass for a
 /// Destination line or any other field.
 const MORE: &str = "  ↳ ";
+/// Start each line of a body on the terminal, and each further line of one that
+/// is too long: whatever a script says, it cannot pass for the question.
+const BODY: &str = "| ";
+const BODY_MORE: &str = "|↳ ";
+/// The least width a text is wrapped to.
+const MIN_WIDTH: usize = 20;
+/// How many characters of a script's first line the question repeats.
+const MAX_FIRST_LINE: usize = 60;
 /// A run of at least this many spaces and tabs inside a line of a body, or
 /// indentation wider than [`MAX_INDENT`] columns (a tab counts as 8), is shown
 /// as a marker like "[3000 spaces]", so it cannot push the rest of the line
@@ -171,21 +176,97 @@ fn hex_dump(data: &[u8]) -> String {
     lines.join("\n")
 }
 
-/// What the supporter reads before approving a change on the terminal (a
-/// window shows the same parts in its own fields): the header, then the body
-/// under its title.
-pub fn approval_text(a: &Approval) -> String {
+/// What the supporter reads before approving a change on a terminal `width`
+/// columns wide (a window shows the same parts in its own fields): the header,
+/// then the body under its title, then the question. The body may be long, and
+/// the end of it is all that is still in view, so it is marked as the body on
+/// every line of the screen, and the question says again what is asked. No line
+/// is left for the terminal to wrap: what it wrapped would start without a mark.
+pub fn approval_text(a: &Approval, width: usize) -> String {
     let (shown, warning) = approval_body(a);
-    let warning = if warning.is_empty() { warning } else { warning + "\n\n" };
-    format!("{}\n\n{warning}{}\n{shown}\n\nAllow this change?", approval_header(a), approval_title(a))
+    let warning = if warning.is_empty() { warning } else { wrap_text(&warning, width) + "\n\n" };
+    let body: Vec<String> = shown.split('\n').flat_map(|l| wrap_body(l, width)).collect();
+    let question = HeaderField { label: "Allow this change? ", value: approval_facts(a) + " [y/N]" };
+    format!(
+        "{}\n\n{warning}{}\n{}\n\n{}",
+        approval_header(a, width),
+        approval_title(a),
+        body.join("\n"),
+        wrap_field(&question, |s| columns(s) <= width.max(MIN_WIDTH)).join("\n")
+    )
+}
+
+/// What is asked, in short: "run a bash script on oma, 68 lines, 1.9 KB,
+/// starting with: systemctl restart cups …", or where a file goes.
+fn approval_facts(a: &Approval) -> String {
+    let (lines, size) = body_size(a);
+    let facts = format!("{} on {}, {lines}, {size}", a.text(), one_line(&a.computer));
+    if !a.path.is_empty() {
+        return format!("{facts}, to: {}", path_text(&clean_path(a.shell, &a.path)));
+    }
+    let script = a.body.trim();
+    let first = collapse_blanks(&one_line(script.lines().next().unwrap_or_default().trim_end()));
+    let cut = first.char_indices().nth(MAX_FIRST_LINE).map_or(first.len(), |(i, _)| i);
+    let more = if cut < first.len() || script.contains('\n') { " …" } else { "" };
+    format!("{facts}, starting with: {}{more}", &first[..cut])
+}
+
+/// How many columns `s` takes on a terminal at most: beyond the scripts that
+/// are always narrow a character may take two, and a tab goes on to the next
+/// eighth column.
+fn columns(s: &str) -> usize {
+    s.chars().map(columns_of).sum()
+}
+
+fn columns_of(c: char) -> usize {
+    match c {
+        '\t' => 8,
+        '\0'..'\u{1100}' => 1,
+        _ => 2,
+    }
+}
+
+/// Breaks a line of a body into lines of at most `width` columns, each with its
+/// mark, without cutting anything off.
+fn wrap_body(line: &str, width: usize) -> Vec<String> {
+    let mut lines = vec![];
+    let mut now = String::from(BODY);
+    let (mut used, mut empty) = (columns(BODY), true);
+    for c in line.chars() {
+        let w = columns_of(c);
+        if used + w > width.max(MIN_WIDTH) && !empty {
+            lines.push(std::mem::replace(&mut now, BODY_MORE.into()));
+            used = columns(BODY_MORE);
+        }
+        now.push(c);
+        (used, empty) = (used + w, false);
+    }
+    lines.push(now);
+    lines
+}
+
+/// `text` for a terminal `width` columns wide. What goes on on a further line
+/// starts with an arrow there, so a name or a note in it cannot make a line that
+/// looks like another part of the text.
+pub fn wrap_text(text: &str, width: usize) -> String {
+    let wrap = |l: &str| {
+        wrap_field(&HeaderField { label: "", value: l.into() }, |s| columns(s) <= width.max(MIN_WIDTH))
+    };
+    text.split('\n').flat_map(wrap).collect::<Vec<_>>().join("\n")
 }
 
 /// The line above the body: its label with how many lines and bytes the whole
 /// body has, as "Script (72 lines, 6.3 KB):".
 pub fn approval_title(a: &Approval) -> String {
+    let (lines, size) = body_size(a);
+    format!("{} ({lines}, {size}):", a.action.label())
+}
+
+/// How many lines and bytes the whole body has, as "72 lines" and "6.3 KB".
+fn body_size(a: &Approval) -> (String, String) {
     let lines = a.body.matches('\n').count() + 1;
     let unit = if lines == 1 { "line" } else { "lines" };
-    format!("{} ({lines} {unit}, {}):", a.action.label(), format_size(a.body.len()))
+    (format!("{lines} {unit}"), format_size(a.body.len()))
 }
 
 /// `n` bytes for people: "512 bytes", "6.3 KB", "1.5 MB" (1 KB = 1024 bytes).
@@ -202,9 +283,6 @@ fn format_size(n: usize) -> String {
 pub struct HeaderField {
     pub label: &'static str,
     pub value: String,
-    /// It is a path, which the terminal header wraps; other fields stay on one
-    /// line there.
-    pub path: bool,
 }
 
 /// The parts of the header, in groups: who asks for what, the reason, the file
@@ -215,8 +293,8 @@ pub struct HeaderField {
 /// and zero-width characters) is a visible escape, and no value can start a
 /// line of its own: line breaks are escaped (the note's are removed).
 pub fn approval_fields(a: &Approval) -> Vec<Vec<HeaderField>> {
-    let field = |label, value| HeaderField { label, value, path: false };
-    let path = |label, p: &str| HeaderField { label, value: path_text(p), path: true };
+    let field = |label, value| HeaderField { label, value };
+    let path = |label, p: &str| field(label, path_text(p));
     let mut groups = vec![
         vec![field(
             "",
@@ -244,14 +322,11 @@ pub fn approval_fields(a: &Approval) -> Vec<Vec<HeaderField>> {
     groups
 }
 
-/// The header as the terminal shows it: the groups of [`approval_fields`] with
-/// a blank line between them, and paths wrapped.
-fn approval_header(a: &Approval) -> String {
+/// The header as a terminal `width` columns wide shows it: the groups of
+/// [`approval_fields`] with a blank line between them, and long fields wrapped.
+fn approval_header(a: &Approval, width: usize) -> String {
     let group = |g: &Vec<HeaderField>| {
-        let lines = g.iter().flat_map(|f| match f.path {
-            true => wrap_field(f, |s| s.chars().count() <= PATH_LINE),
-            false => vec![format!("{}{}", f.label, f.value)],
-        });
+        let lines = g.iter().flat_map(|f| wrap_field(f, |s| columns(s) <= width.max(MIN_WIDTH)));
         lines.collect::<Vec<_>>().join("\n")
     };
     approval_fields(a).iter().map(group).collect::<Vec<_>>().join("\n\n")

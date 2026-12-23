@@ -14,6 +14,7 @@ use skrifa::{FontRef, GlyphId, MetadataProvider, Tag};
 use std::collections::HashMap;
 use std::ops::Range;
 use std::path::Path as FilePath;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, OnceLock};
 
 /// Families for the user interface, the best first: the ones desktops use, then
@@ -166,8 +167,18 @@ pub(crate) fn style_font(s: TextStyle, dpi: u32) -> Option<&'static Font> {
     font(family, spec.weight as u16, scale(spec.dips, dpi))
 }
 
+static NO_FONTS: AtomicBool = AtomicBool::new(false);
+
+/// Makes the PC look as if it had no fonts at all.
+pub fn set_no_fonts(on: bool) {
+    NO_FONTS.store(on, Ordering::SeqCst);
+}
+
 /// The font of `family` at `px` pixels; `None` if the PC has no font at all.
 pub(crate) fn font(family: Family, weight: u16, px: i32) -> Option<&'static Font> {
+    if NO_FONTS.load(Ordering::SeqCst) {
+        return None;
+    }
     let (fonts, px) = (fonts(), px.clamp(1, 2000));
     if let Some(f) = lock(&fonts.sized).get(&(family, weight, px)) {
         return Some(f);

@@ -623,6 +623,12 @@ impl Display {
                     w.mapped();
                 }
             }
+            Event::UnmapNotify(e) => {
+                if let Some(w) = self.window(e.window) {
+                    // The server ends the mouse's grab: the release never comes.
+                    w.forget_press(None);
+                }
+            }
             Event::DestroyNotify(e) => {
                 // By another program (xkill): it is gone for good.
                 if let Some(w) = self.window(e.window) {
