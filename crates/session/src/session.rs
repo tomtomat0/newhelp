@@ -922,7 +922,11 @@ impl Session {
             kind = ActivityKind::RanReadOnly;
         }
         self.ui.activity(kind, &detail);
-        let res = match self.d.exec.run(cancel, &r.script, timeout).await {
+        let run = match kind {
+            ActivityKind::RanReadOnly => self.d.exec.run_read_only(cancel, &r.script, timeout),
+            _ => self.d.exec.run(cancel, &r.script, timeout),
+        };
+        let res = match run.await {
             Ok(res) => res,
             Err(e) => return error_outcome(id, e.to_string()),
         };

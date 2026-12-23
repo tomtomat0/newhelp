@@ -7,6 +7,8 @@ const MAX_SCRIPT: usize = 64 << 10;
 /// How deep commands may be nested.
 const MAX_DEPTH: usize = 16;
 
+const NO_ARITHMETIC: &str = "arithmetic with anything but whole numbers, + - * / % and ( ), or without a result, is not understood";
+
 pub type Result<T> = std::result::Result<T, String>;
 
 /// Commands one after the other, each with those joined to it by && and ||.
@@ -391,12 +393,50 @@ impl Parser {
                     continue;
                 }
             }
-            words.push(self.word()?);
+            let word = self.word()?;
+            if words.is_empty() && assignments.is_empty() && redirections.is_empty() && word.bare() == Some("[[") {
+                return self.test(word);
+            }
+            words.push(word);
         }
         if assignments.is_empty() && words.is_empty() && redirections.is_empty() {
             return Err("the script has a syntax error: a command is missing".into());
         }
         Ok(Command { body: Body::Simple { assignments, words }, redirections })
+    }
+
+    /// The rest of a `[[ … ]]`, whose `[[` is `start`. `[[ a && b ]]` is read as
+    /// `[[ a ]] && [[ b ]]`: which of them count is another matter, but not
+    /// what they do.
+    fn test(&mut self, start: Word) -> Result<Command> {
+        let not_understood = || Err("this test with [[ is not understood".into());
+        let mut end = Word::default();
+        end.text("]]".into());
+        let (mut joined, mut words) = (Vec::new(), vec![start.clone()]);
+        loop {
+            self.blanks();
+            let more = self.eat("&&") || self.eat("||");
+            if !more {
+                match self.peek() {
+                    Some(c) if !ends_word(c) => words.push(self.word()?),
+                    _ => return not_understood(),
+                }
+                if words.last().and_then(Word::bare) != Some("]]") {
+                    continue;
+                }
+                words.pop();
+            }
+            if words.len() == 1 {
+                return not_understood();
+            }
+            words.push(end.clone());
+            let words = std::mem::replace(&mut words, vec![start.clone()]);
+            let body = Body::Simple { assignments: Vec::new(), words };
+            joined.push(vec![Command { body, redirections: Vec::new() }]);
+            if !more {
+                return self.compound(Body::Group(List(vec![joined])));
+            }
+        }
     }
 
     /// Goes past `name=`, if that comes next.
@@ -590,7 +630,8 @@ impl Parser {
         self.at += name.chars().count();
         let mut changed = false;
         if braces {
-            changed = ["##", "#", "%%", "%", ":-"].iter().any(|op| self.eat(op));
+            // Not of $# and the like: ${#…} is a length.
+            changed = is_name(&name) && ["##", "#", "%%", "%", ":-"].iter().any(|op| self.eat(op));
             if changed {
                 while self.peek().is_some_and(|c| c.is_ascii_alphanumeric() || "*?./_-:, @=+".contains(c)) {
                     self.at += 1;
@@ -605,22 +646,64 @@ impl Parser {
     }
 
     /// The rest of a `$((…))`: only numbers, as a variable's value would be
-    /// evaluated too.
+    /// evaluated too. It is worked out here: at an error (a division by zero,
+    /// say) bash drops the rest of the line, but goes on with the next.
     fn arithmetic(&mut self, w: &mut Word) -> Result<()> {
-        let mut open = 0;
+        self.sum()?;
+        if !self.eat("))") {
+            return Err(NO_ARITHMETIC.into());
+        }
+        w.parts.push(Part::Number);
+        Ok(())
+    }
+
+    fn sum(&mut self) -> Result<i64> {
+        let mut value = self.product()?;
         loop {
-            match self.peek() {
-                Some(c) if c.is_ascii_digit() || " +-*/%<>".contains(c) => {}
-                Some('(') => open += 1,
-                Some(')') if open > 0 => open -= 1,
-                Some(')') if self.peek_at(1) == Some(')') => {
-                    self.at += 2;
-                    w.parts.push(Part::Number);
-                    return Ok(());
-                }
-                _ => return Err("arithmetic with anything but numbers is not understood".into()),
+            value = match self.operator("+-") {
+                Some('+') => value.checked_add(self.product()?),
+                Some(_) => value.checked_sub(self.product()?),
+                None => return Ok(value),
             }
+            .ok_or(NO_ARITHMETIC)?;
+        }
+    }
+
+    fn product(&mut self) -> Result<i64> {
+        let mut value = self.number()?;
+        loop {
+            value = match self.operator("*/%") {
+                Some('*') => value.checked_mul(self.number()?),
+                Some('/') => value.checked_div(self.number()?),
+                Some(_) => value.checked_rem(self.number()?),
+                None => return Ok(value),
+            }
+            .ok_or(NO_ARITHMETIC)?;
+        }
+    }
+
+    /// The one of `operators` that comes next, if one does, after blanks.
+    fn operator(&mut self, operators: &str) -> Option<char> {
+        while self.peek() == Some(' ') {
             self.at += 1;
+        }
+        let c = self.peek().filter(|c| operators.contains(*c))?;
+        self.at += 1;
+        Some(c)
+    }
+
+    /// A number without a sign, or something in parentheses.
+    fn number(&mut self) -> Result<i64> {
+        if self.operator("(").is_some() {
+            let value = self.deeper(Self::sum)?;
+            return self.operator(")").map(|_| value).ok_or(NO_ARITHMETIC.into());
+        }
+        let digits: String = self.text[self.at..].iter().take_while(|c| c.is_ascii_digit()).collect();
+        self.at += digits.len();
+        // 010 is octal.
+        match digits.starts_with('0') && digits != "0" {
+            true => Err(NO_ARITHMETIC.into()),
+            false => digits.parse().map_err(|_| NO_ARITHMETIC.into()),
         }
     }
 }

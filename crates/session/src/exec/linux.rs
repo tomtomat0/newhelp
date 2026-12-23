@@ -14,7 +14,7 @@
 //! own and stays, as on Windows. A script with root's rights could end the
 //! supervisor; bash itself then ends too.
 
-use super::{ExecError, ExecResult, Executor, Program};
+use super::{scratch::Scratch, ExecError, ExecResult, Executor, Program};
 use crate::host;
 use async_trait::async_trait;
 use nh_core::{proto::Shell, CancellationToken};
@@ -48,11 +48,15 @@ impl BashExecutor {
     pub fn new(max_output: usize) -> BashExecutor {
         BashExecutor { max_output: if max_output == 0 { 1 << 20 } else { max_output } }
     }
-}
 
-#[async_trait]
-impl Executor for BashExecutor {
-    async fn run(&self, cancel: &CancellationToken, script: &str, timeout: Duration) -> Result<ExecResult, ExecError> {
+    /// Runs `script` with `more` in its environment.
+    async fn run_with(
+        &self,
+        cancel: &CancellationToken,
+        script: &str,
+        timeout: Duration,
+        more: Option<(&'static str, OsString)>,
+    ) -> Result<ExecResult, ExecError> {
         let error = |kind, text: &str| Err(ExecError::Io("start bash", io::Error::new(kind, text)));
         if script.contains('\0') {
             // Bash would leave it out: not the script that was approved.
@@ -62,16 +66,42 @@ impl Executor for BashExecutor {
             return error(io::ErrorKind::NotFound, "/bin/bash is not on this PC; it has to be installed first");
         }
         let env = tokio::task::spawn_blocking(|| host::clean_env(&host::own_account())).await;
+        let mut env = env.map_err(|e| ExecError::Io("start bash", io::Error::other(e)))?;
+        env.extend(more);
         let p = Program {
             shell: Shell::Bash,
             exe: BASH.into(),
             args: ["--noprofile", "--norc", "-c", RUN_COMMAND, "bash"].map(OsString::from).into(),
             inherit_env: false,
-            env: env.map_err(|e| ExecError::Io("start bash", io::Error::other(e)))?,
+            env,
             dir: Some(PathBuf::from("/")),
             stdin: Some(script.into()),
         };
         p.run(cancel, timeout, self.max_output).await
+    }
+}
+
+#[async_trait]
+impl Executor for BashExecutor {
+    async fn run(&self, cancel: &CancellationToken, script: &str, timeout: Duration) -> Result<ExecResult, ExecError> {
+        self.run_with(cancel, script, timeout, None).await
+    }
+
+    /// Its temporary files have a folder of their own, see [`Scratch`].
+    async fn run_read_only(
+        &self,
+        cancel: &CancellationToken,
+        script: &str,
+        timeout: Duration,
+    ) -> Result<ExecResult, ExecError> {
+        let scratch = Scratch::new();
+        tokio::select! {
+            r = self.run_with(cancel, script, timeout, Some(("TMPDIR", scratch.path()))) => r,
+            () = scratch.full() => {
+                let text = "it wrote too many temporary files; let it sort less at a time";
+                Err(ExecError::Io("the script was stopped", io::Error::other(text)))
+            }
+        }
     }
 }
 

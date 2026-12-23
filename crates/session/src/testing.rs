@@ -121,6 +121,8 @@ impl Ui for FakeUi {
 /// Records what it is given to run and answers with `result`.
 pub struct FakeExec {
     pub calls: Mutex<Vec<(String, Duration)>>,
+    /// How many of `calls` nobody was asked about.
+    pub read_only: AtomicUsize,
     pub result: Mutex<Result<ExecResult, String>>,
     /// Runs wait for `release`.
     pub hold: Mutex<bool>,
@@ -142,6 +144,7 @@ impl Default for FakeExec {
         };
         FakeExec {
             calls: Default::default(),
+            read_only: Default::default(),
             result: Mutex::new(Ok(res)),
             hold: Default::default(),
             release: Default::default(),
@@ -178,6 +181,16 @@ impl Executor for FakeExec {
             }
         }
         self.result.lock().unwrap().clone().map_err(|e| ExecError::Io("start the shell", std::io::Error::other(e)))
+    }
+
+    async fn run_read_only(
+        &self,
+        cancel: &CancellationToken,
+        script: &str,
+        timeout: Duration,
+    ) -> Result<ExecResult, ExecError> {
+        self.read_only.fetch_add(1, SeqCst);
+        self.run(cancel, script, timeout).await
     }
 }
 

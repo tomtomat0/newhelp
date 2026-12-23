@@ -4,7 +4,7 @@
 use super::{
     assignable, is_locale, is_name, paths,
     programs::{awk_only_computes, sed_only_edits},
-    Arg, Text,
+    Arg, Piece, Text,
 };
 use std::sync::LazyLock;
 
@@ -45,12 +45,22 @@ enum Kind {
     Look,
     /// A file that is read.
     Read,
-    /// A file, or a folder of which everything is read.
+    /// The same, with an ending of gzip's.
+    Zipped,
+    /// A file, or a folder of which everything is read, but no links in it.
     Tree,
+    /// A file, or a folder in which files are read, also where links lead.
+    Compared,
     /// A disk's device file.
     Disk,
     /// `+FORMAT` for date.
     Format,
+    /// A date as GNU's date reads it. One that begins with `TZ="…"` opens the
+    /// file named there.
+    Date,
+    /// Which connections ss shows, all of it known here: it looks up names of
+    /// other computers in it (see `Host`).
+    Filter,
     /// What a kernel module is called.
     Module,
     /// Numbers of processes.
@@ -105,7 +115,9 @@ const ROWS: &[Row] = &[
     Row("column", "txJ s:text o:text c:num N:text R:text H:text",
         "table separator=text output-separator=text table-columns=text table-right=text json", "read*", ""),
     Row("rev", NONE, NONE, "read*", ""),
-    Row("strings", "a n:num t:word", "all bytes=num radix=word", "read+", ""),
+    // None of its arguments may start with @, see check_file: so no option with
+    // a word as its value.
+    Row("strings", "a n:num", "all bytes=num", "read+", ""),
     Row("hexdump", "Cbcdovx n:num s:num", "canonical length=num skip=num no-squeezing", "read*", ""),
     Row("od", "bcdosxv A:word t:word N:num j:num w?num", "address-radix=word format=word read-bytes=num skip-bytes=num",
         "read*", ""),
@@ -121,7 +133,7 @@ const ROWS: &[Row] = &[
     // Of two folders it reads what is in them.
     Row("diff", "uqiwbByscaEZt U:num C:num W:num",
         "brief unified?num context?num side-by-side suppress-common-lines ignore-case ignore-all-space \
-         ignore-space-change ignore-blank-lines report-identical-files width=num color?word text", "tree tree", ""),
+         ignore-space-change ignore-blank-lines report-identical-files width=num color?word text", "compared compared", ""),
     // Not -C, which writes a file, nor -f, -m and -s, which reads devices.
     Row("file", "bihkLNr", "brief mime mime-type mime-encoding dereference no-dereference keep-going extension raw",
         "read+", ""),
@@ -144,7 +156,8 @@ const ROWS: &[Row] = &[
         "look+", ""),
     Row("lsattr", "RVadlpv", NONE, "look*", ""),
     Row("getcap", "rvn", NONE, "look+", ""),
-    Row("zcat", NONE, NONE, "read+", ""),
+    // Without one of the usual endings it looks for a file with it.
+    Row("zcat", NONE, NONE, "zipped+", ""),
     Row("locate", "bceiwr0 l:num n:num", "basename count existing ignore-case limit=num null regex wholename",
         "text+", ""),
     // --- Text ---
@@ -159,8 +172,8 @@ const ROWS: &[Row] = &[
     Row("bc", "l", "mathlib", NONE, ""),
     // --- The system ---
     // Not -s, nor a date to set.
-    Row("date", "uR I?word d:text r:look",
-        "utc universal rfc-email rfc-3339=word iso-8601?word date=text reference=look", "format?", ""),
+    Row("date", "uR I?word d:date r:look",
+        "utc universal rfc-email rfc-3339=word iso-8601?word date=date reference=look", "format?", ""),
     Row("cal", "13jmsy", NONE, "num*", ""),
     Row("uname", "asnrvmpio",
         "all kernel-name nodename kernel-release kernel-version machine processor hardware-platform operating-system",
@@ -219,8 +232,8 @@ const ROWS: &[Row] = &[
     Row("lsof", "nPablRtU i?word p:word u:word c:text d:word F?word", NONE, "look*", ""),
     Row("ipcs", "amqstcplu", NONE, NONE, ""),
     // --- Services and logs ---
-    Row("dmesg", "TkxrueJPtd l:word f:word L?word",
-        "ctime kernel userspace decode raw reltime json nopager notime show-delta level=word facility=word color?word \
+    Row("dmesg", "TkxrueJPtdH l:word f:word L?word",
+        "ctime human kernel userspace decode raw reltime json nopager notime show-delta level=word facility=word color?word \
          time-format=word since=text until=text", NONE, ""),
     // Not -m, -D, --root and the like, nor --vacuum-…, --rotate, --flush, --sync, --cursor-file.
     Row("journalctl", "aeklmqrxNb?word # n:lines o:word p:word u:text t:text S:text U:text g:text F:word",
@@ -281,7 +294,7 @@ const ROWS: &[Row] = &[
     // Not -K, which ends connections, nor -D and -F, which are files.
     Row("ss", "tulnpaxwsemio46HrO0dSV A:word f:word",
         "tcp udp listening numeric processes all unix raw summary extended memory info options ipv4 ipv6 no-header \
-         resolve oneline query=word family=word", "text*", ""),
+         resolve oneline query=word family=word", "filter*", ""),
     Row("netstat", "tulnpraisexwgovWN46",
         "tcp udp listening numeric programs route all interfaces statistics extend unix raw groups timers verbose wide \
          numeric-hosts numeric-ports", NONE, ""),
@@ -299,6 +312,8 @@ const ROWS: &[Row] = &[
     Row("mtr", "rwnbzo46T c:num i:pause", "report report-wide no-dns show-ips report-cycles=num", "host",
         "r report w report-wide"),
     Row("host", "av46 t:word W:num", NONE, "host host?", ""),
+    // Without -p it reads commands, some of which write files.
+    Row("ntpq", "pn", "peers numeric", NONE, "p peers"),
     Row("rfkill", "Jnr", "json noheadings raw", "rfkill word*", ""),
     Row("iptables", "nvx L S t:word", "list list-rules line-numbers numeric verbose exact table=word", "word?",
         "L S list list-rules"),
@@ -307,10 +322,11 @@ const ROWS: &[Row] = &[
     Row("iptables-save", "c t:word", "counters table=word", NONE, ""),
     Row("ip6tables-save", "c t:word", "counters table=word", NONE, ""),
     // --- Packages ---
-    Row("dpkg", "lLsSp", "list listfiles status search print-avail print-architecture print-foreign-architectures audit \
+    Row("dpkg", "lLsSpC", "list listfiles status search print-avail print-architecture print-foreign-architectures audit \
          get-selections no-pager", "text*", ""),
     Row("dpkg-query", "lLsSWp f:text", "list listfiles status search show print-avail showformat=text no-pager", "text*", ""),
-    Row("snap", NONE, "all", "snap text*", ""),
+    // Its store is asked about what follows, so that must be known.
+    Row("snap", NONE, "all", "snap word*", ""),
     // --- Containers ---
     Row("docker", "aqsn:num", "all quiet size no-trunc last=num", "docker word*", ""),
 ];
@@ -353,7 +369,6 @@ const VERBS: &[Verbs] = &[
     Verbs("firewall-cmd", "", true, NONE, "state list-all list-services list-ports list-interfaces list-sources \
           list-all-zones get-active-zones get-default-zone get-zones get-services zone=word permanent"),
     Verbs("chronyc", "tracking/0 sources/0 sourcestats/0 activity/0", false, "nv", NONE),
-    Verbs("ntpq", "", true, "pn", "peers numeric"),
     Verbs("zpool", "status list", false, "vHPLTx o:word", NONE),
     Verbs("zfs", "list", false, "rHp d:num o:word s:word S:word t:word", NONE),
     Verbs("bluetoothctl", "show devices list/0", false, NONE, NONE),
@@ -370,9 +385,13 @@ impl Kind {
             "pause" => Kind::Pause,
             "look" => Kind::Look,
             "read" => Kind::Read,
+            "zipped" => Kind::Zipped,
             "tree" => Kind::Tree,
+            "compared" => Kind::Compared,
             "disk" => Kind::Disk,
             "format" => Kind::Format,
+            "date" => Kind::Date,
+            "filter" => Kind::Filter,
             "module" => Kind::Module,
             "pids" => Kind::Pids,
             "psuser" => Kind::PsUser,
@@ -391,9 +410,34 @@ impl Kind {
         match self {
             Kind::Text => return Ok(()),
             Kind::Read => return check_file(value),
-            Kind::Tree => {
+            Kind::Zipped => {
+                check_file(value)?;
+                let path = value.path().unwrap_or_default();
+                return match path == "-" || [".gz", ".z", ".Z"].iter().any(|end| path.ends_with(end)) {
+                    true => Ok(()),
+                    false => Err(format!("write the whole name of the file, {path}.gz or the like")),
+                };
+            }
+            Kind::Tree | Kind::Compared => {
                 let path = value.path().ok_or_else(unclear)?;
-                return if path == "-" { Ok(()) } else { paths::check_read_all(&path) };
+                return match self {
+                    _ if path == "-" => Ok(()),
+                    Kind::Tree => paths::check_read_all(&path),
+                    _ => paths::check_compared(&path),
+                };
+            }
+            Kind::Date => {
+                // Blanks before the TZ do not count.
+                let ok = match value.get() {
+                    Some(date) => !date.trim_start().starts_with("TZ"),
+                    None => !matches!(value.start().trim_start().chars().next(), None | Some('T')),
+                };
+                return match ok {
+                    true => Ok(()),
+                    false => Err("a date must not begin with TZ, nor with what is not known here (write @$x for \
+                                  seconds)"
+                        .into()),
+                };
             }
             Kind::Look => return check_look(value),
             Kind::Match => {
@@ -414,6 +458,7 @@ impl Kind {
             Kind::Host => is_host(s),
             Kind::Disk => is_disk(s),
             Kind::Format => s.starts_with('+'),
+            Kind::Filter => s.chars().all(|c| c.is_ascii_alphanumeric() || ":./*[]=!<>()-_% ".contains(c)),
             Kind::Module => !s.is_empty() && s.chars().all(|c| c.is_ascii_alphanumeric() || "_-".contains(c)),
             Kind::Lines => s == "all" || digits(s.strip_prefix('+').unwrap_or(s)),
             Kind::Pids => s.split([',', ' ']).all(digits),
@@ -486,20 +531,30 @@ pub(super) fn check_file(file: &Text) -> Result {
     if path == "-" {
         return Ok(()); // stdin
     }
-    if path.starts_with('+') {
+    // A + may begin an option of old, and strings reads more options from the
+    // file after an @.
+    if path.starts_with(['+', '@']) {
         return Err(format!("{path:?} is not known to be read-only here"));
     }
     paths::check_read(&path)
 }
 
 fn check_look(path: &Text) -> Result {
-    // Where nothing is known of a path, at least its first folder must be.
     let start = path.start();
-    let first = start.starts_with('/') && start.trim_start_matches('/').contains('/');
-    if start.starts_with('+') || path.path().is_none() && !first {
-        return Err("it is not clear from the script what is looked at (write \"$x\" with quotes)".into());
+    let unclear = || Err("it is not clear from the script what is looked at (write \"$x\" with quotes)".into());
+    if start.starts_with('+') {
+        return unclear();
     }
-    paths::check_look(start)
+    if let Some(path) = path.path() {
+        return paths::check_look(&path);
+    }
+    // Where nothing is known of a path, at least its first folder must be, and
+    // no ".." may lead out of it again.
+    let up = |p: &Piece| matches!(p, Piece::Known(s) if s.contains(".."));
+    if !(start.starts_with('/') && start.trim_start_matches('/').contains('/')) || path.0[1..].iter().any(up) {
+        return unclear();
+    }
+    paths::check_look(&format!("{start}*/*"))
 }
 
 /// Whether `name=value` sets a harmless locale.
@@ -552,11 +607,9 @@ impl Options {
         o
     }
 
-    /// Checks the options among `args` and returns the other arguments, and
-    /// which options there are before the first of these. (With some versions
-    /// of a program there are no options after it.)
-    fn check<'a>(&self, args: &'a [Arg]) -> Result<(Vec<&'a Arg>, Vec<String>)> {
-        let (mut rest, mut seen) = (Vec::new(), Vec::new());
+    /// Checks the options among `args`.
+    fn check<'a>(&self, args: &'a [Arg]) -> Result<Checked<'a>> {
+        let (mut rest, mut seen, mut late) = (Vec::new(), Vec::new(), Vec::new());
         let mut args = args.iter();
         while let Some(arg) = args.next() {
             if arg.text.starts_unknown() {
@@ -575,6 +628,7 @@ impl Options {
                 break;
             }
             let first = rest.is_empty();
+            let seen = if first { &mut seen } else { &mut late };
             let mut value_of = |name: String, attached: Option<Text>, kind: Kind| -> Result {
                 let wrong = |e| format!("{name}: {e}");
                 if let Some(value) = attached {
@@ -611,18 +665,14 @@ impl Options {
                     }
                     _ => return unknown(&format!("--{name}")),
                 }
-                if first {
-                    seen.push(name.to_string());
-                }
+                seen.push(name.to_string());
                 continue;
             }
             if let Some((word, kind)) = self.words.iter().find(|(w, _)| arg.text.get() == Some(&format!("-{w}"))) {
                 if let Some(kind) = kind {
                     value_of(format!("-{word}"), None, *kind)?;
                 }
-                if first {
-                    seen.push(word.to_string());
-                }
+                seen.push(word.to_string());
                 continue;
             }
             let numeric = |s: &str| s.len() > 1 && s[1..].chars().all(|c| c.is_ascii_digit());
@@ -631,9 +681,7 @@ impl Options {
             }
             let mut done = false;
             for (i, c) in start.char_indices().skip(1) {
-                if first {
-                    seen.push(c.to_string());
-                }
+                seen.push(c.to_string());
                 if self.flags.contains(c) {
                     continue;
                 }
@@ -651,8 +699,20 @@ impl Options {
                 return unknown(start);
             }
         }
-        Ok((rest, seen))
+        Ok(Checked { rest, seen, late })
     }
+}
+
+/// What [`Options::check`] found.
+struct Checked<'a> {
+    /// The arguments that are no options.
+    rest: Vec<&'a Arg>,
+    /// The options before the first of these.
+    seen: Vec<String>,
+    /// Those after it. Most programs obey them just the same, but some
+    /// versions take them for arguments. So what a command needs must be in
+    /// `seen`, and what makes it do more may be here too.
+    late: Vec<String>,
 }
 
 /// Checks the arguments that are no options against `kinds` (see [`Row`]).
@@ -679,7 +739,7 @@ fn check_rest(rest: &[&Arg], kinds: &str) -> Result {
                 "jq" => {
                     // Modules are files; the environment is not worth it.
                     let program = arg.text.get().ok_or("the program for jq is not known here")?;
-                    if ["import", "include", "input_filename", "$__prog_args"].iter().any(|w| program.contains(w)) {
+                    if ["import", "include", "modulemeta", "input_filename", "$__prog_args"].iter().any(|w| program.contains(w)) {
                         return Err("this program for jq is not known to be read-only".into());
                     }
                 }
@@ -724,16 +784,22 @@ pub(super) fn check(env: &[(&str, Text)], args: &[Arg], piped: bool) -> Result {
 static TABLE: LazyLock<Vec<(&'static str, Options, &'static Row)>> =
     LazyLock::new(|| ROWS.iter().map(|r| (r.0, Options::new(r.1, r.2), r)).collect());
 
+/// `name` without the folder, if it is one where the system has its programs.
+/// Another one may be a user's.
+fn without_folder(name: &str) -> &str {
+    let folders = ["/usr/bin/", "/bin/", "/usr/sbin/", "/sbin/"];
+    folders.iter().find_map(|f| name.strip_prefix(f)).unwrap_or(name)
+}
+
 /// What `args` of `name` do.
 fn run(name: &str, args: &[Arg], piped: bool) -> Result {
-    // Where the system has its programs; another folder may be a user's.
-    let folder = ["/usr/bin/", "/bin/", "/usr/sbin/", "/sbin/"].iter().find_map(|f| name.strip_prefix(f));
-    let name = folder.unwrap_or(name);
-    if folder.is_some_and(|n| matches!(n, "read" | "command" | "type" | "[[" | "ulimit")) {
+    let whole = name;
+    let name = without_folder(name);
+    if name != whole && matches!(name, "read" | "command" | "type" | "[[" | "ulimit") {
         return Err("it is not known to be read-only".into());
     }
     if let Some((_, options, Row(_, _, _, kinds, needs))) = TABLE.iter().find(|(n, ..)| *n == name) {
-        let (rest, seen) = options.check(args)?;
+        let Checked { rest, seen, .. } = options.check(args)?;
         let there = |o: &str| seen.iter().any(|s| s == o);
         let ok = match needs.split_once('&') {
             Some((a, b)) => there(a) && there(b),
@@ -746,7 +812,7 @@ fn run(name: &str, args: &[Arg], piped: bool) -> Result {
         return check_rest(&rest, kinds);
     }
     if let Some(Verbs(_, verbs, alone, short, long)) = VERBS.iter().find(|v| v.0 == name) {
-        let (rest, _) = Options::new(short, long).check(args)?;
+        let rest = Options::new(short, long).check(args)?.rest;
         let Some((verb, more)) = rest.split_first() else {
             return if *alone { Ok(()) } else { Err("without arguments it is not known to be read-only".into()) };
         };
@@ -766,9 +832,9 @@ fn run(name: &str, args: &[Arg], piped: bool) -> Result {
         // Shown as they are.
         "echo" | ":" => Ok(()),
         "exit" | "break" | "continue" if args.len() <= 1 => Ok(()),
-        "pwd" => check_rest(&Options::new("LP", NONE).check(args)?.0, NONE),
-        "which" => check_rest(&Options::new("as", "all").check(args)?.0, "text*"),
-        "type" => check_rest(&Options::new("aftpP", NONE).check(args)?.0, "text*"),
+        "pwd" => check_rest(&Options::new("LP", NONE).check(args)?.rest, NONE),
+        "which" => check_rest(&Options::new("as", "all").check(args)?.rest, "text*"),
+        "type" => check_rest(&Options::new("aftpP", NONE).check(args)?.rest, "text*"),
         // Only before the name: another command's options follow it.
         "command" => match args.first().and_then(|a| a.text.get()) {
             Some("-v" | "-V") => Ok(()),
@@ -791,6 +857,8 @@ fn run(name: &str, args: &[Arg], piped: bool) -> Result {
         "sysctl" => sysctl(args),
         "nft" => nft(args),
         "rpm" => rpm(args),
+        "dnf" => dnf(args),
+        "service" => service(args),
         "pacman" => pacman(args),
         "nslookup" => nslookup(args, piped),
         "dig" => dig(args),
@@ -807,6 +875,16 @@ fn words(args: &[Arg]) -> Result<Vec<&str>> {
     words.ok_or_else(|| "its arguments are not known here".into())
 }
 
+/// The commands that run another one, see [`wrapped`].
+pub(super) fn is_wrapper(name: &str) -> bool {
+    matches!(without_folder(name), "sudo" | "timeout" | "nice")
+}
+
+/// Whether `arg` may be an argument of a wrapper's own.
+pub(super) fn is_wrappers_own(arg: &str) -> bool {
+    arg.starts_with('-') || is_num(arg)
+}
+
 /// A command that runs another one.
 fn wrapped(name: &str, args: &[Arg], piped: bool) -> Result {
     let mut args = args;
@@ -820,6 +898,11 @@ fn wrapped(name: &str, args: &[Arg], piped: bool) -> Result {
         "sudo" => {
             if command == Some("-n") {
                 command = next();
+            }
+            // sudo does not pass on where the executor wants temporary files.
+            let sort = |a: &Arg| a.text.get().is_some_and(|t| without_folder(t) == "sort");
+            if command.is_some_and(|c| without_folder(c) == "sort") || args.iter().any(sort) {
+                return Err("run sort without it".into());
             }
         }
         "timeout" => {
@@ -849,7 +932,7 @@ fn wrapped(name: &str, args: &[Arg], piped: bool) -> Result {
 }
 
 fn read(args: &[Arg]) -> Result {
-    let (names, _) = Options::new("rs d:text n:num N:num t:num p:text", NONE).check(args)?;
+    let names = Options::new("rs d:text n:num N:num t:num p:text", NONE).check(args)?.rest;
     names.iter().try_for_each(|a| match a.text.get() {
         Some(n) if is_name(n) && (assignable(n) || n == "_") && !a.many => Ok(()),
         _ => Err("the variable it sets is not known here".into()),
@@ -985,8 +1068,9 @@ fn grep(args: &[Arg]) -> Result {
              exclude-dir=text color?word colour?word line-buffered",
         )
     });
-    let (rest, seen) = GREP.check(args)?;
-    let has = |o: &[&str]| seen.iter().any(|s| o.contains(&&**s));
+    let Checked { rest, seen, late } = GREP.check(args)?;
+    let has = |o: &[&str]| seen.iter().chain(&late).any(|s| o.contains(&&**s));
+    // With one of these, wherever it is, the first argument is a file too.
     let files = if has(&["e", "f", "regexp", "file"]) {
         &rest[..]
     } else {
@@ -1033,7 +1117,8 @@ fn find(args: &[Arg]) -> Result {
             | "-quit" | "-true" | "-false" | "-empty" | "-readable" | "-writable" | "-executable" | "-nouser"
             | "-nogroup" | "-mount" | "-xdev" | "-daystart" | "-depth" | "-noleaf" => continue,
             "-name" | "-iname" | "-path" | "-ipath" | "-wholename" | "-iwholename" | "-regex" | "-iregex"
-            | "-lname" | "-ilname" | "-printf" | "-newermt" | "-user" | "-group" | "-perm" => Kind::Text,
+            | "-lname" | "-ilname" | "-printf" | "-user" | "-group" | "-perm" => Kind::Text,
+            "-newermt" => Kind::Date,
             "-type" | "-xtype" | "-size" | "-regextype" | "-fstype" => Kind::Word,
             "-mtime" | "-atime" | "-ctime" | "-mmin" | "-amin" | "-cmin" | "-maxdepth" | "-mindepth" | "-inum"
             | "-links" | "-uid" | "-gid" => Kind::Num,
@@ -1070,8 +1155,8 @@ fn sed(args: &[Arg]) -> Result {
             _ => others.push(arg.clone()),
         }
     }
-    let (rest, _) =
-        Options::new("nErsuz", "quiet silent regexp-extended separate unbuffered null-data").check(&others)?;
+    let rest =
+        Options::new("nErsuz", "quiet silent regexp-extended separate unbuffered null-data").check(&others)?.rest;
     let mut files = &rest[..];
     if scripts.is_empty() {
         let (first, others) = rest.split_first().ok_or("a script is missing")?;
@@ -1097,14 +1182,15 @@ fn awk(args: &[Arg]) -> Result {
             _ if !start.starts_with('-') => break arg,
             "--" if arg.text.get().is_some() => break args.next().filter(|a| !a.many).ok_or("a program is missing")?,
             "-F" | "-v" if arg.text.get().is_some() => {
-                args.next().filter(|a| !a.many).ok_or("a value is missing")?.text.clone()
+                args.next().filter(|a| !a.many).ok_or("a value is missing")?.text.start()
             }
             _ if start.starts_with("-F") => continue,
+            _ if start.starts_with("-v") => &start[2..],
             _ => return Err(format!("{start} is not known to be read-only")),
         };
-        if start == "-v" {
+        if start.starts_with("-v") {
             // Its own variables have small letters.
-            let (name, _) = value.start().split_once('=').ok_or("the variable it sets is not known here")?;
+            let (name, _) = value.split_once('=').ok_or("the variable it sets is not known here")?;
             let own = ["FS", "OFS", "RS", "ORS", "SUBSEP", "OFMT", "CONVFMT", "IGNORECASE"].contains(&name);
             if !(is_name(name) && (own || name.contains(|c: char| c.is_ascii_lowercase()))) {
                 return Err(format!("setting {name} is not known to be read-only"));
@@ -1246,6 +1332,8 @@ fn ip(args: &[Arg]) -> Result {
     // What to show follows, which changes nothing.
     let shows = matches!(verb, "show" | "list" | "ls" | "lst" | "sh");
     let known = match object {
+        // For others "s" is set.
+        "a" | "addr" | "address" if verb == "s" => true,
         "a" | "addr" | "address" | "l" | "link" | "ru" | "rule" | "n" | "neigh" | "neighbor" | "neighbour"
         | "maddr" | "maddress" | "mroute" | "tunnel" | "netns" | "netconf" | "token" => shows,
         "r" | "ro" | "route" => shows || verb == "get",
@@ -1259,7 +1347,7 @@ fn ip(args: &[Arg]) -> Result {
 
 /// Its forms that show something. Not with -s, which shows passwords.
 fn nmcli(args: &[Arg]) -> Result {
-    let (rest, seen) =
+    let Checked { rest, seen, .. } =
         Options::new("tpf:word g:word", "terse pretty fields=word get-values=word active colors=word").check(args)?;
     let rest: Vec<Arg> = rest.into_iter().cloned().collect();
     let words = words(&rest)?;
@@ -1309,7 +1397,7 @@ fn getent(args: &[Arg]) -> Result {
 
 /// Not -w and -p, nor NAME=VALUE.
 fn sysctl(args: &[Arg]) -> Result {
-    let (rest, _) = Options::new("anNebAX r:word", "all names values ignore pattern=word").check(args)?;
+    let rest = Options::new("anNebAX r:word", "all names values ignore pattern=word").check(args)?.rest;
     rest.iter().try_for_each(|a| match a.text.get() {
         Some(n) if !a.many && n.chars().all(|c| c.is_ascii_alphanumeric() || "_.-/".contains(c)) => Ok(()),
         _ => Err("only plain names are known to be read-only".into()),
@@ -1318,7 +1406,7 @@ fn sysctl(args: &[Arg]) -> Result {
 
 /// All arguments are one text to it, in which `;` begins another command.
 fn nft(args: &[Arg]) -> Result {
-    let (rest, _) = Options::new("ajnsy", "handle json numeric stateless terse").check(args)?;
+    let rest = Options::new("ajnsy", "handle json numeric stateless terse").check(args)?.rest;
     let rest: Vec<Arg> = rest.into_iter().cloned().collect();
     let words = words(&rest)?;
     let plain = |w: &&str| !w.is_empty() && w.chars().all(|c| c.is_ascii_alphanumeric() || "_-".contains(c));
@@ -1352,11 +1440,32 @@ fn rpm(args: &[Arg]) -> Result {
                 continue;
             }
         }
+        paths::check_look(value)?;
         if value.contains(['%', '(', ')']) || value.contains("://") {
             return Err(format!("{value:?} is not known to be read-only"));
         }
     }
     Ok(())
+}
+
+/// Only the list of what is installed: others load that of what there is.
+fn dnf(args: &[Arg]) -> Result {
+    match words(args)?[..] {
+        ["list", "installed" | "--installed", ref names @ ..] if names.iter().all(|n| !n.starts_with('-')) => Ok(()),
+        _ => Err("only \"list installed\" is known to be read-only".into()),
+    }
+}
+
+/// The name says which of the system's own scripts runs.
+fn service(args: &[Arg]) -> Result {
+    let plain = |n: &str| {
+        n.starts_with(|c: char| c.is_ascii_alphanumeric())
+            && n.chars().all(|c| c.is_ascii_alphanumeric() || "_-.@".contains(c))
+    };
+    match words(args)?[..] {
+        [name, "status"] if plain(name) => Ok(()),
+        _ => Err("only \"NAME status\" is known to be read-only".into()),
+    }
 }
 
 fn pacman(args: &[Arg]) -> Result {

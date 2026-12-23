@@ -251,6 +251,7 @@ async fn supervised_runs_only_what_reads() {
     h.send(typ::RUN, "4", &run(&script)).await;
     h.expect::<RunResult>(typ::RESULT, "4").await;
     assert_eq!((h.exec.count(), h.cls.calls.load(SeqCst)), (2, classified));
+    assert_eq!(h.exec.read_only.load(SeqCst), 1);
     assert_eq!(h.ui.last_act(), (Act::RanChange, note("Restart the sound")));
 
     // A second start does not change the mode.

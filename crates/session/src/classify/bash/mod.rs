@@ -337,6 +337,15 @@ impl Checker {
                 piped = true;
             }
         }
+        self.body(command, vars, piped)?;
+        if !command.redirections.is_empty() {
+            // Where a file can't be opened, bash leaves the command out.
+            vars.forget(assigned_by(command));
+        }
+        Ok(())
+    }
+
+    fn body(&mut self, command: &Command, vars: &mut Vars, piped: bool) -> Result<()> {
         match &command.body {
             Body::Simple { assignments, words } if words.is_empty() => {
                 for (name, value) in assignments {
@@ -352,6 +361,7 @@ impl Checker {
                 Ok(())
             }
             Body::Simple { assignments, words } => {
+                literal_name(words)?;
                 let mut env = Vec::new();
                 for (name, value) in assignments {
                     env.push((&**name, self.one(value, vars)?));
@@ -445,7 +455,9 @@ impl Checker {
                 Part::Glob => {
                     let start = text.start();
                     let below = |p: &&str| if **p == *"/proc/" { start == *p } else { start.starts_with(p) };
-                    let plain = PLAIN_NAMES.iter().any(below) && !start.contains("..");
+                    // Where nothing is split it stays a pattern, and the
+                    // value of a variable is not the name of a file.
+                    let plain = split && PLAIN_NAMES.iter().any(below) && !start.contains("..");
                     text.push(Piece::Name { spaces: !plain });
                     many |= split;
                 }
@@ -475,7 +487,11 @@ impl Checker {
                                 .collect();
                         }
                         Some(s) => text.push(Piece::Known(unquoted(s).ok_or_else(quote)?.get().unwrap_or("").into())),
-                        None if value.0.iter().all(is_plain) => value.0.into_iter().for_each(|p| text.push(p)),
+                        None if value.0.iter().all(is_plain) => {
+                            // A pattern that found nothing is one again here.
+                            many = true;
+                            value.0.into_iter().for_each(|p| text.push(p));
+                        }
                         None => unknown = true,
                     }
                 }
@@ -520,6 +536,27 @@ fn lists_names(list: &List) -> bool {
     let ["ls", folder] = words[..] else { return false };
     let folder = format!("{}/", folder.trim_end_matches('/'));
     assignments.is_empty() && folder != "/proc/" && PLAIN_NAMES.contains(&&*folder)
+}
+
+/// An error unless the name of the command is written out, also that of one
+/// that sudo and the like run, and all that `read` is given. So whatever a
+/// variable holds, it is no command, and what `read` sets is known.
+fn literal_name(words: &[Word]) -> Result<()> {
+    let literal = |w: &Word| match &w.parts[..] {
+        [Part::Text(t)] => Some(t.clone()),
+        _ => None,
+    };
+    for (i, word) in words.iter().enumerate() {
+        let name = literal(word).ok_or("the name of a command it runs is not written out in the script")?;
+        if i > 0 && commands::is_wrappers_own(&name) || commands::is_wrapper(&name) {
+            continue;
+        }
+        if name == "read" && !words.iter().all(|w| literal(w).is_some()) {
+            return Err("read: write out what it is given, without variables".into());
+        }
+        break;
+    }
+    Ok(())
 }
 
 /// The variables `read` sets, if that is the command.
@@ -703,6 +740,17 @@ mod tests {
             "$",
             "$?",
             "$((1+2))",
+            "$((7/2-(4%3)))",
+            "$((1/0))",
+            "$((08))",
+            "\n",
+            "\nx=b\n",
+            " </nonexistent ",
+            " </nonexistent\n",
+            "{ x=a; }",
+            "[[ ",
+            " ]]",
+            " && ",
             "{}",
             "=",
             ",",

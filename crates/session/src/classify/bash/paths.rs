@@ -142,74 +142,231 @@ const RUN_FILES: &[&str] = &[
     "systemd/resolve/stub-resolv.conf",
     "utmp",
 ];
-/// Files that hold secrets: password hashes, keys, stored passwords. `**`
-/// stands for anything below; `~` for a home folder.
+/// Files that hold secrets: password hashes, keys, stored passwords, what was
+/// in memory. `**` stands for anything below; `~` for a home folder; a `*` at
+/// the end is for copies (see [`fits`]).
 const SECRETS: &[&str] = &[
-    "etc/shadow",
-    "etc/shadow-",
-    "etc/gshadow",
-    "etc/gshadow-",
-    "etc/security/opasswd",
-    "etc/ssh/ssh_host_*_key",
-    "etc/ssl/private/**",
-    "etc/pki/tls/private/**",
-    "etc/letsencrypt/**",
-    "etc/NetworkManager/system-connections/**",
-    "etc/netplan/**",
-    "etc/wpa_supplicant/**",
-    "etc/wireguard/**",
-    "etc/openvpn/**",
-    "etc/ipsec.secrets",
-    "etc/ipsec.d/private/**",
-    "etc/ppp/*-secrets",
-    "etc/krb5.keytab",
-    "etc/cryptsetup-keys.d/**",
-    "etc/credstore/**",
-    "etc/credstore.encrypted/**",
-    "etc/polkit-1/localauthority/**",
-    "var/lib/newhelp/**",
-    "var/lib/iwd/**",
+    // Accounts.
+    "etc/shadow*",
+    "etc/gshadow*",
+    "etc/security/opasswd*",
+    "etc/krb5.keytab*",
+    "etc/ldap.secret",
+    "etc/libnss-ldap.secret",
+    "etc/pam_ldap.secret",
+    "etc/sssd/**",
+    "var/cache/debconf/passwords.dat*",
+    "var/kerberos/**",
+    "var/lib/AccountsService/**",
+    "var/lib/fprint/**",
+    "var/lib/krb5kdc/**",
+    "var/lib/ldap/**",
     "var/lib/samba/private/**",
     "var/lib/sss/**",
-    "var/lib/bluetooth/**",
+    "tmp/krb5cc*",
+    // The answers given to an installer.
+    "root/*ks.cfg",
+    "var/lib/cloud/**",
+    "var/log/anaconda/*ks.cfg*",
+    "var/log/installer/*user-data*",
+    // Keys.
+    "boot/efi/EFI/*/user.cfg",
+    "boot/grub/user.cfg",
+    "boot/grub2/user.cfg",
+    "crypto_keyfile.bin",
+    "etc/credstore/**",
+    "etc/credstore.encrypted/**",
+    "etc/cryptsetup-keys.d/**",
+    "etc/cups/ssl/**",
+    "etc/keys/**",
+    "etc/letsencrypt/**",
+    "etc/luks/**",
+    "etc/luks-keys/**",
+    "etc/munge/**",
+    "etc/pki/tls/private/**",
+    "etc/ssh/ssh_host_*_key",
+    "etc/ssl/private/**",
+    "var/lib/acme/**",
+    "var/lib/private/**",
     "var/lib/systemd/credential.secret",
-    "var/lib/AccountsService/**",
+    "var/lib/tor/**",
+    "var/lib/ubuntu-advantage/private/**",
+    // Networks.
+    "etc/NetworkManager/system-connections/**",
+    "etc/hostapd/**",
+    "etc/ipsec.d/private/**",
+    "etc/ipsec.secrets*",
+    "etc/iwd/**",
+    "etc/netctl/**",
+    "etc/netplan/**",
+    "etc/openvpn/**",
+    "etc/ppp/*-secrets*",
+    "etc/swanctl/**",
+    "etc/sysconfig/network-scripts/keys-*",
+    "etc/vpnc/**",
+    "etc/wireguard/**",
+    "etc/wpa_supplicant/**",
+    "usr/lib/NetworkManager/system-connections/**",
+    "var/lib/NetworkManager/secret_key",
+    "var/lib/bluetooth/**",
+    "var/lib/connman/**",
+    "var/lib/iwd/**",
+    // Passwords of services and for them.
+    "etc/apt/auth.conf",
+    "etc/apt/auth.conf.d/**",
+    "etc/ceph/**",
+    "etc/cups/printers.conf*",
+    "etc/davfs2/secrets",
+    "etc/exim4/passwd.client",
+    "etc/freeradius/**",
+    "etc/kubernetes/**",
+    "etc/mail/authinfo*",
+    "etc/msmtprc",
+    "etc/mysql/debian.cnf",
+    "etc/nslcd.conf",
+    "etc/polkit-1/localauthority/**",
+    "etc/postfix/sasl/**",
+    "etc/postfix/sasl_passwd*",
+    "etc/raddb/**",
+    "etc/rancher/**",
+    "etc/rsyncd.secrets",
+    "etc/samba/credentials*",
+    "etc/samba/smbpasswd",
+    "etc/ssmtp/**",
+    "var/lib/containerd/**",
+    "var/lib/containers/**",
     "var/lib/docker/**",
-    "var/spool/cron/**",
+    "var/lib/gdm/**",
+    "var/lib/gdm3/**",
+    "var/lib/kubelet/**",
+    "var/lib/libvirt/**",
+    "var/lib/machines/**",
+    "var/lib/mysql/**",
+    "var/lib/newhelp/**",
+    "var/lib/pgsql/**",
+    "var/lib/postgresql/**",
+    "var/lib/rancher/**",
+    "var/lib/snapd/state.json*",
+    // What was in memory, mail, what was printed, old versions of all this.
+    "core",
+    "core.*",
+    "swap.img",
+    "swap/**",
+    "swapfile",
     "var/backups/**",
-    "~/.ssh/**",
-    "~/.gnupg/**",
-    "~/.pki/**",
-    "~/.password-store/**",
+    "var/crash/**",
+    "var/lib/apport/**",
+    "var/lib/swap*",
+    "var/lib/systemd/coredump/**",
+    "var/mail/**",
+    "var/spool/**",
+    "var/swap*",
+    ".snapshots/**",
+    "home/.snapshots/**",
+    "timeshift/**",
+    "var/.snapshots/**",
+    // Of the people.
+    "~/.*_history",
+    "~/.ICEauthority*",
+    "~/.Xauthority*",
     "~/.aws/**",
     "~/.azure/**",
-    "~/.kube/**",
+    "~/.boto",
+    "~/.cargo/credentials*",
+    "~/.claude.json*",
+    "~/.claude/**",
+    "~/.codex/**",
+    "~/.composer/auth.json",
+    "~/.config/1Password/**",
+    "~/.config/Bitwarden/**",
+    "~/.config/BraveSoftware/**",
+    "~/.config/Code/**",
+    "~/.config/Element/**",
+    "~/.config/Signal/**",
+    "~/.config/Slack/**",
+    "~/.config/chromium/**",
+    "~/.config/composer/auth.json",
+    "~/.config/discord/**",
+    "~/.config/evolution/**",
+    "~/.config/filezilla/**",
+    "~/.config/gcloud/**",
+    "~/.config/gh/**",
+    "~/.config/glab-cli/**",
+    "~/.config/goa-1.0/**",
+    "~/.config/google-chrome*/**",
+    "~/.config/hub",
+    "~/.config/microsoft-edge*/**",
+    "~/.config/msmtp/**",
+    "~/.config/newhelp/**",
+    "~/.config/op/**",
+    "~/.config/opera*/**",
+    "~/.config/rclone/**",
+    "~/.config/remmina/**",
+    "~/.config/sops/**",
+    "~/.config/vivaldi*/**",
     "~/.docker/**",
-    "~/.netrc",
-    "~/.pgpass",
-    "~/.my.cnf",
+    "~/.electrum/**",
+    "~/.fetchmailrc",
+    "~/.filezilla/**",
+    "~/.gem/credentials",
     "~/.git-credentials",
-    "~/.*_history",
-    "~/.smbcredentials",
+    "~/.gnupg/**",
+    "~/.histfile",
+    "~/.kube/**",
+    "~/.librewolf/**",
+    "~/.local/share/TelegramDesktop/**",
+    "~/.local/share/evolution/**",
+    "~/.local/share/fish/**",
     "~/.local/share/keyrings/**",
     "~/.local/share/kwalletd/**",
-    "~/.mozilla/**",
-    "~/.thunderbird/**",
-    "~/.config/google-chrome/**",
-    "~/.config/chromium/**",
-    "~/.config/BraveSoftware/**",
-    "~/.config/microsoft-edge/**",
-    "~/.config/vivaldi/**",
-    "~/.config/opera/**",
-    "~/.config/gcloud/**",
-    "~/.config/rclone/**",
-    "~/.config/gh/**",
-    "~/.var/app/**",
-    "~/snap/**",
-    "~/.vnc/**",
-    "~/.config/remmina/**",
     "~/.local/share/remmina/**",
+    "~/.m2/settings*.xml",
+    "~/.mbsyncrc",
+    "~/.mozilla/**",
+    "~/.msmtprc",
+    "~/.my.cnf",
+    "~/.netrc",
+    "~/.npmrc",
+    "~/.offlineimaprc",
+    "~/.password-store/**",
+    "~/.pgpass",
+    "~/.pki/**",
+    "~/.purple/**",
+    "~/.pypirc",
+    "~/.s3cfg",
+    "~/.smbcredentials*",
+    "~/.snapshots/**",
+    "~/.ssh/**",
+    "~/.terraform.d/**",
+    "~/.terraformrc",
+    "~/.thunderbird/**",
+    "~/.var/app/**",
+    "~/.vault-token",
+    "~/.viminfo",
+    "~/.vnc/**",
+    "~/snap/**",
 ];
+/// Files only root can read that hold no secret and tell much. What other
+/// such files hold is not known; see [`only_for_root`].
+#[cfg(unix)]
+const ROOTS_FACTS: &[&str] = &[
+    "boot/efi/EFI/*/grub.cfg",
+    "boot/grub/grub.cfg",
+    "boot/grub2/grub.cfg",
+    "etc/cups/cupsd.conf",
+    "etc/firewalld/**",
+    "etc/iptables/*",
+    "etc/ssh/sshd_config",
+    "etc/ssh/sshd_config.d/*",
+    "etc/sudoers",
+    "etc/sudoers.d/*",
+    "etc/ufw/*",
+];
+/// Where files are not for everybody without being secrets: people's own
+/// folders and disks, and logs.
+#[cfg(unix)]
+const PRIVATE_FOLDERS: &[&str] =
+    &["home", "media", "mnt", "root", "run/media", "tmp", "var/home", "var/log", "var/tmp"];
 /// What in ~/.ssh is no secret.
 const SSH_PUBLIC: &[&str] = &["authorized_keys", "config", "known_hosts"];
 /// Where only root (or a service) makes files, so that no user can have put a
@@ -267,6 +424,17 @@ fn overlap(a: &str, b: &str) -> bool {
     fits[0]
 }
 
+/// Whether the name (or pattern) `p` can be one that `secret` stands for. If
+/// both have a `*`, the one at the secret's end is left out: `*-release` could
+/// be `shadow-release`, but there is none, and the files that a pattern finds
+/// are looked at one by one.
+fn fits(p: &str, secret: &str) -> bool {
+    match secret.strip_suffix('*') {
+        Some(name) if !name.is_empty() && p.contains('*') => overlap(p, name),
+        _ => overlap(p, secret),
+    }
+}
+
 /// Whether `parts` can be (or, if `above`, be above) a file that `pattern`
 /// names.
 fn names(parts: &[&str], pattern: &[&str], above: bool) -> bool {
@@ -274,13 +442,19 @@ fn names(parts: &[&str], pattern: &[&str], above: bool) -> bool {
         (_, Some((&"**", _))) => above || !parts.is_empty(),
         (None, None) => true,
         (None, Some(_)) => above,
-        (Some((p, parts)), Some((q, pattern))) => overlap(p, q) && names(parts, pattern, above),
+        (Some((p, parts)), Some((q, pattern))) => fits(p, q) && names(parts, pattern, above),
         (Some(_), None) => false,
     }
 }
 
-/// Whether the file (or, if `above`, something below the folder) is a secret.
+/// Whether the file (or, if `above`, something below the folder) is a secret,
+/// also if it is one in a copy of the system or of a home folder.
 fn is_secret(parts: &[&str], above: bool) -> bool {
+    let root = |p: &&str| matches!(*p, "etc" | "home" | "root" | "var");
+    is_secret_at(parts, above) || (1..parts.len()).any(|i| root(&parts[i]) && is_secret_at(&parts[i..], above))
+}
+
+fn is_secret_at(parts: &[&str], above: bool) -> bool {
     let hit = |pattern: &str, home: &[&str]| {
         let rest = pattern.strip_prefix("~/").unwrap_or(pattern);
         names(parts, &home.iter().copied().chain(rest.split('/')).collect::<Vec<_>>(), above)
@@ -290,7 +464,11 @@ fn is_secret(parts: &[&str], above: bool) -> bool {
             return false;
         }
     }
-    SECRETS.iter().any(|s| match s.starts_with('~') {
+    // Reading everything in these is useful, and few PCs have a secret there:
+    // that is found on the disk.
+    let rare = |s: &&&str| s.starts_with("var/log/") || s.starts_with("etc/apt/");
+    let secrets = SECRETS.iter().filter(|s| !(above && rare(s)));
+    secrets.into_iter().any(|s| match s.starts_with('~') {
         true => hit(s, &["root"]) || hit(s, &["home", "*"]) || hit(s, &["var", "home", "*"]),
         false => hit(s, &[]),
     })
@@ -357,8 +535,7 @@ fn check_file(path: &str, parts: &[&str]) -> Result<(), String> {
     if is_secret(parts, false) {
         return Err(format!("{path} holds secrets, so reading it needs approval"));
     }
-    let root = |r: &&str| r.split('/').zip(parts).all(|(r, p)| r == *p) && r.split('/').count() < parts.len();
-    if parts.iter().any(|p| p.contains('*')) && !PATTERN_ROOTS.iter().any(root) {
+    if parts.iter().any(|p| p.contains('*')) && !below_pattern_root(parts) {
         return no(": what the pattern finds there may be links; name the files");
     }
     Ok(())
@@ -375,60 +552,265 @@ fn run_file(pattern: &str, rest: &[&str]) -> bool {
 pub fn check_read(path: &str) -> Result<(), String> {
     let parts = parts(path)?;
     check_file(path, &parts)?;
-    if matches!(parts[..], ["proc" | "sys" | "dev", ..]) || path.contains('*') {
+    if matches!(parts[..], ["proc" | "sys" | "dev", ..]) {
         return Ok(()); // links there are the system's own
     }
-    check_disk(path, &parts)
-}
-
-/// Follows links, which the user may have made: where they lead must be fine
-/// too. (A link can change until the script runs; this is no more than care.)
-#[cfg(unix)]
-fn check_disk(path: &str, parts: &[&str]) -> Result<(), String> {
-    use std::os::unix::fs::FileTypeExt;
-    let at = format!("/{}", parts.join("/"));
-    let Ok(real) = std::fs::canonicalize(&at) else { return Ok(()) }; // nothing there, or not yet
-    let real = real.to_string_lossy();
-    if real != at {
-        check_file(&format!("{path} ({real})"), &self::parts(&real)?)?;
-    }
-    if real == "/dev/null" {
-        return Ok(());
-    }
-    match std::fs::metadata(&at) {
-        Ok(m) if m.file_type().is_fifo() || m.file_type().is_socket() => {
-            Err(format!("{path} is no file but a connection to a program"))
-        }
-        Ok(m) if m.file_type().is_char_device() || m.file_type().is_block_device() => {
-            Err(format!("{path} is a device, not a file"))
-        }
-        _ => Ok(()),
-    }
-}
-
-#[cfg(not(unix))]
-fn check_disk(_: &str, _: &[&str]) -> Result<(), String> {
-    Ok(())
+    // What is there now. (A link can change until the script runs; this is no
+    // more than care.)
+    disk::found(path, &parts)?.iter().try_for_each(|file| disk::check(path, file))
 }
 
 /// Why reading every file below the folder at `path` may be more than
-/// reading, if so.
+/// reading, if so. Links below it are not followed.
 pub fn check_read_all(path: &str) -> Result<(), String> {
     check_read(path)?;
     let parts = parts(path)?;
+    check_folder(path, &parts)?;
+    disk::found(path, &parts)?.iter().try_for_each(|folder| {
+        let real = disk::real(path, folder)?;
+        let real: Vec<&str> = real.iter().map(|p| &**p).collect();
+        check_folder(path, &real)?;
+        disk::check_below(path, &real)
+    })
+}
+
+/// Whether nothing below the folder at `parts` can be a device or a secret.
+fn check_folder(path: &str, parts: &[&str]) -> Result<(), String> {
     if parts.is_empty() || matches!(parts[0], "dev" | "proc" | "sys" | "run") {
         return Err(format!("reading everything in {path} is not known to be read-only"));
     }
-    if is_secret(&parts, true) {
+    if is_secret(parts, true) {
         return Err(format!("there are secrets in {path}, so reading everything in it needs approval"));
     }
     Ok(())
 }
 
-/// Whether the file at the real path `path` holds secrets.
+/// Why reading the file at `path`, or files in the folder there, may be more
+/// than reading, if so. Unlike for [`check_read_all`] links in the folder are
+/// followed, so no user may be able to make one there.
+pub fn check_compared(path: &str) -> Result<(), String> {
+    check_read(path)?;
+    let parts = parts(path)?;
+    for folder in disk::found(path, &parts)? {
+        let real = disk::real(path, &folder)?;
+        if disk::is_folder(&real) {
+            check_read_all(path)?;
+            let real: Vec<&str> = real.iter().map(|p| &**p).collect();
+            if !below_pattern_root(&real) {
+                return Err(format!("what is in the folder {path} may be links; name the files"));
+            }
+        }
+    }
+    Ok(())
+}
+
+/// Whether only root makes files in the folder of the file at `parts`.
+fn below_pattern_root(parts: &[&str]) -> bool {
+    let root = |r: &&str| r.split('/').zip(parts).all(|(r, p)| r == *p) && r.split('/').count() < parts.len();
+    PATTERN_ROOTS.iter().any(root)
+}
+
+/// What the disk says about files that are to be read.
+#[cfg(unix)]
+mod disk {
+    use super::*;
+    use std::{
+        fs,
+        os::unix::fs::{FileTypeExt, MetadataExt},
+    };
+
+    /// As many links as the kernel follows in one path.
+    const MAX_LINKS: usize = 40;
+    /// The most files that are looked at.
+    const MAX_FILES: usize = 20_000;
+
+    type Path = Vec<String>;
+
+    fn at(parts: &[impl AsRef<str>]) -> String {
+        parts.iter().fold(String::new(), |path, p| path + "/" + p.as_ref()) + if parts.is_empty() { "/" } else { "" }
+    }
+
+    /// The files that the pattern at `parts` finds, or the one file there,
+    /// which need not exist.
+    pub fn found(path: &str, parts: &[&str]) -> Result<Vec<Path>, String> {
+        let mut found = vec![Path::new()];
+        for part in parts {
+            if !part.contains('*') {
+                found.iter_mut().for_each(|f| f.push(part.to_string()));
+                continue;
+            }
+            let mut below = Vec::new();
+            for folder in found {
+                for entry in fs::read_dir(at(&folder)).into_iter().flatten().flatten() {
+                    let Ok(name) = entry.file_name().into_string() else {
+                        return Err(format!("{path} finds a file with a name that is not understood"));
+                    };
+                    if overlap(part, &name) {
+                        below.push([&folder[..], &[name]].concat());
+                    }
+                    if below.len() > MAX_FILES {
+                        return Err(format!("{path} finds too many files to look at them"));
+                    }
+                }
+            }
+            found = below;
+        }
+        Ok(found)
+    }
+
+    /// Where the links in `file` lead, also if nothing is there. Those of the
+    /// kernel in /proc and /sys are left as they are: /proc/self is another
+    /// one for the script.
+    pub fn real(path: &str, file: &[impl AsRef<str>]) -> Result<Path, String> {
+        let (mut real, mut links) = (Path::new(), 0);
+        let mut left: Path = file.iter().rev().map(|p| p.as_ref().to_string()).collect();
+        while let Some(part) = left.pop() {
+            match &*part {
+                "" | "." => continue,
+                ".." => {
+                    real.pop();
+                    continue;
+                }
+                _ => real.push(part),
+            }
+            if matches!(&*real[0], "proc" | "sys") {
+                continue;
+            }
+            let Ok(target) = fs::read_link(at(&real)) else { continue };
+            links += 1;
+            let target = target.to_str().filter(|_| links <= MAX_LINKS);
+            let target = target.ok_or_else(|| format!("it is not understood where {path} leads"))?;
+            real.pop();
+            if target.starts_with('/') {
+                real.clear();
+            }
+            left.extend(target.split('/').rev().map(String::from));
+        }
+        Ok(real)
+    }
+
+    pub fn is_folder(real: &[String]) -> bool {
+        fs::metadata(at(real)).is_ok_and(|m| m.is_dir())
+    }
+
+    /// Whether the file `file`, which is found with `path`, may be read; links
+    /// are followed, which the user may have made.
+    pub fn check(path: &str, file: &[impl AsRef<str>]) -> Result<(), String> {
+        let real = real(path, file)?;
+        let parts: Vec<&str> = real.iter().map(|p| &**p).collect();
+        let to = at(&parts);
+        let named = if to == path { to.clone() } else { format!("{path} ({to})") };
+        // Again as from the root folder: /var/run is a link too.
+        super::check_file(&named, &super::parts(&to)?)?;
+        if matches!(parts[..], ["proc" | "sys", ..] | ["dev", "null"]) {
+            return Ok(());
+        }
+        let Ok(m) = fs::symlink_metadata(&to) else { return Ok(()) }; // nothing there, or not yet
+        let kind = m.file_type();
+        if kind.is_fifo() || kind.is_socket() {
+            return Err(format!("{named} is no file but a connection to a program"));
+        }
+        if kind.is_char_device() || kind.is_block_device() {
+            return Err(format!("{named} is a device, not a file"));
+        }
+        if m.is_file() && only_for_root(&parts) {
+            return Err(format!("{named} is not for every user to read and may hold secrets"));
+        }
+        Ok(())
+    }
+
+    /// Whether everything below the real folder `folder` may be read. What is
+    /// for everybody by the rules of its place is only looked up by name.
+    pub fn check_below(path: &str, folder: &[&str]) -> Result<(), String> {
+        let logs = folder.starts_with(&["var", "log"]);
+        if !logs && is_private_folder(folder) {
+            return Ok(());
+        }
+        if !logs && only_for_root(folder) {
+            return Err(format!("{path} is not for every user to read and may hold secrets"));
+        }
+        let mut left = vec![at(folder)];
+        let mut count = 0;
+        while let Some(folder) = left.pop() {
+            for entry in fs::read_dir(&folder).into_iter().flatten().flatten() {
+                count += 1;
+                if count > MAX_FILES {
+                    return Err(format!("there are too many files in {path} to look at them"));
+                }
+                let Ok(m) = entry.metadata() else { continue };
+                let file = entry.path().to_string_lossy().into_owned();
+                let parts: Vec<&str> = file.split('/').skip(1).collect();
+                let closed = !logs && !for_everybody(&m) && !is_roots_fact(&parts);
+                if !m.is_symlink() && (closed || m.is_file() && is_secret(&parts, false)) {
+                    return Err(format!("{file} in {path} is not for every user to read and may hold secrets"));
+                }
+                if m.is_dir() {
+                    left.push(file);
+                }
+            }
+        }
+        Ok(())
+    }
+
+    /// Whether every user may read this file, or go into this folder.
+    fn for_everybody(m: &fs::Metadata) -> bool {
+        m.mode() & if m.is_dir() { 0o001 } else { 0o004 } != 0
+    }
+
+    fn matches(parts: &[&str], pattern: &str) -> bool {
+        names(parts, &pattern.split('/').collect::<Vec<_>>(), false)
+    }
+
+    fn is_roots_fact(parts: &[&str]) -> bool {
+        ROOTS_FACTS.iter().any(|f| matches(parts, f))
+    }
+
+    fn is_private_folder(parts: &[&str]) -> bool {
+        PRIVATE_FOLDERS.iter().any(|f| parts.starts_with(&f.split('/').collect::<Vec<_>>()))
+    }
+
+    /// Whether only root and the like can read the real file `parts`, in a
+    /// place where that says that it may hold secrets.
+    pub fn only_for_root(parts: &[&str]) -> bool {
+        if is_private_folder(parts) || is_roots_fact(parts) || matches!(parts, ["proc" | "sys" | "dev", ..]) {
+            return false;
+        }
+        if matches!(parts, ["run", rest @ ..] if RUN_FILES.iter().any(|f| run_file(f, rest))) {
+            return false;
+        }
+        (1..=parts.len()).any(|n| fs::metadata(at(&parts[..n])).is_ok_and(|m| !for_everybody(&m)))
+    }
+}
+
+/// The disk of another system says nothing about these paths.
+#[cfg(not(unix))]
+mod disk {
+    pub fn found(_: &str, _: &[&str]) -> Result<Vec<Vec<String>>, String> {
+        Ok(Vec::new())
+    }
+
+    pub fn real(_: &str, file: &[String]) -> Result<Vec<String>, String> {
+        Ok(file.to_vec())
+    }
+
+    pub fn is_folder(_: &[String]) -> bool {
+        false
+    }
+
+    pub fn check(_: &str, _: &[String]) -> Result<(), String> {
+        Ok(())
+    }
+
+    pub fn check_below(_: &str, _: &[&str]) -> Result<(), String> {
+        Ok(())
+    }
+}
+
+/// Whether the file at the real path `path` holds secrets, or may: outside of
+/// people's own folders, what is not for every user to read.
 #[cfg(not(windows))]
 pub fn is_secret_file(path: &str) -> bool {
-    parts(path).is_ok_and(|parts| is_secret(&parts, false))
+    parts(path).is_ok_and(|parts| is_secret(&parts, false) || disk::only_for_root(&parts))
 }
 
 /// Whether the file at the real path `path` in /proc, /sys or the like may be
@@ -453,12 +835,27 @@ pub fn only_facts(path: &str) -> bool {
 
 /// Why looking at `path` (its name, size, owner …) may reach another computer.
 pub fn check_look(path: &str) -> Result<(), String> {
-    match path.split('/').find(|p| !p.is_empty()) {
-        Some("net" | "afs") if path.starts_with('/') => {
-            Err(format!("looking at {path} is not known to be read-only: it may be on another computer"))
+    const REMOTE: &[&str] = &["net", "afs"];
+    let mut parts = Vec::new();
+    // A pattern such as .* finds "..", too.
+    let mut anywhere = false;
+    for part in path.split('/') {
+        match part {
+            "" | "." => {}
+            ".." => drop(parts.pop()),
+            _ => {
+                anywhere |= part.starts_with('.') && overlap(part, "..");
+                parts.push(part);
+            }
         }
-        _ => Ok(()),
     }
+    let remote = |p: &&str| REMOTE.iter().any(|r| overlap(p, r));
+    // To look for all that is in / (as `du /*` does) asks nobody.
+    let first = parts.first().is_some_and(|p| REMOTE.contains(p) || parts.len() > 1 && remote(p));
+    if first || anywhere && parts.iter().any(remote) {
+        return Err(format!("looking at {path} is not known to be read-only: it may be on another computer"));
+    }
+    Ok(())
 }
 
 #[cfg(test)]
@@ -514,5 +911,134 @@ mod tests {
         ] {
             assert!(!only_facts(bad), "{bad}");
         }
+    }
+
+    #[test]
+    fn secrets_and_what_only_looks_like_them() {
+        let is = |p: &str, above| is_secret(&parts(p).unwrap(), above);
+        for p in [
+            "/etc/shadow",
+            "/etc/shadow.bak",
+            "/home/oma/.config/newhelp/supporter.key",
+            "/root/.config/newhelp/supporter.json",
+            "/var/home/oma/.config/newhelp/devices.json",
+            "/home/oma/.config/google-chrome-beta/Default/Cookies",
+            "/mnt/old/etc/ssh/ssh_host_rsa_key",
+            "/srv/backup/home/oma/.ssh/id_rsa",
+            "/etc/sha*",
+        ] {
+            assert!(is(p, false), "{p}");
+        }
+        for p in ["/etc/*-release", "/etc/passwd", "/etc/ssh/sshd_config", "/mnt/old/etc/fstab", "/home/oma/shadow"] {
+            assert!(!is(p, false), "{p}");
+        }
+        for p in ["/etc", "/home", "/home/oma", "/home/oma/.config", "/mnt/old/etc", "/var/lib", "/var"] {
+            assert!(is(p, true), "{p}");
+        }
+        for p in ["/var/log", "/etc/apt", "/etc/apt/sources.list.d", "/usr/share", "/home/oma/Documents", "/srv"] {
+            assert!(!is(p, true), "{p}");
+        }
+    }
+
+    /// What unprivileged users can prepare.
+    #[cfg(unix)]
+    #[test]
+    fn links_and_pipes() {
+        use std::{fs, os::unix::fs::symlink};
+        let t = tempfile::tempdir().unwrap();
+        let t = fs::canonicalize(t.path()).unwrap();
+        let p = |name: &str| format!("{}/{name}", t.display());
+        for d in ["a", "b", "ok"] {
+            fs::create_dir(p(d)).unwrap();
+        }
+        fs::write(p("ok/x"), "x").unwrap();
+        fs::write(p("b/x"), "x").unwrap();
+        symlink("/etc/shadow", p("a/x")).unwrap();
+        symlink("/etc", p("etc")).unwrap();
+        symlink("ok/../ok", p("fine")).unwrap();
+        // For the script /proc/self is another process, whose folder is /.
+        symlink("/proc/self/cwd/etc/shadow", p("self")).unwrap();
+        symlink("/proc/self/environ", p("environ")).unwrap();
+        symlink("/proc/self/mounts", p("mtab")).unwrap();
+        symlink("/dev/watchdog", p("watchdog")).unwrap();
+        symlink("/dev/null", p("null")).unwrap();
+        symlink("round", p("round")).unwrap();
+        symlink("/nonexistent/x", p("nowhere")).unwrap();
+        symlink("/etc/shadow/none", p("none")).unwrap();
+        symlink("/net/evil/x", p("net")).unwrap();
+        rustix::fs::mknodat(
+            rustix::fs::CWD,
+            p("pipe"),
+            rustix::fs::FileType::Fifo,
+            rustix::fs::Mode::from_raw_mode(0o644),
+            0,
+        )
+        .unwrap();
+
+        for ok in ["ok/x", "fine/x", "mtab", "null", "nowhere", "missing", "none"] {
+            assert_eq!(check_read(&p(ok)), Ok(()), "{ok}");
+        }
+        for (bad, why) in [
+            ("a/x", "secrets"),
+            ("etc/shadow", "secrets"),
+            ("self", "read-only"),
+            ("environ", "read-only"),
+            ("watchdog", "read-only"),
+            ("round", "leads"),
+            ("net", "another computer"),
+            ("pipe", "connection"),
+        ] {
+            let e = check_read(&p(bad)).unwrap_err();
+            assert!(e.contains(why), "{bad}: {e}");
+        }
+
+        // grep -r follows only the link it is given.
+        for ok in ["ok", "fine", "a", "ok/x"] {
+            assert_eq!(check_read_all(&p(ok)), Ok(()), "{ok}");
+        }
+        assert!(check_read_all(&p("etc")).unwrap_err().contains("secrets"));
+        // diff follows those in the folder.
+        assert_eq!(check_compared(&p("ok/x")), Ok(()));
+        for bad in ["a", "b", "ok", "fine"] {
+            assert!(check_compared(&p(bad)).unwrap_err().contains("name the files"), "{bad}");
+        }
+        assert!(check_compared(&p("etc")).unwrap_err().contains("secrets"));
+        assert!(check_compared("/etc/ssh").unwrap_err().contains("secrets"));
+        fs::remove_dir_all(&t).unwrap();
+    }
+
+    /// Files that are not for everybody, where such may hold secrets.
+    #[cfg(unix)]
+    #[test]
+    fn files_only_for_root() {
+        use std::{fs, os::unix::fs::PermissionsExt};
+        // Only root can make something there.
+        let Ok(t) = tempfile::tempdir_in("/usr/local/share") else { return };
+        let p = |name: &str| format!("{}/{name}", t.path().display());
+        let make = |name: &str, mode| {
+            fs::write(p(name), "x").unwrap();
+            fs::set_permissions(p(name), fs::Permissions::from_mode(mode)).unwrap();
+        };
+        let open = |dir: &str| fs::set_permissions(p(dir), fs::Permissions::from_mode(0o755)).unwrap();
+        fs::create_dir_all(p("open/closed")).unwrap();
+        ["", "open", "open/closed"].iter().for_each(|d| open(d));
+        make("open/a", 0o644);
+        make("open/closed/b", 0o644);
+        for ok in ["open/a", "open/*", "open/closed/b", "open/*/b"] {
+            assert_eq!(check_read(&p(ok)), Ok(()), "{ok}");
+        }
+        assert_eq!(check_read_all(&p("open")), Ok(()));
+        assert!(!is_secret_file(&p("open/a")));
+
+        fs::set_permissions(p("open/closed"), fs::Permissions::from_mode(0o750)).unwrap();
+        make("c.key", 0o640);
+        for bad in ["open/closed/b", "open/*/b", "c.key", "c.*"] {
+            assert!(check_read(&p(bad)).unwrap_err().contains("may hold secrets"), "{bad}");
+        }
+        assert_eq!(check_read(&p("open/*")), Ok(()));
+        for bad in ["open", "open/closed", "op*", ""] {
+            assert!(check_read_all(&p(bad)).unwrap_err().contains("may hold secrets"), "{bad}");
+        }
+        assert!(is_secret_file(&p("open/closed/b")) && is_secret_file(&p("c.key")));
     }
 }

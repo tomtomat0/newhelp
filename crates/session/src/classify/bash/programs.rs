@@ -286,9 +286,7 @@ pub fn awk_only_computes(program: &str) -> Result {
                 Before::Unclear => return Err("a \"/\" in its program is not understood".into()),
             },
             '0'..='9' | '.' => {
-                while s.get(at).is_some_and(|c| c.is_ascii_alphanumeric() || *c == '.') {
-                    at += 1;
-                }
+                at = after_number(&s, at - 1).ok_or("a number in its program is not understood")?;
                 before = Before::Value;
             }
             c if c.is_ascii_alphabetic() || c == '_' => {
@@ -311,6 +309,32 @@ pub fn awk_only_computes(program: &str) -> Result {
         }
     }
     Ok(())
+}
+
+/// Where the number that starts at `at` ends: `12`, `1.5`, `.5` or `1e-3`.
+/// `None` if it is none or a letter follows, which may begin a word: in
+/// `1system("x")` awk sees a 1 and a call.
+fn after_number(s: &[char], mut at: usize) -> Option<usize> {
+    let digits = |at: usize| s[at..].iter().take_while(|c| c.is_ascii_digit()).count();
+    let whole = digits(at);
+    at += whole;
+    if s.get(at) == Some(&'.') {
+        let part = digits(at + 1);
+        if whole + part == 0 {
+            return None;
+        }
+        at += 1 + part;
+    }
+    if matches!(s.get(at), Some('e' | 'E')) {
+        at += 1 + usize::from(matches!(s.get(at + 1), Some('+' | '-')));
+        let power = digits(at);
+        if power == 0 {
+            return None;
+        }
+        at += power;
+    }
+    let ends = s.get(at).is_none_or(|c| !(c.is_alphanumeric() || "_.".contains(*c)));
+    ends.then_some(at)
 }
 
 #[cfg(test)]
@@ -427,6 +451,8 @@ mod tests {
             "NR==1 || /x/",
             "{print \"a > b | c\"}",
             "$2/$3 > 4",
+            "NR>1&&$1>1.5{print $1*1024, .5, 1., 1e3, 2.5E-3+1}",
+            "{print $1/1024/2}",
         ] {
             assert_eq!(awk_only_computes(ok), Ok(()), "{ok}");
         }
@@ -453,6 +479,22 @@ mod tests {
             "BEGIN{f=\"system\"; @f(\"reboot\")}",
             "BEGIN{close(\"x\")}",
             "{foo(1)}",
+            // Words that follow a number at once.
+            "BEGIN{x=1system(\"reboot\")}",
+            "BEGIN{x=1.system(\"reboot\")}",
+            "BEGIN{x=1.5system(\"reboot\")}",
+            "BEGIN{x=.system(\"reboot\")}",
+            "BEGIN{x=.5system(\"reboot\")}",
+            "BEGIN{x=1e5system(\"reboot\")}",
+            "BEGIN{x=1e+5system(\"reboot\")}",
+            "BEGIN{x=1e+system(\"reboot\")}",
+            "BEGIN{x=1esystem(\"reboot\")}",
+            "BEGIN{x=0x1system(\"reboot\")}",
+            "BEGIN{x=1_system(\"reboot\")}",
+            "BEGIN{x=1.2.system(\"reboot\")}",
+            "BEGIN{while(1getline)print}",
+            "BEGIN{print 1ENVIRON[\"X\"]}",
+            "BEGIN{1printf \"a\" > \"x\"}",
             "{print \"a\" \"b",
             "{print /a",
             // What looks like a regular expression or a text and is none.

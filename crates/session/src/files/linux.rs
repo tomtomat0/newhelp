@@ -103,7 +103,7 @@ fn open(p: &str) -> Result<(File, bool), String> {
         return Err(format!("reading {p} may do more than read; use run_shell, which the user can approve"));
     }
     if bash::is_secret(&real) {
-        return Err(format!("{p} holds secrets such as passwords or keys; use run_shell, which the user can approve"));
+        return Err(format!("{p} holds secrets such as passwords or keys, or may do so; use run_shell, which the user can approve"));
     }
     let flags = OFlags::RDONLY | OFlags::NONBLOCK | OFlags::NOCTTY | OFlags::CLOEXEC;
     let f = fs::open(format!("/proc/self/fd/{}", at.as_raw_fd()), flags, Mode::empty()).map_err(error(p))?;

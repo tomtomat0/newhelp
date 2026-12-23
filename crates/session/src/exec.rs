@@ -22,6 +22,8 @@ use tokio::{
 
 #[cfg(not(windows))]
 mod linux;
+#[cfg(not(windows))]
+mod scratch;
 
 #[cfg(not(windows))]
 pub use linux::BashExecutor;
@@ -70,6 +72,17 @@ pub trait Executor: Send + Sync {
     /// result has `timed_out` set; when `cancel` is cancelled first, or the
     /// future is dropped, they are ended too.
     async fn run(&self, cancel: &CancellationToken, script: &str, timeout: Duration) -> Result<ExecResult, ExecError>;
+
+    /// [`Executor::run`] for a script that was found to only read, and that
+    /// nobody was asked about.
+    async fn run_read_only(
+        &self,
+        cancel: &CancellationToken,
+        script: &str,
+        timeout: Duration,
+    ) -> Result<ExecResult, ExecError> {
+        self.run(cancel, script, timeout).await
+    }
 }
 
 /// Runs before every script: no progress records (they would reach stderr as
